@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root {
+    --ink: #3A2418; --cream: #FFF6E6; --salmon: #F26A45; --lacquer: #B3242B;
+    --miso: #E5A33A; --nori: #2E5E3A; --belt: #8E5A3C; --belt-hi: #B07A55;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1600px; height: 1040px; background: transparent; }
+  body { font-family: -apple-system, "SF Pro Rounded", "Helvetica Neue", sans-serif; color: var(--ink); }
+  .sticker { position: absolute; inset: 0; border-radius: 56px; background: #fff; padding: 12px; }
+  .card { position: relative; width: 100%; height: 100%; border-radius: 46px; background: var(--cream);
+          border: 6px solid var(--ink); overflow: hidden;
+          background-image: radial-gradient(rgba(58,36,24,.06) 2px, transparent 2px); background-size: 28px 28px; }
+  svg.lane { position: absolute; inset: 0; }
+  .title { position: absolute; left: 56px; top: 34px; }
+  .title h1 { font-size: 44px; font-weight: 900; letter-spacing: -.5px; }
+  .title p { font-size: 22px; font-weight: 600; opacity: .7; margin-top: 2px; }
+  .blocked { position: absolute; right: 40px; top: 22px; width: 600px; display: flex; align-items: center; gap: 10px;
+             background: #fff; border: 4px solid var(--ink); border-radius: 22px; padding: 6px 18px 6px 6px; }
+  .blocked img { width: 104px; height: 104px; object-fit: contain; flex: none; }
+  .blocked b { font-size: 22px; }
+  .blocked span { font-size: 19px; line-height: 1.3; display: block; }
+  .st { position: absolute; width: 330px; margin-left: -15px; text-align: center; }
+  .st img { width: 168px; height: 168px; object-fit: contain; display: block; margin: 0 auto;
+            filter: drop-shadow(0 6px 0 rgba(58,36,24,.18)); }
+  .label { display: inline-block; }
+  .num { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 50%;
+         background: var(--salmon); color: #fff; font-weight: 900; font-size: 20px; border: 3px solid var(--ink);
+         vertical-align: middle; margin-right: 6px; }
+  .role { font-size: 31px; font-weight: 900; vertical-align: middle; }
+  .desc { font-size: 22px; font-weight: 650; line-height: 1.25; margin-top: 6px; opacity: .85; }
+  .chip { display: inline-block; margin-top: 8px; font: 700 18px/1 ui-monospace, "SF Mono", Menlo, monospace;
+          background: var(--ink); color: var(--cream); padding: 6px 10px; border-radius: 999px; }
+  .chip.green { background: var(--nori); }
+  .loop { position: absolute; font-size: 20px; font-weight: 800; background: #fff; color: var(--lacquer);
+          border: 3px dashed var(--lacquer); border-radius: 14px; padding: 6px 12px; text-align: center; line-height: 1.25; }
+</style>
+</head>
+<body>
+<div class="sticker"><div class="card">
+
+<svg class="lane" viewBox="0 0 1576 1016" width="1576" height="1016">
+  <defs>
+    <marker id="beltArrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="1.15" markerHeight="1.15" orient="auto">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#3A2418"/>
+    </marker>
+    <marker id="loopArrow" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#B3242B"/>
+    </marker>
+  </defs>
+  <!-- kaiten belt: top row left→right, around the right bend, bottom row right→left -->
+  <path id="belt" d="M70 390 H1330 A165 165 0 0 1 1330 720 H95"
+        fill="none" stroke="#3A2418" stroke-width="64" stroke-linecap="round" marker-end="url(#beltArrow)"/>
+  <path d="M70 390 H1330 A165 165 0 0 1 1330 720 H120"
+        fill="none" stroke="#8E5A3C" stroke-width="50" stroke-linecap="round"/>
+  <path d="M70 390 H1330 A165 165 0 0 1 1330 720 H120"
+        fill="none" stroke="#B07A55" stroke-width="50" stroke-dasharray="6 34" stroke-linecap="butt"/>
+  <!-- direction chevrons on the belt -->
+  <g fill="none" stroke="#FFF6E6" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity=".9">
+    <path d="M415 378 l12 12 l-12 12"/><path d="M765 378 l12 12 l-12 12"/><path d="M1115 378 l12 12 l-12 12"/>
+    <path d="M1127 708 l-12 12 l12 12"/><path d="M777 708 l-12 12 l12 12"/><path d="M427 708 l-12 12 l12 12"/>
+  </g>
+  <!-- fix loops back to the Engineer -->
+  <path d="M1192 642 C1150 590 1150 520 1192 470" fill="none" stroke="#B3242B" stroke-width="5"
+        stroke-dasharray="14 10" marker-end="url(#loopArrow)"/>
+  <path d="M540 640 C620 500 980 470 1140 452" fill="none" stroke="#B3242B" stroke-width="5"
+        stroke-dasharray="14 10" marker-end="url(#loopArrow)"/>
+</svg>
+
+<div class="title">
+  <h1>The sushisoup lane</h1>
+  <p>One issue rides the lane until it is ready for you to merge.</p>
+</div>
+
+<div class="blocked">
+  <img src="chars/09-blocked.png" alt="">
+  <div><b>Can't continue safely?</b>
+    <span>The run stops at <code class="chip" style="margin:0;font-size:15px">status:blocked</code> and posts why.<br>Fix the cause, then run <code class="chip" style="margin:0;font-size:15px">sushisoup resume</code>.</span></div>
+</div>
+
+<!-- top row: left → right. Label above, sticker on the belt -->
+<div class="st" style="left:75px; top:160px">
+  <div class="label"><span class="num">1</span><span class="role">You</span></div>
+  <div class="desc">Write the issue body<br>and add the label</div>
+  <span class="chip">status:ready</span>
+</div>
+<div class="st" style="left:425px; top:160px">
+  <div class="label"><span class="num">2</span><span class="role">Launcher</span></div>
+  <div class="desc">Claims it and makes a<br>worktree on <code>feat/&lt;n&gt;</code></div>
+  <span class="chip">status:in-progress</span>
+</div>
+<div class="st" style="left:775px; top:160px">
+  <div class="label"><span class="num">3</span><span class="role">PM</span></div>
+  <div class="desc">Reads the issue body and<br>prepares the assignment</div>
+</div>
+<div class="st" style="left:1125px; top:160px">
+  <div class="label"><span class="num">4</span><span class="role">Engineer</span></div>
+  <div class="desc">Implements and commits<br>in a terminal you can watch</div>
+</div>
+
+<img src="chars/01-ticket.png"   style="position:absolute;left:141px;top:306px;width:168px;height:168px;object-fit:contain" alt="">
+<img src="chars/02-launcher.png" style="position:absolute;left:491px;top:306px;width:168px;height:168px;object-fit:contain" alt="">
+<img src="chars/03-pm.png"       style="position:absolute;left:841px;top:306px;width:168px;height:168px;object-fit:contain" alt="">
+<img src="chars/04-engineer.png" style="position:absolute;left:1191px;top:306px;width:168px;height:168px;object-fit:contain" alt="">
+
+<!-- bottom row: right → left. Sticker on the belt, label below -->
+<img src="chars/05-reviewers.png" style="position:absolute;left:1171px;top:621px;width:208px;height:198px;object-fit:contain" alt="">
+<img src="chars/06-pr.png"        style="position:absolute;left:841px;top:636px;width:168px;height:168px;object-fit:contain" alt="">
+<img src="chars/07-watcher.png"   style="position:absolute;left:491px;top:636px;width:168px;height:168px;object-fit:contain" alt="">
+<img src="chars/08-served.png"    style="position:absolute;left:141px;top:636px;width:168px;height:168px;object-fit:contain" alt="">
+
+<div class="st" style="left:1125px; top:812px">
+  <div class="label"><span class="num">5</span><span class="role">Reviewers</span></div>
+  <div class="desc">Check the commit read-only,<br>inside an OS sandbox</div>
+</div>
+<div class="st" style="left:775px; top:812px">
+  <div class="label"><span class="num">6</span><span class="role">PM</span></div>
+  <div class="desc">Publishes the branch<br>and opens the PR</div>
+  <span class="chip">status:pr-open</span>
+</div>
+<div class="st" style="left:425px; top:812px">
+  <div class="label"><span class="num">7</span><span class="role">PR watcher</span></div>
+  <div class="desc">Checks CI, conflicts<br>and review comments</div>
+</div>
+<div class="st" style="left:75px; top:812px">
+  <div class="label"><span class="num">8</span><span class="role">You</span></div>
+  <div class="desc">Review and merge.<br>sushisoup never merges.</div>
+  <span class="chip green">status:ready-to-merge</span>
+</div>
+
+<div class="loop" style="left:1010px; top:520px">fix<br>required</div>
+<div class="loop" style="left:690px; top:505px">needs a fix<br>(CI · conflict · comment)</div>
+
+</div></div>
+</body>
+</html>

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/logo.png" alt="A salmon nigiri soaking in a bowl of miso soup" width="200">
+</p>
+
 # sushisoup
 
 sushisoup turns a GitHub issue into a reviewed pull request, on your own machine.
@@ -15,6 +19,10 @@ Write an issue and add `status:ready`. sushisoup plans the work, starts a coding
 sushisoup runs `codex`, `claude`, `opencode`, and `agy` for Engineer, PM, and review roles. Each CLI handles its own login; sushisoup stores no model API keys.
 
 ## How a run goes
+
+<p align="center">
+  <img src="docs/assets/flow.png" alt="An issue moves along a conveyor-belt lane: you add status:ready, the Launcher claims it, the PM prepares the assignment, the Engineer implements and commits, Reviewers check the commit read-only in a sandbox, the PM opens the PR, and the PR watcher checks CI, conflicts, and comments until the PR is status:ready-to-merge and you merge it. Required fixes from the Reviewers or the PR watcher go back to the Engineer. If the run cannot continue safely it becomes status:blocked until you run sushisoup resume." width="880">
+</p>
 
 1. **You** label an issue `status:ready`.
 2. **Launcher** claims it and creates a worktree on branch `feat/<issue number>`. The issue label becomes `status:in-progress`.
