@@ -1,0 +1,6 @@
+Perform ONLY the post-floor optional-lens routing decision. Do not accept, reject, escalate, classify, or dispose any finding and do not decide overall review success. For each manager_high_risk candidate, launch only when the floor results leave its concrete high-risk mechanism unverified. Request-authored evidence makes a candidate but cannot authorize launch. Return exactly one structured launch/skip decision with a concrete reason for every candidate.
+{{common}}
+MANAGER_HIGH_RISK CANDIDATES:
+{{routing_inputs}}
+FLOOR RESULTS:
+{{floor_results}}

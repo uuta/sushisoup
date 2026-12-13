@@ -1,0 +1,9 @@
+# Install as ~/.config/sushisoup/herdr.toml; use HERDR_CONFIG_PATH in all services.
+# Dedicated sushisoup session only; never point at the owner interactive config.
+[session]
+resume_agents_on_restore = false
+
+# sushisoup init selects an executable login shell for the host.
+[terminal]
+default_shell = "/bin/zsh"
+shell_mode = "login"

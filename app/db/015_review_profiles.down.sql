@@ -1,0 +1,1 @@
+ALTER TABLE review_workflow_selections DROP CONSTRAINT review_profile_choice;

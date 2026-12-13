@@ -1,0 +1,2 @@
+[ignore]
+glob = ["**/mocks_test.go", "internal/prwatcher/cleanup_mocks_test.go"]

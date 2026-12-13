@@ -1,0 +1,112 @@
+[
+  {
+    "original": {
+      "number": 9,
+      "merged_at": "2026-11-07T08:17:44Z",
+      "merge_commit_sha": "e0b784401c06f0e6899746339bf90732abf410f6"
+    },
+    "timeline": [
+      {
+        "event": "cross-referenced",
+        "source": {
+          "issue": {
+            "number": 10,
+            "body": "Reverts uuta/uuter-sandbox#9",
+            "repository_url": "https://api.github.com/repos/uuta/uuter-sandbox",
+            "pull_request": {
+              "url": "https://api.github.com/repos/uuta/uuter-sandbox/pulls/10",
+              "html_url": "https://github.com/uuta/uuter-sandbox/pull/10",
+              "diff_url": "https://github.com/uuta/uuter-sandbox/pull/10.diff",
+              "patch_url": "https://github.com/uuta/uuter-sandbox/pull/10.patch",
+              "merged_at": "2026-11-07T08:18:00Z"
+            }
+          }
+        }
+      }
+    ],
+    "revert": {
+      "body": "Reverts uuta/uuter-sandbox#9",
+      "merged": true,
+      "merged_at": "2026-11-07T08:18:00Z",
+      "merge_commit_sha": "768476997b721a6c93315071789e64e5b1a4415d",
+      "base": {
+        "ref": "main",
+        "repo": {
+          "full_name": "uuta/uuter-sandbox"
+        }
+      }
+    },
+    "commits": [
+      {
+        "sha": "768476997b721a6c93315071789e64e5b1a4415d",
+        "html_url": "https://github.com/uuta/uuter-sandbox/commit/768476997b721a6c93315071789e64e5b1a4415d",
+        "commit": {
+          "message": "Merge pull request #10 from uuta/revert-9-feat/8\n\nRevert \"pr287 a1\"",
+          "committer": {
+            "date": "2026-11-07T08:17:59Z"
+          }
+        }
+      },
+      {
+        "sha": "a3035692af71e238f6bbee9a125f97350d6cad97",
+        "html_url": "https://github.com/uuta/uuter-sandbox/commit/a3035692af71e238f6bbee9a125f97350d6cad97",
+        "commit": {
+          "message": "Revert \"pr287 a1\"",
+          "committer": {
+            "date": "2026-11-07T08:17:56Z"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "original": {
+      "number": 12,
+      "merged_at": "2026-11-07T08:18:50Z",
+      "merge_commit_sha": "a5ab4b337f87b5f8f5fa3816c53c4b8e511b7887"
+    },
+    "timeline": [
+      {
+        "event": "cross-referenced",
+        "source": {
+          "issue": {
+            "number": 13,
+            "body": "Reverts uuta/uuter-sandbox#12",
+            "repository_url": "https://api.github.com/repos/uuta/uuter-sandbox",
+            "pull_request": {
+              "url": "https://api.github.com/repos/uuta/uuter-sandbox/pulls/13",
+              "html_url": "https://github.com/uuta/uuter-sandbox/pull/13",
+              "diff_url": "https://github.com/uuta/uuter-sandbox/pull/13.diff",
+              "patch_url": "https://github.com/uuta/uuter-sandbox/pull/13.patch",
+              "merged_at": "2026-11-07T08:19:04Z"
+            }
+          }
+        }
+      }
+    ],
+    "revert": {
+      "body": "Reverts uuta/uuter-sandbox#12",
+      "merged": true,
+      "merged_at": "2026-11-07T08:19:04Z",
+      "merge_commit_sha": "7fe12b526fd06394de4fd805c053e210c4417735",
+      "base": {
+        "ref": "main",
+        "repo": {
+          "full_name": "uuta/uuter-sandbox"
+        }
+      }
+    },
+    "commits": [
+      {
+        "sha": "7fe12b526fd06394de4fd805c053e210c4417735",
+        "html_url": "https://github.com/uuta/uuter-sandbox/commit/7fe12b526fd06394de4fd805c053e210c4417735",
+        "commit": {
+          "message": "Revert \"pr287 a2\" (#13)",
+          "committer": {
+            "date": "2026-11-07T08:19:03Z"
+          }
+        }
+      }
+    ]
+  }
+]

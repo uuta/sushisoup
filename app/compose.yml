@@ -1,0 +1,22 @@
+name: sushisoup
+
+services:
+  postgres:
+    image: postgres:17
+    container_name: sushisoup-postgres
+    ports:
+      - "127.0.0.1:54329:5432"
+    environment:
+      POSTGRES_DB: sushisoup
+      POSTGRES_USER: sushisoup
+      POSTGRES_PASSWORD: sushisoup_dev_password
+    volumes:
+      - sushisoup_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sushisoup -d sushisoup"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  sushisoup_pgdata:

@@ -1,0 +1,1 @@
+ALTER TABLE model_role_settings DROP CONSTRAINT model_role_settings_opencode_engineer_check;

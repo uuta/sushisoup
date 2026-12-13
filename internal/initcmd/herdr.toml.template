@@ -1,0 +1,6 @@
+[session]
+resume_agents_on_restore = false
+
+[terminal]
+default_shell = %s
+shell_mode = "login"

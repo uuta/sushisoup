@@ -1,0 +1,131 @@
+# Local target repositories for the v0.2 DB-backed agent runner.
+#
+# Each entry:
+#   full_name:          GitHub repo (owner/name)
+#   workspace_root:     absolute local path; main checkout and .worktrees/ live under it
+#   default_branch:     used to locate the main checkout (${workspace_root}/${default_branch})
+#   main_checkout_path: optional absolute path of the main checkout for repos
+#                       whose checkout is not at ${workspace_root}/${default_branch}
+#                       (e.g. the checkout IS workspace_root). Omit to keep the
+#                       derived default. worktrees_root always stays at
+#                       ${workspace_root}/.worktrees.
+#   enabled:            whether the Launcher may operate on this repo (default: true)
+#   review_backend:     optional; omit to use the only supported value,
+#                       noninteractive. Explicit tmux is rejected before launch.
+#   required_reviewers: optional list of GitHub logins that must have reviewed a
+#                       PR before the PR watcher moves it to ready_to_merge.
+#                       Omit or leave empty for no reviewer gate (default).
+#   review_importance_threshold:
+#                       optional integer >= 1 (default: 4). Scope: candidate
+#                       detection for TOP-LEVEL PR comments and review
+#                       summaries only. Such a body carrying `importance: N`
+#                       (the current review bot emits 1-10) becomes a PR
+#                       watcher validation candidate when N >= this threshold.
+#                       Inline review comments always reach the validation
+#                       gate regardless of importance, so this threshold never
+#                       silences them.
+#   pr_review_fix_max_rounds: optional non-negative PR review repair allowance
+#                             (default: 1; 0 disables automated repairs).
+#                             Only edits by the repo owner or a verified
+#                             write/maintain/admin collaborator grant a reset.
+#                             A changed body with a newer lastEditedAt than
+#                             the claim snapshot (or last reset) resets rounds.
+#                             Comments/title-only edits never reset it. Only
+#                             review-limit blocks automatically resume; other
+#                             blocks and uncertain deliveries need recovery.
+#                             Reset comments persist as pending until sent;
+#                             delivery retries never grant another reset.
+#                             Runs without a claim snapshot cannot auto-reset.
+#   ci_fix_max_attempts: optional non-negative repository CI repair allowance
+#                        (default: 2; 0 disables automated engineering repair).
+#   ci_retry_max_attempts: optional non-negative transient rerun allowance
+#                          (default: 1; 0 disables automated reruns).
+#
+# Required GitHub labels on each enabled repo:
+#   - status:ready        (issue is ready for the Launcher to pick up)
+#   - status:in-progress  (Launcher swaps to this after claim)
+#   - status:pr-open      (durable pr_open / pr_watching projection)
+#   - status:ready-to-merge (durable ready_to_merge projection)
+#   - status:blocked      (runner swaps to this when a run blocks; never
+#                          claimable — a human resolves the blocker and swaps
+#                          investigate and update the DB row to ready to re-enqueue)
+#   - attention:ci-failed (current verified PR head has failed required CI)
+#   - attention:conflict  (current verified PR conflicts with its base)
+#   - attention:review    (current verified PR needs review attention)
+# Provision/update this complete set consistently on every enabled repo with:
+#   sushisoup provision-labels --config app/config/repositories.yml
+#
+# v0.2 DB-backed runners also require these env/config values. Do not let
+# agents invent them:
+#   SUSHISOUP_DATABASE_URL  PostgreSQL connection URL
+#   SUSHISOUP_RUNNER_ID     stable runner identity
+#   SUSHISOUP_MACHINE_ID    stable machine/host identity
+
+# max_active_runs (optional, top-level; integer >= 1; default: 1):
+#   Global ceiling on concurrent active (non-terminal) agent_runs. Each cycle
+#   the Launcher claims up to (max_active_runs - current active runs) ready
+#   issues, at most one per repo, in the config order below. Absent or 1 means
+#   at most one new claim per cycle AND at most one concurrent active run: a
+#   uniform concurrency gate, NOT the pre-feature behavior (which claimed one
+#   new issue per cycle regardless of how many runs were already active).
+#   Raising it lets independent repos start in the same cycle instead of
+#   queuing a cycle apart.
+max_active_runs: 1
+
+# Optional observational workflow monitor. Set enabled: false for safe
+# disablement; no workflow behavior changes either way. Threshold entries are
+# independently deduplicated by rule and level. `statuses` is supported only
+# for current_stage_dwell and omitted means every current status.
+# When enabled, new blocked transitions also notify once per history event,
+# including re-blocks after reset. Pre-migration blocked history is not sent.
+# Blocked alerts include the reason, kind, PR and Issue link; no threshold is needed.
+# Keep blocked out of duration thresholds to avoid alerts for old blocked runs.
+workflow_monitor:
+  enabled: false
+  slack_webhook_env: SUSHISOUP_SLACK_WEBHOOK_URL
+  thresholds:
+    - rule: current_stage_dwell
+      level: warning
+      seconds: 3600
+      statuses: [engineering, reviewing, fixing]
+    - rule: current_stage_dwell
+      level: critical
+      seconds: 7200
+      statuses: [engineering, reviewing, fixing]
+    - rule: generation_elapsed
+      level: warning
+      seconds: 14400
+    - rule: initial_to_ready_to_merge
+      level: warning
+      seconds: 21600
+
+repositories:
+  - full_name: your-org/example-app-123
+    workspace_root: /Users/your-name/example-app-123
+    default_branch: master
+    enabled: true
+    # Gate ready_to_merge on these reviewers having reviewed the PR:
+    # required_reviewers: [gemini-code-assist]
+    # Top-level comments / review summaries with `importance: N` become
+    # validation candidates from N >= 4 (inline comments are always validated):
+    # review_importance_threshold: 4
+    # pr_review_fix_max_rounds: 1
+    # ci_fix_max_attempts: 2
+    # ci_retry_max_attempts: 1
+
+  - full_name: your-org/example-service-456
+    workspace_root: /Users/your-name/example-service-456
+    default_branch: main
+    enabled: true
+
+  # Checkout lives directly at workspace_root instead of a per-branch subdir:
+  - full_name: your-org/example-flat-checkout
+    workspace_root: /Users/your-name/example-flat-checkout
+    main_checkout_path: /Users/your-name/example-flat-checkout
+    default_branch: develop
+    enabled: true
+
+  - full_name: your-org/u
+    workspace_root: /Users/your-name/u
+    default_branch: main
+    enabled: false

@@ -1,0 +1,6 @@
+Default contract (applies to every run, with the same weight as the Issue's acceptance criteria). Unless the Issue explicitly requires it, do not add:
+1. A new place to store data (table, column, migration, file format, configuration file).
+2. A new resident process, scheduled job, or dependency on a new external service.
+3. A new exception to a documented rule (such as the repository's AGENTS.md).
+4. A new feature, setting, or command that none of the Issue's acceptance criteria needs.
+If the Engineer judges that an acceptance criterion cannot be met without one of these, do not build it: submit the existing engineer-result blocked result stating what is needed and why, for a decision. When a smaller design meets the acceptance criteria, choose it. When the Issue explicitly states something that conflicts with this default contract (for example, "add one table"), the Issue takes precedence.

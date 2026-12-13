@@ -1,0 +1,6 @@
+# Add each repository with full_name, workspace_root, and default_branch.
+# Prepare its base checkout before enabling it.
+repositories: []
+
+workflow_monitor:
+  enabled: false

@@ -1,0 +1,345 @@
+package pmservice
+
+import (
+	"errors"
+	"fmt"
+	"github.com/uuta/sushisoup/internal/store"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+	"github.com/uuta/sushisoup/internal/config"
+	"github.com/uuta/sushisoup/internal/gh"
+	"github.com/uuta/sushisoup/internal/pyjson"
+)
+
+func prRow(head, branch string) string {
+	return `{"number":7,"head":{"repo":{"full_name":"o/r"},"user":{"login":"o"},"ref":"` + branch + `","sha":"` + head + `"},"base":{"ref":"main","repo":{"full_name":"o/r"}}}`
+}
+func TestPMPR(t *testing.T) {
+	for _, name := range []string{"create", "existing", "ambiguous", "mismatch", "discovery-nonzero", "discovery-malformed", "discovery-object-empty", "discovery-object-keys", "discovery-null-repo", "remote-nonzero", "remote-changed", "local-head-missing", "local-head-changed", "wrong-remote", "two-push-urls", "remote-default", "configured-default", "parent-branch", "branch-dash", "branch-plus", "detached", "moved-head", "push-bad-stderr", "create-nonzero", "create-timeout", "create-missing", "create-bad-stdout", "create-unverified", "percent-branch", "existing-bool-number", "existing-string-number", "ls-remote-nonzero", "ls-remote-malformed", "ls-remote-empty", "push-timeout", "local-dirty", "discovery-short-circuit", "discovery-bad-stderr", "remote-bad-stderr", "writer-record-refused", "after-create-mismatch"} {
+		t.Run("pm-pr-"+name, func(t *testing.T) {
+			git, err := exec.LookPath("git")
+			require.NoError(t, err)
+			binary, err := os.Executable()
+			require.NoError(t, err)
+			root := isolate(t)
+			wt, bare := filepath.Join(root, ".worktrees/1"), filepath.Join(root, "origin.git")
+			require.NoError(t, os.MkdirAll(wt, 0700))
+			env := []string{"HOME=" + root, "PATH=/usr/bin:/bin", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null", "GIT_AUTHOR_NAME=Unit", "GIT_AUTHOR_EMAIL=unit@example.invalid", "GIT_COMMITTER_NAME=Unit", "GIT_COMMITTER_EMAIL=unit@example.invalid"}
+			setupGit := func(dir string, args ...string) string { return prGit(t, git, env, dir, args...) }
+			setupGit(root, "init", "--bare", "--quiet", "--initial-branch=main", bare)
+			setupGit(wt, "init", "--quiet", "--initial-branch=main")
+			require.NoError(t, os.WriteFile(filepath.Join(wt, "content"), []byte("fixture\n"), 0600))
+			setupGit(wt, "add", "content")
+			setupGit(wt, "commit", "--quiet", "-m", "fixture")
+			setupGit(wt, "remote", "add", "origin", bare)
+			setupGit(wt, "push", "--quiet", "origin", "main")
+			setupGit(wt, "remote", "set-url", "--push", "origin", "https://github.com/o/r.git")
+			setupGit(wt, "checkout", "--quiet", "-b", "feat/1")
+			head := setupGit(wt, "rev-parse", "HEAD")
+			branch := "feat/1"
+			if name == "percent-branch" {
+				branch = "feat/é#1"
+				setupGit(wt, "branch", "-m", branch)
+			}
+			if name == "branch-dash" {
+				branch = "-feature"
+			}
+			if name == "branch-plus" {
+				branch = "+feature"
+			}
+			cfg := config.Repository{FullName: "o/r", Enabled: true, WorkspaceRoot: root, DefaultBranch: "main"}
+			run := passRun()
+			run.Set("status", "reviewing")
+			run.Set("branch_name", branch)
+			run.Set("parent_branch", "main")
+			job := passJob("pr_preparation", "pending")
+			job.Set("source_review_execution_id", passID)
+			job.Set("input", pyjson.O("head_sha", head))
+			job.Set("result", pyjson.O("action", "open_pr", "title", "Fixture PR 日本語", "body", "Verified fixture body\n\nCloses #1"))
+			command := prCommandConfig{Root: root, Git: git, Bare: bare, Mode: name}
+			shellQuote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
+			script := "#!/bin/sh\nexec " + shellQuote(binary) + " -test.run=^TestPRCommandChild$ -- git \"$@\"\n"
+			require.NoError(t, os.WriteFile(filepath.Join(root, "git"), []byte(script), 0700))
+			// A shell writer records argv without starting the whole Go test binary;
+			// child admission remains fast when other packages compile concurrently.
+			writerScript := "#!/bin/sh\nprintf '%s\\0' \"$@\" > " + shellQuote(filepath.Join(root, "writer-args")) + "\nprintf ready > " + shellQuote(filepath.Join(root, "writer-ready")) + "\n"
+			switch name {
+			case "create-timeout", "writer-record-refused":
+				writerScript += "exec /bin/sleep 3600\n"
+			case "create-bad-stdout":
+				writerScript += "printf '\\377'\n"
+			case "create-nonzero":
+				writerScript += "exit 1\n"
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(root, "gh"), []byte(writerScript), 0700))
+			// Keep executable lookup inside the fixture, even when gh is removed.
+			childEnv := append(env, "PATH="+root, "SUSHISOUP_PR_COMMAND_CHILD=1", "SUSHISOUP_PR_COMMAND_CONFIG="+filepath.Join(root, "command.json"))
+			t.Setenv("PATH", t.TempDir())
+			db, g := NewMockStore(t), NewMockGitHub(t)
+			now := time.Now()
+			w := worker{db: db, errout: io.Discard, d: Dependencies{Git: filepath.Join(root, "git"), Environment: childEnv, GH: g, Now: func() time.Time { return now }, PRWriterTimeout: 100 * time.Millisecond, TermGrace: 100 * time.Millisecond, KillGrace: 100 * time.Millisecond}}
+			// Expected argv and refusal codes replace app.finite_orchestration.github_prepare_pr / _matching_pr
+			// and app.base_sync.push_feature_branch. Preserve operand order and fences.
+			gitArgs := [][]string{
+				{"diff", "--no-ext-diff", "--quiet", "HEAD", "--"}, {"rev-parse", "--verify", "HEAD"},
+				{"remote", "get-url", "--push", "--all", "origin"}, {"check-ref-format", "refs/heads/" + branch},
+				{"check-ref-format", "refs/heads/main"}, {"ls-remote", "--symref", "--", "origin", "HEAD"},
+				{"check-ref-format", "refs/heads/main"}, {"rev-parse", "--abbrev-ref", "HEAD"},
+				{"rev-parse", "HEAD"}, {"push", "https://github.com/o/r.git", "--", head + ":refs/heads/" + branch},
+				{"diff", "--no-ext-diff", "--quiet", "HEAD", "--"}, {"rev-parse", "--verify", "HEAD"},
+			}
+			discovery := gh.Result{Out: "[]"}
+			remote := gh.Result{Out: head + "\n"}
+			verified := gh.Result{Out: "[" + prRow(head, branch) + "]"}
+			code := ""
+			uncertain := false
+			gitCount := len(gitArgs)
+			ghCount := 3
+			writer := true
+			completeWriter := true
+			number := 7
+			refuse := func(c string, n int) { code = c; gitCount = n; writer = false; ghCount = 1; completeWriter = false }
+			pushFailure := func(n int) { refuse("pr_branch_publication_failed", n) }
+			switch name {
+			case "local-head-missing":
+				object(job.Get("input")).Set("head_sha", nil)
+				refuse("pr_reviewed_head_missing", 0)
+				ghCount = 0
+			case "local-head-changed":
+				object(job.Get("input")).Set("head_sha", strings.Repeat("a", 40))
+				refuse("pr_local_head_changed", 2)
+				ghCount = 0
+			case "local-dirty":
+				require.NoError(t, os.WriteFile(filepath.Join(wt, "content"), []byte("changed\n"), 0600))
+				refuse("pr_local_head_verification_failed", 1)
+				ghCount = 0
+			case "existing", "existing-bool-number", "existing-string-number":
+				discovery = verified
+				writer = false
+				completeWriter = false
+				ghCount = 2
+				gitArgs = append(gitArgs[:2], gitArgs[10:]...)
+				gitCount = 4
+				if name == "existing-bool-number" {
+					discovery.Out = strings.Replace(discovery.Out, `"number":7`, `"number":true`, 1)
+					number = 1
+				}
+				if name == "existing-string-number" {
+					discovery.Out = strings.Replace(discovery.Out, `"number":7`, `"number":" 7 "`, 1)
+				}
+			case "ambiguous":
+				discovery.Out = "[" + prRow(head, branch) + "," + prRow(head, branch) + "]"
+				refuse("pr_identity_ambiguous", 2)
+			case "mismatch":
+				discovery.Out = "[" + prRow(strings.Repeat("a", 40), branch) + "]"
+				refuse("pr_coordinates_mismatch", 2)
+			case "discovery-nonzero":
+				discovery.Code = 1
+				refuse("pr_discovery_failed", 2)
+			case "discovery-malformed", "discovery-object-keys", "discovery-null-repo":
+				discovery.Out = map[string]string{"discovery-malformed": "{", "discovery-object-keys": `{"x":1}`, "discovery-null-repo": `[{"head":{"repo":null}}]`}[name]
+				refuse("pr_discovery_failed", 2)
+			case "discovery-object-empty":
+				discovery.Out = `{}`
+			case "discovery-short-circuit":
+				discovery.Out = `[{"head":{"repo":{"full_name":"other/repo"},"user":null}}]`
+			case "discovery-bad-stderr":
+				discovery.Err = string([]byte{255})
+				refuse("pr_discovery_failed", 2)
+			case "remote-nonzero", "remote-changed", "remote-bad-stderr":
+				refuse(map[string]string{"remote-nonzero": "pr_remote_head_unavailable", "remote-changed": "pr_remote_head_changed", "remote-bad-stderr": "pr_remote_head_verification_failed"}[name], 10)
+				ghCount = 2
+				if name == "remote-nonzero" {
+					remote.Code = 1
+				}
+				if name == "remote-changed" {
+					remote.Out = strings.Repeat("a", 40)
+				}
+				if name == "remote-bad-stderr" {
+					remote.Err = string([]byte{255})
+				}
+			case "wrong-remote":
+				setupGit(wt, "remote", "set-url", "--push", "origin", "https://github.com/other/repo.git")
+				pushFailure(3)
+			case "two-push-urls":
+				setupGit(wt, "remote", "set-url", "--add", "--push", "origin", "https://github.com/other/repo.git")
+				pushFailure(3)
+			case "configured-default":
+				cfg.DefaultBranch = branch
+				pushFailure(4)
+			case "remote-default":
+				setupGit(bare, "update-ref", "refs/heads/feat/1", head)
+				setupGit(bare, "symbolic-ref", "HEAD", "refs/heads/feat/1")
+				gitArgs[6][1] = "refs/heads/feat/1"
+				pushFailure(7)
+			case "parent-branch":
+				run.Set("parent_branch", branch)
+				pushFailure(8)
+			case "branch-dash", "branch-plus":
+				pushFailure(3)
+			case "detached":
+				setupGit(wt, "checkout", "--quiet", "--detach")
+				pushFailure(8)
+			case "moved-head":
+				setupGit(wt, "commit", "--allow-empty", "--quiet", "-m", "future")
+				command.Future = setupGit(wt, "rev-parse", "HEAD")
+				setupGit(wt, "update-ref", "refs/heads/feat/1", head)
+				pushFailure(9)
+			case "ls-remote-empty":
+				setupGit(bare, "symbolic-ref", "HEAD", "refs/heads/missing")
+				pushFailure(6)
+			case "ls-remote-nonzero", "ls-remote-malformed":
+				command.Override = append([]string{"-C", wt}, gitArgs[5]...)
+				if name == "ls-remote-nonzero" {
+					command.Exit = 3
+				} else {
+					command.Out = []byte("ref: refs/heads/main HEAD\n")
+				}
+				pushFailure(6)
+			case "push-bad-stderr", "push-timeout":
+				pushFailure(10)
+				if name == "push-timeout" {
+					w.d.PushTimeout = 500 * time.Millisecond
+				}
+			case "create-missing":
+				require.NoError(t, os.Remove(filepath.Join(root, "gh")))
+				code = "pr_writer_not_started"
+				writer = false
+				completeWriter = false
+				ghCount = 2
+			case "create-nonzero", "create-timeout", "create-bad-stdout", "writer-record-refused":
+				code = map[string]string{"create-nonzero": "pr_create_failed", "create-timeout": "pr_create_deadline_exceeded", "create-bad-stdout": "pr_writer_completion_unverified", "writer-record-refused": "pr_writer_completion_unverified"}[name]
+				uncertain = true
+				ghCount = 2
+				completeWriter = name == "create-nonzero"
+			case "create-unverified":
+				verified.Out = "[]"
+				code = "pr_created_identity_unverified"
+				uncertain = true
+			case "after-create-mismatch":
+				verified.Out = "[" + prRow(strings.Repeat("a", 40), branch) + "]"
+				code = "pr_coordinates_mismatch"
+				uncertain = true
+			}
+			prWriteConfig(t, command)
+			discoverArgs := []string{"api", "-X", "GET", "repos/o/r/pulls", "-f", "state=open", "-f", "head=o:" + branch, "-f", "per_page=100"}
+			remoteBranch := "feat%2F1"
+			if name == "percent-branch" {
+				remoteBranch = "feat%2F%C3%A9%231"
+			}
+			var previousGH *mock.Call
+			if ghCount > 0 {
+				previousGH = g.EXPECT().Run(discoverArgs).Return(discovery).Once()
+			}
+			if ghCount > 1 {
+				previousGH = g.EXPECT().Run([]string{"api", "repos/o/r/commits/" + remoteBranch, "--jq", ".sha"}).Run(func([]string) {
+					if name == "create-missing" {
+						_, err := os.Stat(filepath.Join(root, "gh"))
+						require.True(t, os.IsNotExist(err))
+					}
+				}).Return(remote).Once().NotBefore(previousGH)
+			}
+			if ghCount > 2 {
+				g.EXPECT().Run(discoverArgs).Return(verified).Once().NotBefore(previousGH)
+			}
+			var pid int
+			if writer {
+				var recordErr error
+				if name == "writer-record-refused" {
+					recordErr = errors.New("receipt refused")
+				}
+				db.EXPECT().PMRecordEffectProcess(passID, mock.Anything, mock.Anything, now.Add(w.d.PRWriterTimeout)).Run(func(_ string, p, group int, _ time.Time) {
+					require.Positive(t, p)
+					require.Equal(t, p, group)
+					pid = p
+					t.Cleanup(func() {
+						if t.Failed() {
+							_ = syscall.Kill(-p, syscall.SIGKILL)
+						}
+					})
+					// Wait only for child admission, so refusal deterministically tests a live writer.
+					require.Eventually(t, func() bool {
+						info, err := os.Stat(filepath.Join(root, "writer-ready"))
+						return err == nil && info.Size() > 0
+					}, 5*time.Second, time.Millisecond)
+				}).Return(recordErr).Once()
+				if completeWriter {
+					db.EXPECT().PMCompleteEffectProcess(passID).Return(nil).Once()
+				}
+			}
+			db.EXPECT().PMExpire().Return(nil).Once()
+			db.EXPECT().PMRuns().Return(fixtureRows[store.PMRun](t, []*pyjson.Object{run}), nil).Once()
+			db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, run), nil).Times(2)
+			db.EXPECT().CommandCurrentResult("o/r", 1).Return(nil, nil).Once()
+			db.EXPECT().PMFailures("o/r", 1).Return(nil, nil).Once()
+			db.EXPECT().PMEffects("o/r", 1).Return(fixtureRows[store.PMStep](t, []*pyjson.Object{job}), nil).Once()
+			db.EXPECT().PMBeginEffect(passID).Return(fixtureRow[store.PMStep](t, job), nil).Once()
+			if code == "" {
+				db.EXPECT().PMFinishPR(passID, number).Return(nil).Once()
+				var reserved *pyjson.Object
+				if name == "create" {
+					// A failed observation write after PR creation still finishes the pass.
+					reserved = pyjson.O("submission_id", "s", "observation", pyjson.O("summary", "Merge parsers", "location", "a.go", "concern", "copies", "benefit", "one owner"))
+					g.EXPECT().Run(mock.MatchedBy(func(args []string) bool { return len(args) > 1 && args[0] == "issue" && args[1] == "create" })).Return(gh.Result{Code: 1, Err: "label not found"}).Once()
+				}
+				db.EXPECT().ReserveObservation("o/r", 1, text(object(run.Get("metadata")), "orchestration_generation")).Return(fixtureRow[store.ReservedObservation](t, reserved), nil).Once()
+				db.EXPECT().PMClaim("").Return(nil, nil).Once()
+			} else {
+				persisted := code
+				if uncertain {
+					persisted = "effect_" + code
+				}
+				db.EXPECT().PMBlock(passID, mock.MatchedBy(func(reason string) bool {
+					if uncertain {
+						return strings.Contains(reason, "inspect external reality before retrying")
+					}
+					return strings.HasPrefix(reason, "PR creation was not attempted ("+code+"):")
+				}), persisted, uncertain, (*store.DeliveryReceipt)(nil)).Return(true, nil).Once()
+			}
+			started := time.Now()
+			_, err = w.pass([]config.Repository{cfg})
+			require.NoError(t, err)
+			require.Less(t, time.Since(started), 10*time.Second, "short timers must not wait for production deadlines")
+			var expected [][]string
+			for _, args := range gitArgs[:gitCount] {
+				expected = append(expected, append([]string{"git", "-C", wt}, args...))
+			}
+			require.Equal(t, expected, prCalls(t, root))
+			writerArgs, readErr := os.ReadFile(filepath.Join(root, "writer-args"))
+			if writer {
+				require.NoError(t, readErr)
+				require.Equal(t, []string{"pr", "create", "--repo", "o/r", "--base", "main", "--head", "o:" + branch, "--title", "Fixture PR 日本語", "--body", "Verified fixture body\n\nCloses #1"}, strings.Split(strings.TrimSuffix(string(writerArgs), "\x00"), "\x00"))
+			} else {
+				require.True(t, os.IsNotExist(readErr), "unexpected PR writer")
+			}
+			if pid > 0 {
+				require.Eventually(t, func() bool { return errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH) }, time.Second, time.Millisecond, "writer process group leaked: %d", pid)
+			}
+			if gitCount >= 10 && name != "push-timeout" && name != "push-bad-stderr" && name != "existing" && !strings.HasPrefix(name, "existing-") {
+				require.Equal(t, head, setupGit(bare, "rev-parse", "refs/heads/"+branch))
+			}
+		})
+	}
+}
+
+func TestPMPRMissingIdentity(t *testing.T) {
+	for _, key := range []string{"SUSHISOUP_DATABASE_URL", "SUSHISOUP_RUNNER_ID", "SUSHISOUP_MACHINE_ID"} {
+		t.Run("pm-startup-missing-"+key, func(t *testing.T) {
+			root := isolate(t)
+			// Store.TestIdentity owns validation; the CLI must return before acquiring a lock.
+			d := Dependencies{Paths: func(string) (string, string, error) { return root, root, nil }, Config: func(string) ([]config.Repository, error) { return nil, nil }, Open: func() (Store, error) { return nil, fmt.Errorf("missing %s", key) }}
+			require.Equal(t, 1, Run([]string{"--config", "config", "--lock-file", filepath.Join(root, "lock"), "--once"}, root, d, io.Discard, io.Discard))
+			_, err := os.Stat(filepath.Join(root, "lock"))
+			require.True(t, os.IsNotExist(err))
+		})
+	}
+}

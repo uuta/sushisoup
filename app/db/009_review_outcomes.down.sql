@@ -1,0 +1,11 @@
+ALTER TABLE review_executions
+    DROP CONSTRAINT review_executions_outcome_state_check,
+    DROP CONSTRAINT review_executions_retry_time_check,
+    DROP CONSTRAINT review_executions_outcome_pair_check,
+    DROP CONSTRAINT review_executions_attempt_count_check,
+    DROP CONSTRAINT review_executions_next_action_check,
+    DROP CONSTRAINT review_executions_outcome_check,
+    DROP COLUMN retry_not_before,
+    DROP COLUMN attempt_count,
+    DROP COLUMN next_action,
+    DROP COLUMN outcome;

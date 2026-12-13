@@ -1,0 +1,1 @@
+DROP TRIGGER issue_snapshots_no_truncate ON issue_snapshots;

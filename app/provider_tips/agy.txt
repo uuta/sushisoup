@@ -1,0 +1,10 @@
+For an interactive Engineer assignment, use the normal shell and editing tools
+as needed to implement and verify the work. The headless PM/review Bash limits
+do not apply to the Engineer. Follow the finite runner completion contract:
+commit the implementation, then run the exact sushisoup engineer-result
+command supplied with the assignment, including its step, generation, base and
+HEAD coordinates and JSON verification evidence. Require exit 0 and durable
+acknowledgment before reporting completion. A prose reply or ending your turn
+does not submit a candidate. Do not choose or start a reviewer, push, or open a
+PR when the assignment delegates publication to pr_preparation. These Engineer
+instructions do not change the tool restrictions of a headless PM/review role.

@@ -1,0 +1,180 @@
+// Package pmprotocol owns the finite PM schema, prompts and result validation.
+package pmprotocol
+
+import (
+	"embed"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/uuta/sushisoup/internal/pyjson"
+	"github.com/uuta/sushisoup/internal/pytext"
+	"github.com/uuta/sushisoup/internal/reviewprotocol"
+)
+
+//go:embed assets/*
+var assets embed.FS
+var Actions = map[string][]string{"planning": {"handoff_engineer", "human_attention"}, "review_selection": {"human_attention", "select_review"}, "triage": {"fix", "human_attention", "prepare_pr"}, "fix_handoff": {"handoff_engineer", "human_attention"}, "pr_preparation": {"human_attention", "open_pr"}}
+
+func Object(v any) *pyjson.Object {
+	if o, ok := v.(*pyjson.Object); ok && o != nil {
+		return o
+	}
+	return pyjson.O()
+}
+func Text(o *pyjson.Object, k string) string { s, _ := o.Get(k).(string); return s }
+func Validate(kind string, value any, input *pyjson.Object) (*pyjson.Object, error) {
+	actions, ok := Actions[kind]
+	if !ok {
+		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, fmt.Sprintf("unsupported PM step kind %s", pyjson.Repr(kind)))
+	}
+	result, ok := value.(*pyjson.Object)
+	if !ok || result == nil {
+		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "PM step result must be a JSON object")
+	}
+	fields := []string{"action", "summary", "instructions", "title", "body", "human_attention_reason"}
+	if kind == "review_selection" {
+		fields = []string{"action", "summary", "workflow_identifier", "workflow_version", "configuration", "human_attention_reason"}
+	}
+	keys := result.Keys()
+	sort.Strings(keys)
+	sort.Strings(fields)
+	if !slices.Equal(keys, fields) {
+		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "PM step result fields must be exactly: "+strings.Join(fields, ", "))
+	}
+	action := Text(result, "action")
+	if !slices.Contains(actions, action) {
+		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, fmt.Sprintf("invalid %s action %s", kind, pyjson.Repr(result.Get("action"))))
+	}
+	nonempty := func(key string) bool { s, ok := result.Get(key).(string); return ok && pytext.Strip(s) != "" }
+	if !nonempty("summary") {
+		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "PM step result requires a non-empty summary")
+	}
+	if action == "human_attention" && !nonempty("human_attention_reason") {
+		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "human_attention requires a specific non-empty reason")
+	}
+	if action == "handoff_engineer" && result.Get("instructions") != nil {
+		if _, ok := result.Get("instructions").(string); !ok {
+			return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "engineer handoff instructions must be a string or null")
+		}
+	}
+	if action == "open_pr" {
+		for _, key := range []string{"title", "body"} {
+			if !nonempty(key) {
+				return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "open_pr requires non-empty "+key)
+			}
+		}
+	}
+	result = result.Copy()
+	if kind == "pr_preparation" && action == "open_pr" && pyjson.Truthy(input.Get("unverifiable_external")) {
+		values, ok := input.Get("unverifiable_external").([]any)
+		if !ok {
+			return nil, reviewprotocol.NewError(reviewprotocol.ClassTypeError, "external requirements must be iterable")
+		}
+		section := "Supervisor/human verifies these items before merge."
+		for _, v := range values {
+			s, ok := v.(string)
+			if !ok {
+				return nil, reviewprotocol.NewError(reviewprotocol.ClassTypeError, "external requirement must be a string")
+			}
+			section += "\n- " + s
+		}
+		if !strings.Contains(Text(result, "body"), section) {
+			result.Set("body", Text(result, "body")+"\n\n"+section)
+		}
+	}
+	if action == "select_review" {
+		if result.Get("workflow_identifier") != "noninteractive" {
+			return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "unsupported review workflow "+pyjson.Repr(result.Get("workflow_identifier")))
+		}
+		config := Object(result.Get("configuration"))
+		_, object := result.Get("configuration").(*pyjson.Object)
+		valid := object && pyjson.Equal(config, pyjson.O())
+		if profiles := input.Get("profile_options"); profiles != nil {
+			valid = object && len(config.Fields) == 1 && config.Fields[0].Key == "profile" && contains(profiles, config.Get("profile"))
+		}
+		if result.Get("workflow_version") != "v1" || !valid {
+			return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "review workflow version/configuration is not allowlisted")
+		}
+	}
+	if kind == "triage" && input != nil {
+		expected := map[string]string{"clean": "prepare_pr", "fix_required": "fix", "blocked": "human_attention"}[Text(input, "review_status")]
+		if expected == "" || action != expected {
+			var want any = expected
+			if expected == "" {
+				want = nil
+			}
+			return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, fmt.Sprintf("triage action must preserve the DB-authoritative review result: expected %s, got %s", pyjson.Repr(want), pyjson.Repr(action)))
+		}
+	}
+	return result, nil
+}
+func contains(values, v any) bool {
+	switch values := values.(type) {
+	case []any:
+		for _, item := range values {
+			if pyjson.Equal(item, v) {
+				return true
+			}
+		}
+	case *pyjson.Object:
+		if key, ok := v.(string); ok {
+			_, found := values.Lookup(key)
+			return found
+		}
+	}
+	return false
+}
+func Triage(input *pyjson.Object) (*pyjson.Object, error) {
+	action := map[string]string{"open_pr": "prepare_pr", "fix": "fix", "blocked": "human_attention"}[Text(input, "next_step")]
+	if action == "" {
+		return nil, reviewprotocol.NewError(reviewprotocol.ClassKeyError, pyjson.Repr(input.Get("next_step")))
+	}
+	summary := input.Get("review_summary")
+	if !pyjson.Truthy(summary) {
+		summary = input.Get("review_status")
+	}
+	var reason any
+	if action == "human_attention" {
+		if reviewprotocol.RequiresEngineerFollowup(input.Get("source_review_status"), input.Get("blocker_kind")) {
+			reason = "Review fix-round budget exhausted. " + pyjson.Str(summary)
+		} else {
+			reason = "Review blocked (blocker_kind=" + pyjson.Str(input.Get("blocker_kind")) + "). " + pyjson.Str(summary)
+		}
+	}
+	return pyjson.O("action", action, "summary", summary, "instructions", nil, "title", nil, "body", nil, "human_attention_reason", reason), nil
+}
+func Schema(kind string, input *pyjson.Object) (*pyjson.Object, error) {
+	data, err := assets.ReadFile("assets/" + kind + ".json")
+	if err != nil {
+		return nil, err
+	}
+	v, err := pyjson.Decode(data)
+	if err != nil {
+		return nil, err
+	}
+	schema := v.(*pyjson.Object)
+	if kind == "review_selection" && input.Get("profile_options") != nil {
+		config := Object(Object(schema.Get("properties")).Get("configuration"))
+		config.Set("properties", pyjson.O("profile", pyjson.O("type", "string", "enum", input.Get("profile_options"))))
+		config.Set("required", []any{"profile"})
+	}
+	return schema, nil
+}
+func Prompt(kind string, input *pyjson.Object) (string, error) {
+	prefix, err := assets.ReadFile("assets/" + kind + ".txt")
+	if err != nil {
+		return "", err
+	}
+	data, err := pyjson.Encode(input, pyjson.SortedUnicode)
+	return strings.Replace(string(prefix), "{{default_contract}}", DefaultContract(), 1) + string(data), err
+}
+func MobileContract() string { b, _ := assets.ReadFile("assets/mobile.txt"); return string(b) }
+
+// DefaultContract is the sole copy of the conditions every run's contract
+// carries into planning, the Engineer handoff and the review request.
+func DefaultContract() string {
+	b, _ := assets.ReadFile("assets/default_contract.txt")
+	return string(b)
+}

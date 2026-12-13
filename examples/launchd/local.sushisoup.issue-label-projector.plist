@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Optional launchd deployment. Set the log paths before bootstrapping. -->
+<plist version="1.0"><dict>
+  <key>Label</key><string>local.sushisoup.issue-label-projector</string>
+  <key>ProgramArguments</key>
+    <array>
+        <string>/bin/zsh</string>
+        <string>-lc</string>
+        <string>exec "$HOME/.local/share/sushisoup/bin/sushisoup" issue-label-projector --config "$HOME/.config/sushisoup/repositories.yml" --once</string>
+    </array>
+  <key>StartInterval</key><integer>15</integer>
+  <key>RunAtLoad</key><false/>
+  <key>EnvironmentVariables</key><dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>StandardOutPath</key><string>/Users/your-name/Library/Logs/sushisoup-issue-label-projector.log</string>
+  <key>StandardErrorPath</key><string>/Users/your-name/Library/Logs/sushisoup-issue-label-projector.log</string>
+</dict></plist>

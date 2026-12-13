@@ -1,0 +1,84 @@
+template: testify
+dir: '{{.InterfaceDir}}'
+filename: mocks_test.go
+pkgname: '{{.SrcPackageName}}'
+packages:
+  github.com/uuta/sushisoup/cmd/sushisoup:
+    interfaces:
+      evidenceStore:
+  github.com/uuta/sushisoup/internal/escape:
+    interfaces:
+      Store:
+      GitHub:
+  github.com/uuta/sushisoup/internal/launcher:
+    interfaces:
+      GitHub:
+      Store:
+  github.com/uuta/sushisoup/internal/projector:
+    interfaces:
+      Store:
+      GitHub:
+  github.com/uuta/sushisoup/internal/monitor:
+    interfaces:
+      Store:
+  github.com/uuta/sushisoup/internal/reviewservice:
+    interfaces:
+      Store:
+      GitHub:
+      Model:
+      PublishTx:
+  github.com/uuta/sushisoup/internal/agentrun:
+    interfaces:
+      Store:
+      GitHub:
+      DirectGitHub:
+      AnchorTx:
+      Slack:
+  github.com/uuta/sushisoup/internal/pmservice:
+    interfaces:
+      Store:
+      GitHub:
+      Model:
+      TriageTx:
+      Herdr:
+      Slack:
+  github.com/uuta/sushisoup/internal/prwatcher:
+    interfaces:
+      Store:
+      CIRetryValidator:
+      CIRerunner:
+      Handoffs:
+      Notifier:
+      Herdr:
+      GitHub:
+      MergeGitHub:
+      MergeObserver:
+      CommentValidator:
+      CommitVerifier:
+      RealityFetcher:
+      CommitFetcher:
+      FileFetcher:
+  github.com/uuta/sushisoup/internal/prwatcher/resolution:
+    interfaces:
+      Store:
+      CommitVerifier:
+      RealityFetcher:
+      ActorFetcher:
+  # Also generate the cleanup seams in the watcher package for command tests.
+  github.com/uuta/sushisoup/internal/prwatcher/cleanup:
+    interfaces:
+      Store:
+        configs:
+          - {}
+          - dir: '{{.InterfaceDir}}/..'
+            filename: cleanup_mocks_test.go
+            pkgname: prwatcher
+            structname: MockCleanupStore
+      Herdr:
+        configs:
+          - {}
+          - dir: '{{.InterfaceDir}}/..'
+            filename: cleanup_mocks_test.go
+            pkgname: prwatcher
+            structname: MockCleanupHerdr
+      MergeObserver:

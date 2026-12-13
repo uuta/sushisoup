@@ -1,0 +1,56 @@
+# Task aliases for the sushisoup runner.
+#
+# Commands resolve ~/.config/sushisoup/env themselves. Install sushisoup and add
+# ~/.local/bin to PATH before running these aliases.
+
+[tasks.launcher-dry-run]
+run = "sushisoup launcher --config \"$HOME/.config/sushisoup/repositories.yml\" --dry-run"
+dir = ".."
+
+[tasks.launcher]
+run = "sushisoup launcher --config \"$HOME/.config/sushisoup/repositories.yml\""
+dir = ".."
+
+[tasks.pm-step-service]
+run = "sushisoup pm-step-service --config \"$HOME/.config/sushisoup/repositories.yml\" --once"
+dir = ".."
+
+[tasks.pr-watcher]
+run = "sushisoup pr-watcher --config \"$HOME/.config/sushisoup/repositories.yml\" --once"
+dir = ".."
+
+[tasks.issue-label-projector]
+run = "sushisoup issue-label-projector --config \"$HOME/.config/sushisoup/repositories.yml\" --once"
+dir = ".."
+
+[tasks.workflow-monitor]
+run = "sushisoup workflow-monitor --config \"$HOME/.config/sushisoup/repositories.yml\" --once"
+dir = ".."
+
+[tasks.test]
+run = "go test ./..."
+dir = ".."
+
+[tasks.db-up]
+run = "docker compose -f compose.yml up -d --wait postgres"
+dir = "."
+
+[tasks.db-down]
+run = "docker compose -f compose.yml down"
+dir = "."
+
+[tasks.db-psql]
+run = "docker compose -f compose.yml exec postgres psql -U sushisoup -d sushisoup"
+dir = "."
+
+[tasks.db-migrate]
+run = "sushisoup db migrate"
+dir = "."
+
+[tasks.db-migrate-status]
+run = "sushisoup db status"
+dir = "."
+
+[tasks.db-new]
+run = "docker run --rm -v \"$PWD:/workspace\" -w /workspace migrate/migrate:v4.18.3 create -ext sql -dir db -seq -digits 3"
+dir = "."
