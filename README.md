@@ -35,6 +35,32 @@ sushisoup runs `codex`, `claude`, `opencode`, and `agy` for Engineer, PM, and re
 
 If sushisoup cannot continue safely, the label becomes `status:blocked`. It tries to post the reason on the issue.
 
+### Trust and write boundaries
+
+Agents do not coordinate directly. Every handoff, review input, and label projection goes through PostgreSQL:
+
+```mermaid
+flowchart LR
+    You["You (issue contract & final merge)"]
+    GH["GitHub (Issue, PR, CI, labels)"]
+    Core["sushisoup + PostgreSQL (fenced state)"]
+
+    subgraph Local["Your machine"]
+        WT["Git worktree (feat/issue)"]
+        Eng["Engineer CLI (via Herdr)"]
+        Rev["Reviewer CLIs (OS sandbox: read-only)"]
+    end
+
+    You -->|"Issue + status:ready / manual merge"| GH
+    GH <-->|"Claim, open PR, project labels, watch CI"| Core
+    Core -->|"Assignment / bounded fix"| Eng
+    Eng -->|"Read & write commits"| WT
+    Eng -->|"engineer-result (HEAD & evidence)"| Core
+    Core -->|"SHA-256 bound diff"| Rev
+    WT -.->|"Read-only mount"| Rev
+    Rev -->|"Contract/bug must-fixes only"| Core
+```
+
 ## What you need
 
 - macOS or Linux for the runner. Headless `claude`, `opencode`, and `agy`
@@ -199,3 +225,9 @@ See [model settings](docs/noninteractive-reviews.md#selectable-model-settings-mi
 - [Database guide](app/db/README.md): migration procedures.
 - [Testing guide](docs/testing.md): contributor verification rules.
 - [Agent instructions](app/AGENTS.md): workflow rules for agents working on sushisoup itself.
+
+## Status and support
+
+sushisoup is built primarily for production runs on the maintainer's own repositories and is published as-is under [Apache-2.0](LICENSE). Issues and pull requests are reviewed on a best-effort basis; environment-specific setup troubleshooting is not guaranteed.
+
+Report security vulnerabilities privately through [GitHub Security Advisories](https://github.com/uuta/sushisoup/security/advisories/new) rather than public issues.
