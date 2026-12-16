@@ -64,17 +64,19 @@ type modelSettingChoice struct {
 	ModelChoice
 }
 
-var modelSettingsEngines = [...]string{"codex", "claude", "opencode", "agy"}
+var modelSettingsEngines = [...]string{"codex", "claude", "opencode", "agy", "sakana"}
 
 type modelSettingsModels struct {
 	ready       chan struct{}
 	choices     []modelSettingChoice
 	options     []string
 	description string
+	engineer    *modelSettingsModels
 }
 
 func startModelSettingsModels(ctx context.Context, catalog []*store.CatalogModel, fetch modelListFetch, wait func(time.Duration)) *modelSettingsModels {
 	models := &modelSettingsModels{ready: make(chan struct{})}
+	models.engineer = &modelSettingsModels{ready: models.ready}
 	type engineResult struct {
 		choices []ModelChoice
 		err     error
@@ -88,21 +90,29 @@ func startModelSettingsModels(ctx context.Context, catalog []*store.CatalogModel
 	}
 	go func() {
 		group.Wait()
-		models.choices = []modelSettingChoice{{}} // reset always comes first
-		models.options = []string{"Reset to default"}
-		var messages []string
-		for i, result := range results {
-			engine := modelSettingsEngines[i]
-			if result.err != nil {
-				messages = append(messages, "Could not load "+engine+" models")
-				continue
+		for _, view := range []*modelSettingsModels{models, models.engineer} {
+			view.choices = []modelSettingChoice{{}} // reset always comes first
+			view.options = []string{"Reset to default"}
+			var messages []string
+			for i, result := range results {
+				engine := modelSettingsEngines[i]
+				switch {
+				case view == models.engineer && engine == "sakana":
+					continue
+				case result.err != nil && engine == "sakana":
+					messages = append(messages, result.err.Error())
+					continue
+				case result.err != nil:
+					messages = append(messages, "Could not load "+engine+" models")
+					continue
+				}
+				for _, choice := range result.choices {
+					view.choices = append(view.choices, modelSettingChoice{engine, choice})
+					view.options = append(view.options, engine+" / "+choice.Model)
+				}
 			}
-			for _, choice := range result.choices {
-				models.choices = append(models.choices, modelSettingChoice{engine, choice})
-				models.options = append(models.options, engine+" / "+choice.Model)
-			}
+			view.description = strings.Join(messages, "\n")
 		}
-		models.description = strings.Join(messages, "\n")
 		close(models.ready)
 	}()
 	return models
@@ -171,6 +181,9 @@ func editModelSettings(ctx context.Context, db Store, fetch modelListFetch, wait
 }
 
 func editModelRole(ctx context.Context, db Store, role string, models *modelSettingsModels, fetch modelListFetch, wait func(time.Duration), choose func(ModelSettingsPrompt) (int, error)) (string, error) {
+	if role == "engineer" {
+		models = models.engineer
+	}
 	prompt := ModelSettingsPrompt{Title: role + " / model", Filter: true, models: models}
 	for {
 		selected, err := choose(prompt)

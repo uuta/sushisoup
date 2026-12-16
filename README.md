@@ -17,6 +17,7 @@ License: [Apache-2.0](LICENSE)
 Write an issue and add `status:ready`. sushisoup plans the work, starts a coding agent (the Engineer) in its own git worktree, reviews the result with separate agents, and opens a PR. It then checks CI, merge conflicts, and review comments until the PR is ready to merge. You review and merge it yourself.
 
 sushisoup runs `codex`, `claude`, `opencode`, and `agy` for Engineer, PM, and review roles. Each CLI handles its own login; sushisoup stores no model API keys.
+On Linux, `sakana` (Sakana Code) is also available for PM and all review roles.
 
 ## How a run goes
 
@@ -68,6 +69,8 @@ flowchart LR
   user namespaces. macOS allows Claude's specific `/private/tmp/claude-*` runtime
   paths. For `agy`, macOS allows writes only to scratch, `/dev/null`, and the PTY
   devices it needs. Linux gives `agy` zero writable host mounts.
+  Sakana PM and review calls require the Linux sandbox and get zero writable
+  host mounts.
   Linux uses a private `/tmp` for runtime files and invocation scratch and
   checks the mounts before startup.
   See [the review sandbox contract](docs/noninteractive-reviews.md#headless-filesystem-sandbox).
@@ -202,6 +205,18 @@ sushisoup model-settings set review.standard.requirements agy gemini-4-carbon hi
 Use `agy models` to see the available models. Use the base name for models with
 an effort suffix, and use `default` for fixed-effort models such as
 `gemini-pro-orchestrator`.
+
+With schema version 37 applied on Linux, log in through `sakana` and run it
+once to populate `$HOME/.sakana/models.json`. Choose an enabled model and
+`high` or `xhigh` in the picker, or set it directly.
+
+```sh
+sushisoup model-settings set pm sakana fugu-max high
+sushisoup model-settings set review.standard.requirements sakana fugu-max xhigh
+```
+
+Sakana is unavailable for Engineer. Both discovery and execution use
+`$HOME/.sakana`. Custom `SAKANA_HOME` is unsupported.
 
 See [model settings](docs/noninteractive-reviews.md#selectable-model-settings-migration-019) for all commands and details.
 

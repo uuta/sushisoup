@@ -122,10 +122,15 @@ terminal target from either.
 
 - The Go review policy owns lens names and the Go model-settings defaults own
   the default role map. Do not seed overrides. Engineer, PM and review roles
-  support codex, claude, opencode and agy at schema version 36. The owner logs in
+  support codex, claude, opencode and agy. The owner logs in
   via `agy` and selects a model with `sushisoup model-settings set pm agy gemini-4-carbon high`
   or the picker. Engineer terminals also require `herdr integration install antigravity-cli`.
   Fixed-effort models use `default`.
+- Schema version 37 supports `sakana` for PM and all review roles on Linux.
+  Engineer cannot use it. The owner logs in through Sakana and runs it once to
+  populate `$HOME/.sakana/models.json`. Discovery and execution use
+  `$HOME/.sakana`. Custom `SAKANA_HOME` is unsupported. Sakana efforts are
+  `high` and `xhigh`.
 - Resolve settings once, into a persisted generation/HEAD-bound snapshot.
   Retries, re-armed startup, assignments and watcher handoffs use the recorded
   policy; never reread live settings for a prepared candidate, and never
@@ -151,6 +156,10 @@ terminal target from either.
   filesystem write isolation. Linux alone masks the runner environment file.
   On Linux its PTY uses private `/dev` and it gets zero writable host mounts.
   Its CLI log goes to scratch.
+  Sakana also gets zero writable host mounts on Linux. It uses CLI read-only
+  permissions, disables tool networking and web search, and sets
+  `SAKANA_MIDDLEWARE=0` to disable project middleware. macOS fails closed
+  before starting Sakana.
   Sandbox unavailability fails closed.
 - Accepted Supervisor findings about Claude go in `app/provider_tips/claude.txt`
   through a fix commit.
@@ -158,7 +167,7 @@ terminal target from either.
 ## Engineer limits
 
 - Never probe real model CLIs or migrate the live DB as Engineer. Use fake CLIs
-  and fixtures for `agy` and Herdr verification.
+  and fixtures for `agy`, `sakana`, and Herdr verification.
 - `main` is production: the launcher self-updates from it. Live gates named by
   an issue (canary, live run, migration from the PR head) are Supervisor work
   and are not waived by passing local tests.

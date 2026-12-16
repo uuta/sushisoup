@@ -23,7 +23,8 @@ func parseUsage(engine string, event *pyjson.Object) *Usage {
 	case "opencode":
 		return parseOpencodeUsage(event)
 	}
-	if !(engine == "codex" && event.Get("type") == "turn.completed" || engine == "claude" && event.Get("type") == "result") {
+	codexBuckets := engine == "codex" || engine == "sakana"
+	if !(codexBuckets && event.Get("type") == "turn.completed" || engine == "claude" && event.Get("type") == "result") {
 		return nil
 	}
 	u, ok := event.Get("usage").(*pyjson.Object)
@@ -39,7 +40,7 @@ func parseUsage(engine string, event *pyjson.Object) *Usage {
 		return n, err == nil && n >= 0
 	}
 	keys := []string{"input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"}
-	if engine == "codex" {
+	if codexBuckets {
 		keys[1], keys[2] = "cached_input_tokens", "cache_write_input_tokens"
 	}
 	values := [4]int64{}
@@ -51,7 +52,7 @@ func parseUsage(engine string, event *pyjson.Object) *Usage {
 		values[i] = n
 	}
 	result := &Usage{InputFresh: values[0], CacheRead: values[1], CacheWrite: values[2], Output: values[3]}
-	if engine == "codex" {
+	if codexBuckets {
 		if result.CacheRead > result.InputFresh {
 			return nil
 		}

@@ -186,6 +186,7 @@ Run `herdr integration install <engine>` for those coding CLIs and verify with
 your runtime PATH finds the coding CLIs.
 Claude, opencode, and agy PM or review calls require `/usr/bin/sandbox-exec` on
 macOS or system `unshare` and bubblewrap in `/usr/bin` or `/bin` on Linux.
+Sakana PM and review calls require the Linux sandbox.
 On Linux, allow both tools to create user namespaces under the runner account
 and initialize opencode's `~/.local/share/opencode`, `~/.local/state/opencode`,
 and `~/.cache/opencode` directories before selecting opencode for headless calls.
@@ -526,6 +527,42 @@ binary and verifies it with `sushisoup doctor`. Run a throwaway issue with PM
 and one standard lens set to `agy`. Confirm both complete, check for
 `engine='agy'` in `model_call_usage`, and verify that the reviewer cannot write
 to the worktree or `~/.gemini`. Reset both role settings after the check.
+
+### Sakana Code for PM and reviews
+
+Migration 037 enables `sakana` for Linux PM and every review role, including
+the standard lenses and manager and the lightweight combined reviewer and
+manager. Engineer cannot select Sakana because Herdr does not expose that
+agent kind. macOS returns `sakana_read_only_sandbox_unavailable` before
+starting the provider.
+
+Log in with `sakana` and run it once to populate `$HOME/.sakana/models.json`.
+The picker and `set` use enabled cached models with `high` and `xhigh`.
+Both discovery and execution use `$HOME/.sakana`. Custom `SAKANA_HOME` is
+unsupported. The CLI manages authentication.
+
+```sh
+sushisoup model-settings set pm sakana fugu-max high
+sushisoup model-settings set review.standard.requirements sakana fugu-max xhigh
+```
+
+Before changing the live database, Supervisor runs the PR-head binary with
+real Sakana inside the Linux sandbox against a throwaway repository and
+database. Run from a path allowed to create user namespaces. Confirm that
+authentication succeeds, the result passes schema validation, and Sakana
+cannot write to the worktree or `$HOME/.sakana`. Verify that the CLI shell
+cannot open `$HOME/.sakana/credentials.json`. Resolve any credential access
+before merging.
+
+With the runner idle, apply migration 037 using the PR-head binary and verify
+current main still works against it. The older `doctor` reports a schema
+version mismatch until the new binary is installed. Save the overrides for
+`pm` and `review.standard.requirements`, including unset roles, and set both
+to Sakana for a throwaway issue using `standard/v1`. Confirm PM and the
+requirements lens complete and `model_call_usage` has completed Sakana rows
+for both `pm` and `review`. Restore both overrides after the check, using
+`reset` for roles that were unset. If the check fails, leave schema version
+37 in place and preserve the recorded usage.
 
 ## Workflow monitor
 

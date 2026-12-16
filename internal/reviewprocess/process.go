@@ -67,6 +67,8 @@ func sandboxUnavailable(engine string) error {
 		return executionError(reviewprotocol.CodeAgyReadOnlySandboxUnavailable)
 	case "opencode":
 		return executionError(reviewprotocol.CodeOpencodeReadOnlySandboxUnavailable)
+	case "sakana":
+		return executionError(reviewprotocol.CodeSakanaReadOnlySandboxUnavailable)
 	default:
 		return executionError(reviewprotocol.CodeClaudeReadOnlySandboxUnavailable)
 	}
@@ -95,6 +97,8 @@ func CLIArgv(engine, model, effort, schema string) ([]string, error) {
 		return []string{"codex", "exec", "--ignore-user-config", "--ephemeral", "--json", "-m", model, "-c", `model_reasoning_effort="` + effort + `"`, "-s", "read-only", "--output-schema", schema, "-"}, nil
 	case "opencode":
 		return []string{"opencode", "run", "--standalone", "--format", "json", "--archived", "--agent", "sushisoup-review", "-m", model + "#" + effort}, nil
+	case "sakana":
+		return []string{"sakana", "exec", "--json", "--permission-mode", "read-only", "--deny-network", "--no-web-search", "--model", model, "--effort", effort, "-"}, nil
 	case "agy", "claude":
 		raw, err := ReadArtifact(schema)
 		if err != nil {
@@ -138,25 +142,30 @@ func ProviderPrompt(tipsCheckout, prompt, engine, schema string) (string, error)
 	if err != nil {
 		return "", err
 	}
+	var limits string
 	switch engine {
 	case "agy":
-		prompt += "\n\n" + agyToolLimit
+		return prompt + "\n\n" + agyToolLimit, nil
 	case "opencode":
-		raw, err := ReadArtifact(schema)
-		if err != nil {
-			return "", fileError(err)
-		}
-		if !utf8.Valid(raw) {
-			return "", reviewprotocol.NewError(reviewprotocol.ClassUnicodeDecodeError, "invalid UTF-8")
-		}
-		prompt += "\n\nShell accepts only git show, git diff, git log and git status. Use read, grep and glob for files. All other tools and shell commands are denied.\n\nReturn only JSON matching this schema:\n" + string(raw)
+		limits = "Shell accepts only git show, git diff, git log and git status. Use read, grep and glob for files. All other tools and shell commands are denied."
+	case "sakana":
+		limits = "Use read, grep and glob for files. Use the shell only for git show, git diff, git log and git status. Do not write files, use the network, or search the web."
+	default:
+		return prompt, nil
 	}
-	return prompt, nil
+	raw, err := ReadArtifact(schema)
+	if err != nil {
+		return "", fileError(err)
+	}
+	if !utf8.Valid(raw) {
+		return "", reviewprotocol.NewError(reviewprotocol.ClassUnicodeDecodeError, "invalid UTF-8")
+	}
+	return prompt + "\n\n" + limits + "\n\nReturn only JSON matching this schema:\n" + string(raw), nil
 }
 
 // InteractiveProviderPrompt adds provider tips without headless tool limits.
 func InteractiveProviderPrompt(tipsCheckout, prompt, engine string) (string, error) {
-	if engine != "codex" && engine != "claude" && engine != "opencode" && engine != "agy" {
+	if !supportedEngine(engine) {
 		return "", reviewprotocol.NewError(reviewprotocol.ClassValueError, "unsupported provider")
 	}
 	var raw []byte
@@ -178,6 +187,15 @@ func InteractiveProviderPrompt(tipsCheckout, prompt, engine string) (string, err
 		prompt += "\n\n" + tips
 	}
 	return prompt, nil
+}
+
+func supportedEngine(engine string) bool {
+	switch engine {
+	case "codex", "claude", "opencode", "agy", "sakana":
+		return true
+	default:
+		return false
+	}
 }
 
 type eventResult struct {
@@ -219,7 +237,7 @@ func (p *eventResult) accept(line []byte) (*pyjson.Object, error) {
 		p.onUsage(*usage)
 	}
 	switch p.engine {
-	case "codex":
+	case "codex", "sakana":
 		if kind == "turn.failed" || kind == "error" {
 			p.failed = true
 		}
@@ -264,7 +282,7 @@ func (p *eventResult) accept(line []byte) (*pyjson.Object, error) {
 	return event, nil
 }
 func (p *eventResult) finish(code int) (any, error) {
-	if p.failed && (p.engine == "opencode" || p.engine == "agy" || code == 0) {
+	if p.failed && (p.engine == "opencode" || p.engine == "agy" || p.engine == "sakana" || code == 0) {
 		return nil, executionError(reviewprotocol.CodeProviderFailure)
 	}
 	if code != 0 {
@@ -276,6 +294,9 @@ func (p *eventResult) finish(code int) (any, error) {
 	result := p.result
 	var err error
 	if text, ok := result.(string); ok && p.engine != "agy" {
+		if p.engine == "sakana" {
+			text = stripSakanaSessionTitle(text)
+		}
 		result, err = pyjson.Decode([]byte(text))
 		if err != nil {
 			return nil, &reviewprotocol.Error{Class: string(reviewprotocol.ClassReviewExecutionError), Code: string(reviewprotocol.CodeInvalidFinalResult)}
@@ -435,8 +456,11 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	if o.LookupEnv == nil {
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "model environment lookup is required")
 	}
-	if o.Engine != "codex" && o.Engine != "claude" && o.Engine != "opencode" && o.Engine != "agy" {
+	if !supportedEngine(o.Engine) {
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "unsupported review engine")
+	}
+	if o.Engine == "sakana" && platform != "linux" {
+		return nil, sandboxUnavailable(o.Engine)
 	}
 	if o.Cancelled == nil {
 		o.Cancelled = func() bool { return false }
@@ -504,6 +528,8 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	switch o.Engine {
 	case "agy":
 		argv = append(argv, "--log-file", pathutil.Join(scratch, "agy.log"))
+	case "sakana":
+		childEnv = append(childEnv, "SAKANA_MIDDLEWARE=0")
 	case "opencode":
 		config := pathutil.Join(scratch, "opencode.json")
 		if !usesBubblewrap {

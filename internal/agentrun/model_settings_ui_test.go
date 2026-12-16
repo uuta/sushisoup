@@ -39,7 +39,7 @@ func modelSnapshot(overrideRole string, override []any) *pyjson.Object {
 }
 
 func fixtureModelList(_ context.Context, engine string) ([]byte, error) {
-	return []byte(map[string]string{"codex": codexModelsFixture, "claude": claudeModelsFixture, "opencode": opencodeFixture, "agy": agyModelsFixture}[engine]), nil
+	return []byte(map[string]string{"codex": codexModelsFixture, "claude": claudeModelsFixture, "opencode": opencodeFixture, "agy": agyModelsFixture, "sakana": sakanaModelsFixture}[engine]), nil
 }
 
 func TestModelRoleRows(t *testing.T) {
@@ -91,6 +91,8 @@ func TestModelSettingChoices(t *testing.T) {
 			if failed == "" {
 				require.Empty(t, prompt.Description)
 				require.Contains(t, prompt.Options, "codex / catalog-only")
+			} else if failed == "sakana" {
+				require.Equal(t, "could not retrieve sakana model list: unavailable", prompt.Description)
 			} else {
 				require.Equal(t, "Could not load "+failed+" models", prompt.Description)
 			}
@@ -432,6 +434,8 @@ func TestModelSettingsViewsUseEnglish(t *testing.T) {
 	require.NotRegexp(t, `[\p{Hiragana}\p{Katakana}\p{Han}]`, model.View())
 }
 
+var modelSettingsCLIEngines = [...]string{"codex", "claude", "opencode", "agy"}
+
 func TestInteractiveModelSettingsCLIUsesHome(t *testing.T) {
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
@@ -439,7 +443,7 @@ func TestInteractiveModelSettingsCLIUsesHome(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("SUSHISOUP_TEST_MODEL_CWD_LOGS", logs)
-	for _, engine := range modelSettingsEngines {
+	for _, engine := range modelSettingsCLIEngines {
 		output, err := fixtureModelList(t.Context(), engine)
 		require.NoError(t, err)
 		script := `#!/bin/sh
@@ -479,7 +483,7 @@ MODEL_LIST
 	}
 	code, _, errout := runOwner(t, "model-settings", nil, d)
 	require.Zero(t, code, errout)
-	for _, engine := range modelSettingsEngines {
+	for _, engine := range modelSettingsCLIEngines {
 		log, err := os.ReadFile(filepath.Join(logs, engine))
 		require.NoError(t, err)
 		count := 1
@@ -498,6 +502,7 @@ func TestModelSettingsPickerShortTerminalWarnings(t *testing.T) {
 		return fixtureModelList(ctx, engine)
 	}, nil)
 	<-models.ready
+	models = models.engineer
 	for _, height := range []int{4, 5, 6} {
 		t.Run(strconv.Itoa(height), func(t *testing.T) {
 			picker := newModelSettingsPicker(ModelSettingsPrompt{Title: "engineer / model", Filter: true, models: models}, t.Context())
@@ -609,7 +614,7 @@ func TestInteractiveModelSettingsReapsDiscoveryOnQuit(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("SUSHISOUP_TEST_MODEL_PIDS", pidsDir)
-	for _, engine := range modelSettingsEngines {
+	for _, engine := range modelSettingsCLIEngines {
 		script := `#!/bin/sh
 printf '%s\n' "$$" > "$SUSHISOUP_TEST_MODEL_PIDS/` + engine + `"
 exec /bin/sleep 120
@@ -633,7 +638,7 @@ exec /bin/sleep 120
 		defer timeout.Stop()
 		ticker := time.NewTicker(10 * time.Millisecond)
 		defer ticker.Stop()
-		for _, engine := range modelSettingsEngines {
+		for _, engine := range modelSettingsCLIEngines {
 			path := filepath.Join(pidsDir, engine)
 			for {
 				raw, _ := os.ReadFile(path)
@@ -652,7 +657,7 @@ exec /bin/sleep 120
 	}
 	code, _, errout := runOwner(t, "model-settings", nil, d)
 	require.Zero(t, code, errout)
-	require.Len(t, pids, len(modelSettingsEngines))
+	require.Len(t, pids, len(modelSettingsCLIEngines))
 	for pid := range pids {
 		require.ErrorIs(t, syscall.Kill(pid, 0), syscall.ESRCH)
 		delete(pids, pid)

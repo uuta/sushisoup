@@ -776,18 +776,27 @@ func TestManagerOtherFailuresDoNotFormatRetry(t *testing.T) {
 }
 
 func TestReviewOpencodeSchemaAtModelBoundary(t *testing.T) {
+	testReviewSchemaAtModelBoundary(t, "opencode", "anthropic/model")
+}
+
+func TestReviewSakanaSchemaAtModelBoundary(t *testing.T) {
+	testReviewSchemaAtModelBoundary(t, "sakana", "fugu-max")
+}
+
+func testReviewSchemaAtModelBoundary(t *testing.T, engine, slug string) {
+	t.Helper()
 	for _, name := range []string{"requirements", "manager"} {
 		t.Run(name, func(t *testing.T) {
 			e, db, model := lensExecution(t)
-			require.NoError(t, os.WriteFile(filepath.Join(e.w.serviceCwd, "app/provider_tips/opencode.txt"), nil, 0600))
-			schema := filepath.Join(e.directory, "opencode-schema.json")
+			require.NoError(t, os.WriteFile(filepath.Join(e.w.serviceCwd, "app/provider_tips", engine+".txt"), nil, 0600))
+			schema := filepath.Join(e.directory, engine+"-schema.json")
 			raw := `{"type":"object","description":"` + name + ` schema"}`
 			require.NoError(t, os.WriteFile(schema, []byte(raw), 0600))
 			db.EXPECT().ReviewCallEvent("job", "old-owner", name+"_policy_attempt_1", mock.Anything).Return(nil).Once()
 			db.EXPECT().ReviewEvent("job", "old-owner", name+"_started").Return(nil).Once()
 			db.EXPECT().ReviewCallEvent("job", "old-owner", callCompletionKey(name, 1), mock.Anything).Return(nil).Once()
 			model.EXPECT().Run(mock.Anything).RunAndReturn(func(o reviewprocess.Options) (any, error) {
-				require.Equal(t, "opencode", o.Engine)
+				require.Equal(t, engine, o.Engine)
 				require.True(t, strings.HasSuffix(o.Prompt, raw))
 				require.Contains(t, o.Prompt, "git status")
 				return executionDocument(name == "manager"), nil
@@ -796,7 +805,7 @@ func TestReviewOpencodeSchemaAtModelBoundary(t *testing.T) {
 			if name == "manager" {
 				validate = func(v any) (any, error) { return v, nil }
 			}
-			_, err := e.call(name, []any{"opencode", "anthropic/model", "high"}, "prompt", "floor", schema, validate)
+			_, err := e.call(name, []any{engine, slug, "high"}, "prompt", "floor", schema, validate)
 			require.NoError(t, err)
 		})
 	}
