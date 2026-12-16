@@ -460,21 +460,8 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	if !supportedEngine(o.Engine) {
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "unsupported review engine")
 	}
-	if o.Engine == "sakana" {
-		if platform != "linux" || o.SakanaHome == nil {
-			return nil, sandboxUnavailable(o.Engine)
-		}
-		home, err := o.SakanaHome()
-		if err != nil || !filepath.IsAbs(home) {
-			return nil, sandboxUnavailable(o.Engine)
-		}
-		lookup := o.LookupEnv
-		o.LookupEnv = func(name string) (string, bool) {
-			if name == "HOME" {
-				return home, true
-			}
-			return lookup(name)
-		}
+	if o.Engine == "sakana" && (platform != "linux" || o.SakanaHome == nil) {
+		return nil, sandboxUnavailable(o.Engine)
 	}
 	if o.Cancelled == nil {
 		o.Cancelled = func() bool { return false }
@@ -504,7 +491,7 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	usesBubblewrap := needsSandbox && platform == "linux"
 	usesAgySandbox := o.Engine == "agy" && !usesBubblewrap
 	for _, name := range environmentNames {
-		if usesBubblewrap && name == "TMPDIR" {
+		if usesBubblewrap && name == "TMPDIR" || o.Engine == "sakana" && name == "HOME" {
 			continue
 		}
 		if value, present := o.LookupEnv(name); present {
@@ -959,6 +946,7 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 	}
 	declaredHome := modelHome
 	var writable []string
+	var additionalMaskHomes []string
 	switch o.Engine {
 	case "opencode":
 		declaredHome = home
@@ -971,7 +959,11 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 		}
 		writable = opencodeDirectories(modelHome)
 	case "sakana":
-		modelHome, err = resolveSandboxDirectory(home, worktree)
+		ownerHome, err := o.SakanaHome()
+		if err != nil {
+			return nil, unavailable
+		}
+		modelHome, err = resolveSandboxDirectory(ownerHome, worktree)
 		if err != nil {
 			return nil, unavailable
 		}
@@ -980,6 +972,8 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 			return nil, unavailable
 		}
 		declaredHome = modelHome
+		additionalMaskHomes = append(additionalMaskHomes, modelHome)
+		env = append(env, "HOME="+modelHome)
 	}
 	sandbox := &bubblewrapSandbox{argv: []string{bwrap, "--unshare-user", "--disable-userns", "--unshare-pid", "--die-with-parent",
 		"--ro-bind", "/", "/"}, env: slices.Clone(env)}
@@ -990,7 +984,7 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 			sandbox.close()
 		}
 	}()
-	if o.Engine == "opencode" || o.Engine == "sakana" {
+	if o.Engine == "opencode" {
 		for i, entry := range sandbox.env {
 			if strings.HasPrefix(entry, "HOME=") {
 				sandbox.env[i] = "HOME=" + modelHome
@@ -1208,7 +1202,7 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 	}
 	_, hasHome := o.LookupEnv("HOME")
 	explicitEnv, _ := o.LookupEnv(runtimeenv.FileKey)
-	rawCandidates, err := runtimeEnvCandidates(o, home, hasHome, explicitEnv)
+	rawCandidates, err := runtimeEnvCandidates(o, home, hasHome, explicitEnv, additionalMaskHomes...)
 	if err != nil {
 		return nil, unavailable
 	}
@@ -1441,7 +1435,7 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 				}
 			}
 		}
-		current, err := runtimeEnvCandidates(o, home, hasHome, explicitEnv)
+		current, err := runtimeEnvCandidates(o, home, hasHome, explicitEnv, additionalMaskHomes...)
 		if err != nil {
 			return false
 		}
@@ -1588,7 +1582,7 @@ func linuxScratch(prefix string) (string, error) {
 	return filepath.Join("/tmp", prefix+hex.EncodeToString(random[:])), nil
 }
 
-func runtimeEnvCandidates(o Options, home string, hasHome bool, explicit string) ([]string, error) {
+func runtimeEnvCandidates(o Options, home string, hasHome bool, explicit string, additionalHomes ...string) ([]string, error) {
 	home, err := runtimeenv.PythonHome(home, hasHome, runtimeenv.AccountHome)
 	if err != nil {
 		return nil, err
@@ -1597,31 +1591,29 @@ func runtimeEnvCandidates(o Options, home string, hasHome bool, explicit string)
 	if serviceDir == "" {
 		serviceDir = o.Worktree
 	}
-	defaultPath := pathutil.Join(home, ".config/sushisoup/env")
-	// Mask credentials left from a cutover even though the loader no longer reads them.
-	legacyPath := pathutil.Join(home, ".config/u-agents/env")
+	files := []string{explicit}
+	for _, dir := range append([]string{home}, additionalHomes...) {
+		files = append(files, pathutil.Join(dir, ".config/sushisoup/env"))
+		// Mask credentials left from a cutover even though the loader no longer reads them.
+		files = append(files, pathutil.Join(dir, ".config/u-agents/env"))
+	}
 	var paths []string
-	for _, input := range []struct{ path, base string }{
-		{defaultPath, serviceDir},
-		{defaultPath, o.Worktree},
-		{legacyPath, serviceDir},
-		{legacyPath, o.Worktree},
-		{explicit, serviceDir},
-		{explicit, o.Worktree},
-	} {
-		if input.path == "" {
+	for _, file := range files {
+		if file == "" {
 			continue
 		}
-		path := pathutil.Join(input.base, input.path)
-		lexical, err := filepath.Abs(path)
-		if err != nil {
-			return nil, err
+		for _, base := range []string{serviceDir, o.Worktree} {
+			path := pathutil.Join(base, file)
+			lexical, err := filepath.Abs(path)
+			if err != nil {
+				return nil, err
+			}
+			resolved, err := pathutil.RealPath(path)
+			if err != nil {
+				return nil, err
+			}
+			paths = append(paths, lexical, resolved)
 		}
-		resolved, err := pathutil.RealPath(path)
-		if err != nil {
-			return nil, err
-		}
-		paths = append(paths, lexical, resolved)
 	}
 	slices.Sort(paths)
 	return slices.Compact(paths), nil

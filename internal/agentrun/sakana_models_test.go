@@ -42,6 +42,34 @@ func TestSakanaModelSettingsDiscoversRelativeOwnerHome(t *testing.T) {
 	require.Zero(t, code, stderr.String())
 }
 
+func TestSakanaModelCacheFollowsSymlinksBeforeParent(t *testing.T) {
+	ownerDir := t.TempDir()
+	target := filepath.Join(ownerDir, "target", "child")
+	require.NoError(t, os.MkdirAll(target, 0700))
+	require.NoError(t, os.Symlink(target, filepath.Join(ownerDir, "link")))
+	for home, models := range map[string]string{
+		filepath.Join(ownerDir, "target", "provider-home"): sakanaModelsFixture,
+		filepath.Join(ownerDir, "provider-home"):           `{"providers":[{"models":[{"id":"wrong-model"}]}]}`,
+	} {
+		cache := filepath.Join(home, ".sakana")
+		require.NoError(t, os.MkdirAll(cache, 0700))
+		require.NoError(t, os.WriteFile(filepath.Join(cache, "models.json"), []byte(models), 0600))
+	}
+	const relative = "link/../provider-home"
+	for name, configured := range map[string]string{"relative": relative, "absolute": ownerDir + "/" + relative} {
+		t.Run(name, func(t *testing.T) {
+			env, err := runtimeenv.Resolve(os.Getwd, []string{"HOME=" + configured, runtimeenv.FileKey + "="},
+				func() (string, error) { return ownerDir, nil })
+			require.NoError(t, err)
+			home, err := env.SakanaHome()
+			require.NoError(t, err)
+			raw, err := fetchModelList(t.Context(), "sakana", home, env.Child())
+			require.NoError(t, err)
+			require.JSONEq(t, sakanaModelsFixture, string(raw))
+		})
+	}
+}
+
 func TestSakanaModelCache(t *testing.T) {
 	home, custom := t.TempDir(), t.TempDir()
 	t.Setenv("SAKANA_HOME", custom)

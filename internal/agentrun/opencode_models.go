@@ -7,13 +7,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/uuta/sushisoup/internal/pathutil"
 	"github.com/uuta/sushisoup/internal/runtimeenv"
 	"github.com/uuta/sushisoup/internal/store"
 )
@@ -35,7 +35,7 @@ func fetchModelList(ctx context.Context, engine, dir string, environment []strin
 	case "agy":
 		args = []string{"models"}
 	case "sakana":
-		raw, err := os.ReadFile(filepath.Join(dir, ".sakana", "models.json"))
+		raw, err := os.ReadFile(pathutil.Join(dir, ".sakana", "models.json"))
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf("%s (model cache is missing)", sakanaCacheHelp)
 		}

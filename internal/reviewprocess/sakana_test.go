@@ -85,23 +85,55 @@ func TestSakanaRunner(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := modelOptions(t, "clean")
-			o.ServiceDir = t.TempDir()
+			serviceDir, err := os.MkdirTemp("/var/tmp", "sushisoup-sakana-mask-")
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, os.RemoveAll(serviceDir)) })
+			o.ServiceDir = serviceDir
 			accountHome := t.TempDir()
-			const relativeHome = "provider-home"
+			relativeHome := "provider-home"
 			home := filepath.Join(accountHome, relativeHome)
-			require.NoError(t, os.Mkdir(home, 0700))
-			decoy := filepath.Join(o.Worktree, relativeHome, ".sakana")
+			if tc.name == "review" {
+				relativeHome = "link/../provider-home"
+				target := filepath.Join(accountHome, "target", "child")
+				require.NoError(t, os.MkdirAll(target, 0700))
+				require.NoError(t, os.Symlink(target, filepath.Join(accountHome, "link")))
+				home = filepath.Join(accountHome, "target", "provider-home")
+				for _, root := range []string{o.ServiceDir, o.Worktree} {
+					require.NoError(t, os.Mkdir(filepath.Join(root, "link"), 0700))
+				}
+			}
+			require.NoError(t, os.MkdirAll(home, 0700))
+			decoy := filepath.Join(o.Worktree, "provider-home", ".sakana")
 			require.NoError(t, os.MkdirAll(decoy, 0700))
 			require.NoError(t, os.WriteFile(filepath.Join(decoy, "fixture.txt"), []byte("branch fixture\n"), 0600))
+			explicitEnv := filepath.Join(o.ServiceDir, "explicit.env")
+			runnerFiles := []string{explicitEnv}
+			for _, root := range []string{filepath.Join(o.ServiceDir, "provider-home"), filepath.Dir(decoy), home} {
+				for _, config := range []string{"sushisoup", "u-agents"} {
+					runnerFiles = append(runnerFiles, filepath.Join(root, ".config", config, "env"))
+				}
+			}
+			for _, file := range runnerFiles {
+				require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
+				require.NoError(t, os.WriteFile(file, []byte("SYNTHETIC_SECRET=fixture\n"), 0600))
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(o.Worktree, "runner-env-paths.txt"),
+				[]byte(strings.Join(runnerFiles, "\n")+"\n"), 0600))
+			resolvedHome, err := filepath.EvalSymlinks(home)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(o.Worktree, "expected-home"), []byte(resolvedHome), 0600))
 			env, err := runtimeenv.Resolve(func() (string, error) { return o.ServiceDir, nil },
-				[]string{"HOME=" + relativeHome, runtimeenv.FileKey + "="}, func() (string, error) { return accountHome, nil })
+				[]string{"HOME=" + relativeHome, runtimeenv.FileKey + "=" + explicitEnv}, func() (string, error) { return accountHome, nil })
 			require.NoError(t, err)
 			o.SakanaHome = env.SakanaHome
+			o.RuntimeEnvFile = env.LoadedFile()
 			lookup := o.LookupEnv
 			o.LookupEnv = func(name string) (string, bool) {
 				switch name {
 				case "HOME":
 					return relativeHome, true
+				case runtimeenv.FileKey:
+					return env.ChildLookup(name)
 				case "SAKANA_HOME":
 					t.Error("runner must not read SAKANA_HOME")
 					return "/custom/sakana", true
@@ -135,7 +167,14 @@ set -eu
 [ "$*" = "exec --json --permission-mode read-only --deny-network --no-web-search --model fugu-max --effort high -" ]
 [ "$SAKANA_MIDDLEWARE" = 0 ]
 [ "${SAKANA_HOME+x}" = "" ]
-case "$HOME" in /*) ;; *) exit 25 ;; esac
+[ "$HOME" = "$(/bin/cat expected-home)" ]
+[ -z "$SUSHISOUP_ENV_FILE" ]
+while IFS= read -r path; do
+  if [ ! -c "$path" ]; then
+    printf 'runner environment fixture was not masked: %s\n' "$path" >&2
+    exit 26
+  fi
+done < runner-env-paths.txt
 [ "$(/bin/cat provider-home/.sakana/fixture.txt)" = "branch fixture" ]
 /usr/bin/cmp prompt.txt -
 for dir in .sakana "$HOME/.sakana"; do
