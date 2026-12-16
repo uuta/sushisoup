@@ -59,7 +59,7 @@ func ValidateSpecification(value any) (*pyjson.Object, error) {
 	policies = append(policies, pyjson.Field{Key: "manager", Value: o.Get("manager")})
 	for _, field := range policies {
 		p, ok := field.Value.([]any)
-		if !ok || len(p) != 3 || !member(p[0], "codex", "claude", "opencode", "agy") || !nonempty(p[1]) || !nonempty(p[2]) || strings.Contains(pytext.Lower(pyjson.Str(p[1])), "astra") {
+		if !ok || len(p) != 3 || !member(p[0], "codex", "claude", "opencode", "agy", "sakana") || !nonempty(p[1]) || !nonempty(p[2]) || strings.Contains(pytext.Lower(pyjson.Str(p[1])), "astra") {
 			return nil, NewError(ClassValueError, "unsupported review model/effort (Astra is prohibited)")
 		}
 	}

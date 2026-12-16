@@ -214,7 +214,8 @@ sushisoup model-settings set pm opencode anthropic/claude-haiku-5-5 high
 sushisoup model-settings set review.standard.requirements opencode anthropic/claude-haiku-5-5 high
 ```
 
-`set` uses an existing catalog selection without calling the CLI. Otherwise it
+`set` uses an existing catalog selection without calling the CLI for Codex,
+Claude, opencode, and agy. Otherwise it
 checks the engine's current model and effort list,
 then registers the selection and sets the role atomically; `catalog-add` is not
 required. Codex uses `codex debug models` (visible models only). Claude uses a
@@ -254,6 +255,21 @@ successful `result` event must contain schema-valid `structured_output`.
 Terminal usage reports fresh input separately from cache reads and includes
 thinking tokens in output. Image lens defaults remain on Claude.
 
+Migration 037 adds Linux-only `sakana` for PM and every standard and
+lightweight review role. Engineer is excluded. Sakana uses
+`$HOME/.sakana/models.json` for discovery and `$HOME/.sakana` for execution.
+Custom `SAKANA_HOME` is unsupported. Log in through the CLI and run it once
+to populate the cache. The picker and `set` require an enabled cached model
+and offer `high` and `xhigh`.
+
+Sakana reads the prompt and its call-specific JSON schema from stdin using
+`sakana exec --json --permission-mode read-only --deny-network --no-web-search --model <model> --effort <effort> -`.
+`SAKANA_MIDDLEWARE=0` disables project middleware. The runner uses the last
+completed agent message, strips a trailing session-title pragma, and requires
+exactly one `turn.completed` event. A `turn.failed` event is a provider
+failure even when the CLI exits nonzero. Fresh input subtracts cached input
+from total input, as with Codex.
+
 Opencode PM, lens and manager calls use `opencode run --standalone --format json
 --archived --agent sushisoup-review -m <provider/model>#<effort>` with stdin prompts.
 The prompt includes the call's JSON schema and restricts shell use to git show,
@@ -284,7 +300,9 @@ Codex/gpt-6.1-sol and Claude/claude-opus-5-5 with low/medium/high each.
 DB constraints enforce valid roles, catalog membership,
 and case-insensitive Astra rejection even for direct writes. Migration 034 down
 refuses opencode PM/review overrides until those roles are reset or changed.
-Migration 036 down applies the same rule to `agy` PM/review overrides. Used catalog
+Migration 036 down applies the same rule to `agy` PM/review overrides.
+Migration 037 enforces Sakana's role and effort limits for direct writes and
+refuses rollback while Sakana catalog or usage rows exist. Used catalog
 combinations cannot be removed until their overrides are reset or changed.
 Historical snapshots do not reference the mutable catalog, so removing an
 unused choice cannot invalidate past executions. `catalog-remove` accepts an
@@ -324,7 +342,7 @@ It writes only model_role_settings and model_catalog. There are no dashboard,
 per-repository or per-PM-step-kind settings in this change.
 
 Provider prompts append repository-controlled app/provider_tips/codex.txt,
-claude.txt, opencode.txt, or agy.txt. The agy tips apply to both
+claude.txt, opencode.txt, agy.txt, or sakana.txt. The agy tips apply to both
 interactive Engineer prompts and headless PM and review prompts. Claude content must come from Supervisor findings
 and enter through code review. Headless Codex remains read-only. Claude receives
 the requested schema and Read/Grep/Glob plus Bash allowances only for git show,
@@ -374,8 +392,11 @@ source pathname cannot change the mounted object. Claude can create
 its runtime files in the private `/tmp`. Bubblewrap creates a mode-0700 scratch
 directory at `/tmp/sushisoup-<engine>-<random>` and sets the provider's `TMPDIR` to it.
 Opencode receives its review configuration there. The host `TMPDIR` does not
-affect this layout. `agy` uses the private `/dev` for its PTY and has no writable
-host mounts. The only writable host mounts are opencode's three resolved
+affect this layout. `agy` uses the private `/dev` for its PTY. Both `agy` and
+`sakana` get zero writable host mounts. Sakana may report a transcript
+permission warning on stderr because the worktree is read-only. On macOS,
+the runner returns `sakana_read_only_sandbox_unavailable` before starting the
+CLI. The only writable host mounts are opencode's three resolved
 data/state/cache directories, which must already exist.
 Opencode resolves a relative `HOME` from the configured service directory
 and receives the resulting absolute path. The authorization rejects paths

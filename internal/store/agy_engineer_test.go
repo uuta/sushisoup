@@ -33,6 +33,7 @@ func TestAgyEngineerMigration(t *testing.T) {
 		require.NoError(t, err)
 	}
 	// Restore the Engineer-only constraint before exercising migration 035.
+	require.NoError(t, migration("037_sakana_review", "down"))
 	require.NoError(t, migration("036_agy_review", "down"))
 	require.NoError(t, migration("035_agy_engineer", "down"))
 	_, err := s.ModelSettings(t.Context(), "catalog-add", []string{"agy", "gemini-4-carbon", "low"})

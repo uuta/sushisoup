@@ -1,0 +1,1 @@
+Return the complete JSON result in the final message. Keep progress messages separate and omit Markdown fences, session titles, and other text from the final result.

@@ -6,17 +6,20 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/uuta/sushisoup/internal/pathutil"
 	"github.com/uuta/sushisoup/internal/runtimeenv"
 	"github.com/uuta/sushisoup/internal/store"
 )
 
 const claudeInitialize = `{"type":"control_request","request_id":"r1","request":{"subtype":"initialize"}}`
+const sakanaCacheHelp = "log in and run sakana once to populate $HOME/.sakana/models.json"
 
 type modelListFetch func(context.Context, string) ([]byte, error)
 
@@ -31,6 +34,12 @@ func fetchModelList(ctx context.Context, engine, dir string, environment []strin
 		args = []string{"api", "GET", "/api/model"}
 	case "agy":
 		args = []string{"models"}
+	case "sakana":
+		raw, err := os.ReadFile(pathutil.Join(dir, ".sakana", "models.json"))
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("%s (model cache is missing)", sakanaCacheHelp)
+		}
+		return raw, err
 	default:
 		return nil, fmt.Errorf("unsupported engine %q", engine)
 	}
@@ -88,6 +97,9 @@ func ModelChoices(ctx context.Context, engine string, catalog []*store.CatalogMo
 		if !empty {
 			break
 		}
+		if engine == "sakana" {
+			return nil, fmt.Errorf("could not retrieve sakana model list: %s (no enabled models in cache)", sakanaCacheHelp)
+		}
 		if engine != "opencode" || attempt == 2 {
 			return nil, fmt.Errorf("could not retrieve %s model list: data is empty", engine)
 		}
@@ -113,9 +125,11 @@ func ModelChoices(ctx context.Context, engine string, catalog []*store.CatalogMo
 			add(choice.Model, effort)
 		}
 	}
-	for _, row := range catalog {
-		if row.Engine == engine {
-			add(row.Model, row.Effort)
+	if engine != "sakana" {
+		for _, row := range catalog {
+			if row.Engine == engine {
+				add(row.Model, row.Effort)
+			}
 		}
 	}
 	if len(result) == 0 {
@@ -129,6 +143,28 @@ func parseModelList(engine string, raw []byte) ([]ModelChoice, bool, error) {
 	switch engine {
 	case "agy":
 		return parseAgyModelList(raw)
+	case "sakana":
+		if len(bytes.TrimSpace(raw)) == 0 {
+			return nil, true, nil
+		}
+		var response struct {
+			Providers []struct {
+				Models []struct {
+					ID       string
+					Disabled bool
+				}
+			}
+		}
+		if err := json.Unmarshal(raw, &response); err != nil {
+			return nil, false, err
+		}
+		for _, provider := range response.Providers {
+			for _, model := range provider.Models {
+				if !model.Disabled && validModel(model.ID) {
+					result = append(result, ModelChoice{model.ID, []string{"high", "xhigh"}})
+				}
+			}
+		}
 	case "opencode":
 		var response struct {
 			Data []struct {
@@ -258,6 +294,9 @@ func splitAgyModel(model string) (string, string) {
 }
 
 func setModel(ctx context.Context, db Store, role, engine, model, effort string, fetch modelListFetch, wait func(time.Duration)) error {
+	if role == "engineer" && engine == "sakana" {
+		return fmt.Errorf("sakana is unavailable for the engineer role")
+	}
 	snapshot, err := db.ModelSettings(ctx, "show", nil)
 	if err != nil {
 		return err
@@ -266,10 +305,12 @@ func setModel(ctx context.Context, db Store, role, engine, model, effort string,
 		return fmt.Errorf("agy model %q has an effort suffix; use the base model name with a separate effort", model)
 	}
 	catalog := snapshot.Catalog
-	for _, row := range catalog {
-		if row.Engine == engine && row.Model == model && row.Effort == effort {
-			_, err = db.ModelSettings(ctx, "set", []string{role, engine, model, effort})
-			return err
+	if engine != "sakana" {
+		for _, row := range catalog {
+			if row.Engine == engine && row.Model == model && row.Effort == effort {
+				_, err = db.ModelSettings(ctx, "set", []string{role, engine, model, effort})
+				return err
+			}
 		}
 	}
 	choices, err := ModelChoices(ctx, engine, catalog, fetch, wait)

@@ -61,6 +61,7 @@ type Dependencies struct {
 	Environment        []string
 	Paths              func(string) (string, string, error)
 	Home               func() (string, error)
+	sakanaHome         func() (string, error)
 	Open               func() (Store, store.Identity, error)
 	GH                 GitHub
 	Config             func(string) ([]config.Repository, error)
@@ -97,7 +98,7 @@ func SupervisedCommand(args []string, dir string, load runtimeenv.Loader, stop c
 			}
 			return txStore{db}, db.Identity, nil
 		},
-			Environment: child, Home: env.Home, GH: gh.WithContext(env.CommandContext(), child), Git: "git",
+			Environment: child, Home: env.Home, sakanaHome: env.SakanaHome, GH: gh.WithContext(env.CommandContext(), child), Git: "git",
 			Config: func(path string) ([]config.Repository, error) {
 				return config.LoadRepositoriesContext(env.CommandContext(), path, child)
 			},

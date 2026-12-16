@@ -15,6 +15,10 @@ func TestAgyProfilePolicies(t *testing.T) {
 	testProfilePolicies(t, "agy", "gemini-4-carbon")
 }
 
+func TestSakanaProfilePolicies(t *testing.T) {
+	testProfilePolicies(t, "sakana", "fugu-max")
+}
+
 func testProfilePolicies(t *testing.T, engine, model string) {
 	t.Helper()
 	for _, name := range []string{Standard, Lightweight} {

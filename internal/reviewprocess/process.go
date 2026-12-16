@@ -48,6 +48,7 @@ type Options struct {
 	ServiceDir                       string // gettempdir's final fallback is the parent's cwd.
 	Deadline                         time.Time
 	LookupEnv                        func(string) (string, bool)
+	SakanaHome                       func() (string, error) // Resolves an absolute HOME in the owner's context.
 	RuntimeEnvFile                   *runtimeenv.FileIdentity
 	Cancelled                        func() bool
 	OnEvent                          func(*pyjson.Object) error
@@ -67,6 +68,8 @@ func sandboxUnavailable(engine string) error {
 		return executionError(reviewprotocol.CodeAgyReadOnlySandboxUnavailable)
 	case "opencode":
 		return executionError(reviewprotocol.CodeOpencodeReadOnlySandboxUnavailable)
+	case "sakana":
+		return executionError(reviewprotocol.CodeSakanaReadOnlySandboxUnavailable)
 	default:
 		return executionError(reviewprotocol.CodeClaudeReadOnlySandboxUnavailable)
 	}
@@ -95,6 +98,8 @@ func CLIArgv(engine, model, effort, schema string) ([]string, error) {
 		return []string{"codex", "exec", "--ignore-user-config", "--ephemeral", "--json", "-m", model, "-c", `model_reasoning_effort="` + effort + `"`, "-s", "read-only", "--output-schema", schema, "-"}, nil
 	case "opencode":
 		return []string{"opencode", "run", "--standalone", "--format", "json", "--archived", "--agent", "sushisoup-review", "-m", model + "#" + effort}, nil
+	case "sakana":
+		return []string{"sakana", "exec", "--json", "--permission-mode", "read-only", "--deny-network", "--no-web-search", "--model", model, "--effort", effort, "-"}, nil
 	case "agy", "claude":
 		raw, err := ReadArtifact(schema)
 		if err != nil {
@@ -138,25 +143,30 @@ func ProviderPrompt(tipsCheckout, prompt, engine, schema string) (string, error)
 	if err != nil {
 		return "", err
 	}
+	var limits string
 	switch engine {
 	case "agy":
-		prompt += "\n\n" + agyToolLimit
+		return prompt + "\n\n" + agyToolLimit, nil
 	case "opencode":
-		raw, err := ReadArtifact(schema)
-		if err != nil {
-			return "", fileError(err)
-		}
-		if !utf8.Valid(raw) {
-			return "", reviewprotocol.NewError(reviewprotocol.ClassUnicodeDecodeError, "invalid UTF-8")
-		}
-		prompt += "\n\nShell accepts only git show, git diff, git log and git status. Use read, grep and glob for files. All other tools and shell commands are denied.\n\nReturn only JSON matching this schema:\n" + string(raw)
+		limits = "Shell accepts only git show, git diff, git log and git status. Use read, grep and glob for files. All other tools and shell commands are denied."
+	case "sakana":
+		limits = "Use read, grep and glob for files. Use the shell only for git show, git diff, git log and git status. Do not write files, use the network, or search the web."
+	default:
+		return prompt, nil
 	}
-	return prompt, nil
+	raw, err := ReadArtifact(schema)
+	if err != nil {
+		return "", fileError(err)
+	}
+	if !utf8.Valid(raw) {
+		return "", reviewprotocol.NewError(reviewprotocol.ClassUnicodeDecodeError, "invalid UTF-8")
+	}
+	return prompt + "\n\n" + limits + "\n\nReturn only JSON matching this schema:\n" + string(raw), nil
 }
 
 // InteractiveProviderPrompt adds provider tips without headless tool limits.
 func InteractiveProviderPrompt(tipsCheckout, prompt, engine string) (string, error) {
-	if engine != "codex" && engine != "claude" && engine != "opencode" && engine != "agy" {
+	if !supportedEngine(engine) {
 		return "", reviewprotocol.NewError(reviewprotocol.ClassValueError, "unsupported provider")
 	}
 	var raw []byte
@@ -178,6 +188,15 @@ func InteractiveProviderPrompt(tipsCheckout, prompt, engine string) (string, err
 		prompt += "\n\n" + tips
 	}
 	return prompt, nil
+}
+
+func supportedEngine(engine string) bool {
+	switch engine {
+	case "codex", "claude", "opencode", "agy", "sakana":
+		return true
+	default:
+		return false
+	}
 }
 
 type eventResult struct {
@@ -219,7 +238,7 @@ func (p *eventResult) accept(line []byte) (*pyjson.Object, error) {
 		p.onUsage(*usage)
 	}
 	switch p.engine {
-	case "codex":
+	case "codex", "sakana":
 		if kind == "turn.failed" || kind == "error" {
 			p.failed = true
 		}
@@ -264,7 +283,7 @@ func (p *eventResult) accept(line []byte) (*pyjson.Object, error) {
 	return event, nil
 }
 func (p *eventResult) finish(code int) (any, error) {
-	if p.failed && (p.engine == "opencode" || p.engine == "agy" || code == 0) {
+	if p.failed && (p.engine == "opencode" || p.engine == "agy" || p.engine == "sakana" || code == 0) {
 		return nil, executionError(reviewprotocol.CodeProviderFailure)
 	}
 	if code != 0 {
@@ -276,6 +295,9 @@ func (p *eventResult) finish(code int) (any, error) {
 	result := p.result
 	var err error
 	if text, ok := result.(string); ok && p.engine != "agy" {
+		if p.engine == "sakana" {
+			text = stripSakanaSessionTitle(text)
+		}
 		result, err = pyjson.Decode([]byte(text))
 		if err != nil {
 			return nil, &reviewprotocol.Error{Class: string(reviewprotocol.ClassReviewExecutionError), Code: string(reviewprotocol.CodeInvalidFinalResult)}
@@ -435,8 +457,11 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	if o.LookupEnv == nil {
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "model environment lookup is required")
 	}
-	if o.Engine != "codex" && o.Engine != "claude" && o.Engine != "opencode" && o.Engine != "agy" {
+	if !supportedEngine(o.Engine) {
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "unsupported review engine")
+	}
+	if o.Engine == "sakana" && (platform != "linux" || o.SakanaHome == nil) {
+		return nil, sandboxUnavailable(o.Engine)
 	}
 	if o.Cancelled == nil {
 		o.Cancelled = func() bool { return false }
@@ -466,7 +491,7 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	usesBubblewrap := needsSandbox && platform == "linux"
 	usesAgySandbox := o.Engine == "agy" && !usesBubblewrap
 	for _, name := range environmentNames {
-		if usesBubblewrap && name == "TMPDIR" {
+		if usesBubblewrap && name == "TMPDIR" || o.Engine == "sakana" && name == "HOME" {
 			continue
 		}
 		if value, present := o.LookupEnv(name); present {
@@ -504,6 +529,8 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	switch o.Engine {
 	case "agy":
 		argv = append(argv, "--log-file", pathutil.Join(scratch, "agy.log"))
+	case "sakana":
+		childEnv = append(childEnv, "SAKANA_MIDDLEWARE=0")
 	case "opencode":
 		config := pathutil.Join(scratch, "opencode.json")
 		if !usesBubblewrap {
@@ -919,16 +946,34 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 	}
 	declaredHome := modelHome
 	var writable []string
-	if o.Engine == "opencode" {
+	var additionalMaskHomes []string
+	switch o.Engine {
+	case "opencode":
 		declaredHome = home
 		if !filepath.IsAbs(home) && home != "" && filepath.IsAbs(o.ServiceDir) {
 			declaredHome = pathutil.Join(o.ServiceDir, home)
 		}
-		modelHome, err = resolveSandboxWritePath(declaredHome, worktree)
+		modelHome, err = resolveSandboxDirectory(declaredHome, worktree)
 		if err != nil {
 			return nil, unavailable
 		}
 		writable = opencodeDirectories(modelHome)
+	case "sakana":
+		ownerHome, err := o.SakanaHome()
+		if err != nil {
+			return nil, unavailable
+		}
+		modelHome, err = resolveSandboxDirectory(ownerHome, worktree)
+		if err != nil {
+			return nil, unavailable
+		}
+		config := filepath.Join(modelHome, ".sakana")
+		if _, err = resolveSandboxDirectory(config, worktree); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, unavailable
+		}
+		declaredHome = modelHome
+		additionalMaskHomes = append(additionalMaskHomes, modelHome)
+		env = append(env, "HOME="+modelHome)
 	}
 	sandbox := &bubblewrapSandbox{argv: []string{bwrap, "--unshare-user", "--disable-userns", "--unshare-pid", "--die-with-parent",
 		"--ro-bind", "/", "/"}, env: slices.Clone(env)}
@@ -1100,7 +1145,7 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 	var writeProtected []*os.File
 	writeTrees := append([]string{worktree}, resolvedGitDirs...)
 	for _, path := range writable {
-		resolved, err := resolveSandboxWritePath(path, worktree)
+		resolved, err := resolveSandboxDirectory(path, worktree)
 		if err != nil || inside(resolved, "/tmp") || inside(resolved, worktree) || inside(resolved, program) {
 			return nil, unavailable
 		}
@@ -1157,7 +1202,7 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 	}
 	_, hasHome := o.LookupEnv("HOME")
 	explicitEnv, _ := o.LookupEnv(runtimeenv.FileKey)
-	rawCandidates, err := runtimeEnvCandidates(o, home, hasHome, explicitEnv)
+	rawCandidates, err := runtimeEnvCandidates(o, home, hasHome, explicitEnv, additionalMaskHomes...)
 	if err != nil {
 		return nil, unavailable
 	}
@@ -1288,6 +1333,9 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 	identityPaths = slices.Compact(identityPaths)
 
 	readDirs := slices.Clone(gitDirs)
+	if o.Engine == "sakana" {
+		readDirs = append(readDirs, modelHome)
+	}
 	if configFD != nil {
 		readDirs = append(readDirs, configPath)
 	}
@@ -1387,7 +1435,7 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 				}
 			}
 		}
-		current, err := runtimeEnvCandidates(o, home, hasHome, explicitEnv)
+		current, err := runtimeEnvCandidates(o, home, hasHome, explicitEnv, additionalMaskHomes...)
 		if err != nil {
 			return false
 		}
@@ -1534,7 +1582,7 @@ func linuxScratch(prefix string) (string, error) {
 	return filepath.Join("/tmp", prefix+hex.EncodeToString(random[:])), nil
 }
 
-func runtimeEnvCandidates(o Options, home string, hasHome bool, explicit string) ([]string, error) {
+func runtimeEnvCandidates(o Options, home string, hasHome bool, explicit string, additionalHomes ...string) ([]string, error) {
 	home, err := runtimeenv.PythonHome(home, hasHome, runtimeenv.AccountHome)
 	if err != nil {
 		return nil, err
@@ -1543,31 +1591,29 @@ func runtimeEnvCandidates(o Options, home string, hasHome bool, explicit string)
 	if serviceDir == "" {
 		serviceDir = o.Worktree
 	}
-	defaultPath := pathutil.Join(home, ".config/sushisoup/env")
-	// Mask credentials left from a cutover even though the loader no longer reads them.
-	legacyPath := pathutil.Join(home, ".config/u-agents/env")
+	files := []string{explicit}
+	for _, dir := range append([]string{home}, additionalHomes...) {
+		files = append(files, pathutil.Join(dir, ".config/sushisoup/env"))
+		// Mask credentials left from a cutover even though the loader no longer reads them.
+		files = append(files, pathutil.Join(dir, ".config/u-agents/env"))
+	}
 	var paths []string
-	for _, input := range []struct{ path, base string }{
-		{defaultPath, serviceDir},
-		{defaultPath, o.Worktree},
-		{legacyPath, serviceDir},
-		{legacyPath, o.Worktree},
-		{explicit, serviceDir},
-		{explicit, o.Worktree},
-	} {
-		if input.path == "" {
+	for _, file := range files {
+		if file == "" {
 			continue
 		}
-		path := pathutil.Join(input.base, input.path)
-		lexical, err := filepath.Abs(path)
-		if err != nil {
-			return nil, err
+		for _, base := range []string{serviceDir, o.Worktree} {
+			path := pathutil.Join(base, file)
+			lexical, err := filepath.Abs(path)
+			if err != nil {
+				return nil, err
+			}
+			resolved, err := pathutil.RealPath(path)
+			if err != nil {
+				return nil, err
+			}
+			paths = append(paths, lexical, resolved)
 		}
-		resolved, err := pathutil.RealPath(path)
-		if err != nil {
-			return nil, err
-		}
-		paths = append(paths, lexical, resolved)
 	}
 	slices.Sort(paths)
 	return slices.Compact(paths), nil
@@ -2351,10 +2397,10 @@ func sandboxMountSource(path string, directory bool) (string, error) {
 	return "", errors.New("invalid sandbox mount source")
 }
 
-// Resolve each component before applying ".." so the writable mount
-// authorization cannot traverse a directory controlled by the worktree.
-func resolveSandboxWritePath(path, worktree string) (string, error) {
-	refused := errors.New("invalid writable sandbox mount path")
+// Resolve each component before applying ".." to reject paths that traverse
+// a directory controlled by the worktree.
+func resolveSandboxDirectory(path, worktree string) (string, error) {
+	refused := errors.New("invalid sandbox directory path")
 	if !filepath.IsAbs(path) {
 		return "", refused
 	}

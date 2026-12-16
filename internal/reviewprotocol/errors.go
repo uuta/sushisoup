@@ -71,6 +71,7 @@ const (
 	CodeNonzeroExit                        Code = "nonzero_exit"
 	CodeAgyReadOnlySandboxUnavailable      Code = "agy_read_only_sandbox_unavailable"
 	CodeOpencodeReadOnlySandboxUnavailable Code = "opencode_read_only_sandbox_unavailable"
+	CodeSakanaReadOnlySandboxUnavailable   Code = "sakana_read_only_sandbox_unavailable"
 	CodeOutputLimitExceeded                Code = "output_limit_exceeded"
 	CodePermissionRequired                 Code = "permission_required"
 	CodeProcessCleanupUncertain            Code = "process_cleanup_uncertain"

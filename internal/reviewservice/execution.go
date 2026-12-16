@@ -325,7 +325,7 @@ func (e *execution) callPrepared(name string, policy []any, prompt, stage, schem
 	if policy[0] == "claude" && e.w.d.Claude != "" {
 		argv[0] = e.w.d.Claude
 	}
-	result, err = e.w.d.Model.Run(reviewprocess.Options{Argv: argv, Prompt: prompt, Engine: policy[0].(string), Worktree: e.worktree, ServiceDir: e.w.serviceCwd, LogDir: pathutil.Join(e.directory, logName), Deadline: e.deadline, LookupEnv: e.w.d.LookupEnv, RuntimeEnvFile: e.w.d.runtimeEnvFile, Cancelled: func() bool { return e.w.stopping() || e.cancel.Load() }, OnEvent: event, OnUsage: func(u reviewprocess.Usage) { usage = &u; observed = time.Now() }, Validate: func(value any) error { _, err := validate(value); return err }})
+	result, err = e.w.d.Model.Run(reviewprocess.Options{Argv: argv, Prompt: prompt, Engine: policy[0].(string), Worktree: e.worktree, ServiceDir: e.w.serviceCwd, LogDir: pathutil.Join(e.directory, logName), Deadline: e.deadline, LookupEnv: e.w.d.LookupEnv, SakanaHome: e.w.d.sakanaHome, RuntimeEnvFile: e.w.d.runtimeEnvFile, Cancelled: func() bool { return e.w.stopping() || e.cancel.Load() }, OnEvent: event, OnUsage: func(u reviewprocess.Usage) { usage = &u; observed = time.Now() }, Validate: func(value any) error { _, err := validate(value); return err }})
 	if err != nil {
 		return nil, err
 	}

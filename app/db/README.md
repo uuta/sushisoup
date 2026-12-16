@@ -735,3 +735,17 @@ Headless calls place the provider log in invocation scratch. macOS allows
 writes only to scratch, `/dev/null`, `/dev/ptmx`, and numbered `/dev/ttys*`
 devices. Linux gives `agy` private `/dev` and `/tmp` with zero writable host
 mounts. See the [headless filesystem sandbox](../../docs/noninteractive-reviews.md#headless-filesystem-sandbox).
+
+## Sakana Code for PM and reviews (migration 037)
+
+The embedded migrations make `sushisoup doctor` expect schema version 37.
+Migration 037 permits `sakana` in `model_catalog` and `model_call_usage`.
+The catalog accepts only `high` and `xhigh` for Sakana, including direct writes
+and `catalog-add`. The role constraint excludes Engineer. No catalog rows
+or overrides are seeded. The down migration restores the previous constraints
+and refuses to run while Sakana catalog or usage rows exist, preserving them.
+
+Sakana PM and review calls run only on Linux, with zero writable host mounts.
+Discovery and execution use `$HOME/.sakana`. Custom `SAKANA_HOME` is
+unsupported. See the [Supervisor checks](../../docs/sushisoup.md#sakana-code-for-pm-and-reviews)
+before applying this migration to the live database.

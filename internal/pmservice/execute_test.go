@@ -39,7 +39,7 @@ func executeFixture(t *testing.T, kind string) (*worker, *pyjson.Object, *MockSt
 	root := isolate(t)
 	tips := filepath.Join(root, "app", "provider_tips")
 	require.NoError(t, os.MkdirAll(tips, 0755))
-	for _, engine := range []string{"codex", "claude", "opencode"} {
+	for _, engine := range []string{"codex", "claude", "opencode", "sakana"} {
 		require.NoError(t, os.WriteFile(filepath.Join(tips, engine+".txt"), nil, 0600))
 	}
 	input, err := pyjson.Decode([]byte(executeInputJSON))
@@ -285,6 +285,39 @@ func TestPMOpencodeSchemaAtModelBoundary(t *testing.T) {
 				return nil, nil
 			}).Once()
 			_, err := w.runModel(fixtureRow[store.PMStep](t, job), w.serviceCwd, time.Second)
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestPMSakanaSchemaAtModelBoundary(t *testing.T) {
+	for _, kind := range []string{"planning", "review_selection", "triage", "fix_handoff", "pr_preparation"} {
+		t.Run(kind, func(t *testing.T) {
+			w, job, _, model := executeFixture(t, kind)
+			job.Set("engine", "sakana")
+			job.Set("model", "fugu-max")
+			job.Set("effort", "xhigh")
+			home := t.TempDir()
+			env, err := runtimeenv.Resolve(func() (string, error) { return w.serviceCwd, nil },
+				[]string{"HOME=owner", runtimeenv.FileKey + "="}, func() (string, error) { return home, nil })
+			require.NoError(t, err)
+			w.d.sakanaHome = env.SakanaHome
+			schema, err := pmprotocol.Schema(kind, job.Get("input").(*pyjson.Object))
+			require.NoError(t, err)
+			raw, err := pyjson.Encode(schema, pyjson.ASCII)
+			require.NoError(t, err)
+			model.EXPECT().Run(mock.Anything).RunAndReturn(func(o reviewprocess.Options) (any, error) {
+				require.Equal(t, "sakana", o.Engine)
+				resolved, err := o.SakanaHome()
+				require.NoError(t, err)
+				require.Equal(t, filepath.Join(home, "owner"), resolved)
+				require.Contains(t, o.Argv, "--deny-network")
+				require.True(t, strings.HasSuffix(o.Prompt, "Return only JSON matching this schema:\n"+string(raw)))
+				require.Contains(t, o.Prompt, "git status")
+				return nil, nil
+			}).Once()
+			// Triage is projected without calling a model in the deployed workflow.
+			_, err = w.runModel(fixtureRow[store.PMStep](t, job), w.serviceCwd, time.Second)
 			require.NoError(t, err)
 		})
 	}
