@@ -1,6 +1,7 @@
 package agentrun
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -10,12 +11,36 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"github.com/uuta/sushisoup/internal/pyjson"
+	"github.com/uuta/sushisoup/internal/runtimeenv"
 )
 
 const sakanaModelsFixture = `{"providers":[{"id":"sakana","models":[
 	{"id":"fugu-max","context_window":1000000,"disabled":false},
 	{"id":"fugu-disabled","context_window":1000000,"disabled":true}
 ]}]}`
+
+func TestSakanaModelSettingsDiscoversRelativeOwnerHome(t *testing.T) {
+	ownerDir, worktree := t.TempDir(), t.TempDir()
+	const relativeHome = "provider-home"
+	for dir, models := range map[string]string{
+		ownerDir: sakanaModelsFixture,
+		worktree: `{"providers":[{"models":[{"id":"branch-model"}]}]}`,
+	} {
+		cache := filepath.Join(dir, relativeHome, ".sakana")
+		require.NoError(t, os.MkdirAll(cache, 0700))
+		require.NoError(t, os.WriteFile(filepath.Join(cache, "models.json"), []byte(models), 0600))
+	}
+	env, err := runtimeenv.Resolve(func() (string, error) { return worktree, nil },
+		[]string{"HOME=" + relativeHome, runtimeenv.FileKey + "="}, func() (string, error) { return ownerDir, nil })
+	require.NoError(t, err)
+	db, d := ownerDB(t, true)
+	d.Home, d.sakanaHome, d.Environment = env.Home, env.SakanaHome, env.Child()
+	db.EXPECT().ModelSettings(mock.Anything, "show", []string(nil)).Return(fixtureModelSettings(t, modelSnapshot("", nil)), nil).Once()
+	db.EXPECT().SetVerifiedModel(mock.Anything, "pm", "sakana", "fugu-max", "high").Return(nil).Once()
+	var out, stderr bytes.Buffer
+	code := Run("model-settings", []string{"set", "pm", "sakana", "fugu-max", "high"}, worktree, d, &out, &stderr)
+	require.Zero(t, code, stderr.String())
+}
 
 func TestSakanaModelCache(t *testing.T) {
 	home, custom := t.TempDir(), t.TempDir()

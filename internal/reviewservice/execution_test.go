@@ -788,6 +788,11 @@ func testReviewSchemaAtModelBoundary(t *testing.T, engine, slug string) {
 	for _, name := range []string{"requirements", "manager"} {
 		t.Run(name, func(t *testing.T) {
 			e, db, model := lensExecution(t)
+			home := t.TempDir()
+			env, err := runtimeenv.Resolve(func() (string, error) { return e.w.serviceCwd, nil },
+				[]string{"HOME=owner", runtimeenv.FileKey + "="}, func() (string, error) { return home, nil })
+			require.NoError(t, err)
+			e.w.d.sakanaHome = env.SakanaHome
 			require.NoError(t, os.WriteFile(filepath.Join(e.w.serviceCwd, "app/provider_tips", engine+".txt"), nil, 0600))
 			schema := filepath.Join(e.directory, engine+"-schema.json")
 			raw := `{"type":"object","description":"` + name + ` schema"}`
@@ -797,6 +802,9 @@ func testReviewSchemaAtModelBoundary(t *testing.T, engine, slug string) {
 			db.EXPECT().ReviewCallEvent("job", "old-owner", callCompletionKey(name, 1), mock.Anything).Return(nil).Once()
 			model.EXPECT().Run(mock.Anything).RunAndReturn(func(o reviewprocess.Options) (any, error) {
 				require.Equal(t, engine, o.Engine)
+				resolved, err := o.SakanaHome()
+				require.NoError(t, err)
+				require.Equal(t, filepath.Join(home, "owner"), resolved)
 				require.True(t, strings.HasSuffix(o.Prompt, raw))
 				require.Contains(t, o.Prompt, "git status")
 				return executionDocument(name == "manager"), nil
@@ -805,7 +813,7 @@ func testReviewSchemaAtModelBoundary(t *testing.T, engine, slug string) {
 			if name == "manager" {
 				validate = func(v any) (any, error) { return v, nil }
 			}
-			_, err := e.call(name, []any{engine, slug, "high"}, "prompt", "floor", schema, validate)
+			_, err = e.call(name, []any{engine, slug, "high"}, "prompt", "floor", schema, validate)
 			require.NoError(t, err)
 		})
 	}

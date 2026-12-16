@@ -48,6 +48,7 @@ type Options struct {
 	ServiceDir                       string // gettempdir's final fallback is the parent's cwd.
 	Deadline                         time.Time
 	LookupEnv                        func(string) (string, bool)
+	SakanaHome                       func() (string, error) // Resolves an absolute HOME in the owner's context.
 	RuntimeEnvFile                   *runtimeenv.FileIdentity
 	Cancelled                        func() bool
 	OnEvent                          func(*pyjson.Object) error
@@ -459,8 +460,21 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	if !supportedEngine(o.Engine) {
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "unsupported review engine")
 	}
-	if o.Engine == "sakana" && platform != "linux" {
-		return nil, sandboxUnavailable(o.Engine)
+	if o.Engine == "sakana" {
+		if platform != "linux" || o.SakanaHome == nil {
+			return nil, sandboxUnavailable(o.Engine)
+		}
+		home, err := o.SakanaHome()
+		if err != nil || !filepath.IsAbs(home) {
+			return nil, sandboxUnavailable(o.Engine)
+		}
+		lookup := o.LookupEnv
+		o.LookupEnv = func(name string) (string, bool) {
+			if name == "HOME" {
+				return home, true
+			}
+			return lookup(name)
+		}
 	}
 	if o.Cancelled == nil {
 		o.Cancelled = func() bool { return false }
@@ -945,16 +959,27 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 	}
 	declaredHome := modelHome
 	var writable []string
-	if o.Engine == "opencode" {
+	switch o.Engine {
+	case "opencode":
 		declaredHome = home
 		if !filepath.IsAbs(home) && home != "" && filepath.IsAbs(o.ServiceDir) {
 			declaredHome = pathutil.Join(o.ServiceDir, home)
 		}
-		modelHome, err = resolveSandboxWritePath(declaredHome, worktree)
+		modelHome, err = resolveSandboxDirectory(declaredHome, worktree)
 		if err != nil {
 			return nil, unavailable
 		}
 		writable = opencodeDirectories(modelHome)
+	case "sakana":
+		modelHome, err = resolveSandboxDirectory(home, worktree)
+		if err != nil {
+			return nil, unavailable
+		}
+		config := filepath.Join(modelHome, ".sakana")
+		if _, err = resolveSandboxDirectory(config, worktree); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, unavailable
+		}
+		declaredHome = modelHome
 	}
 	sandbox := &bubblewrapSandbox{argv: []string{bwrap, "--unshare-user", "--disable-userns", "--unshare-pid", "--die-with-parent",
 		"--ro-bind", "/", "/"}, env: slices.Clone(env)}
@@ -965,7 +990,7 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 			sandbox.close()
 		}
 	}()
-	if o.Engine == "opencode" {
+	if o.Engine == "opencode" || o.Engine == "sakana" {
 		for i, entry := range sandbox.env {
 			if strings.HasPrefix(entry, "HOME=") {
 				sandbox.env[i] = "HOME=" + modelHome
@@ -1126,7 +1151,7 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 	var writeProtected []*os.File
 	writeTrees := append([]string{worktree}, resolvedGitDirs...)
 	for _, path := range writable {
-		resolved, err := resolveSandboxWritePath(path, worktree)
+		resolved, err := resolveSandboxDirectory(path, worktree)
 		if err != nil || inside(resolved, "/tmp") || inside(resolved, worktree) || inside(resolved, program) {
 			return nil, unavailable
 		}
@@ -1314,6 +1339,9 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 	identityPaths = slices.Compact(identityPaths)
 
 	readDirs := slices.Clone(gitDirs)
+	if o.Engine == "sakana" {
+		readDirs = append(readDirs, modelHome)
+	}
 	if configFD != nil {
 		readDirs = append(readDirs, configPath)
 	}
@@ -2377,10 +2405,10 @@ func sandboxMountSource(path string, directory bool) (string, error) {
 	return "", errors.New("invalid sandbox mount source")
 }
 
-// Resolve each component before applying ".." so the writable mount
-// authorization cannot traverse a directory controlled by the worktree.
-func resolveSandboxWritePath(path, worktree string) (string, error) {
-	refused := errors.New("invalid writable sandbox mount path")
+// Resolve each component before applying ".." to reject paths that traverse
+// a directory controlled by the worktree.
+func resolveSandboxDirectory(path, worktree string) (string, error) {
+	refused := errors.New("invalid sandbox directory path")
 	if !filepath.IsAbs(path) {
 		return "", refused
 	}

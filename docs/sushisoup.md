@@ -539,7 +539,10 @@ starting the provider.
 Log in with `sakana` and run it once to populate `$HOME/.sakana/models.json`.
 The picker and `set` use enabled cached models with `high` and `xhigh`.
 Both discovery and execution use `$HOME/.sakana`. Custom `SAKANA_HOME` is
-unsupported. The CLI manages authentication.
+unsupported. The owner command and the runner resolve a relative `HOME`
+from the runner user's OS account home. Use the resolved absolute `HOME` to
+log in and initialize the CLI cache. Headless execution requires the home to
+be outside the issue worktree.
 
 ```sh
 sushisoup model-settings set pm sakana fugu-max high

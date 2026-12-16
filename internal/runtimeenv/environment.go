@@ -206,6 +206,26 @@ func (e Environment) Home() (string, error) {
 	return PythonHome(value, present, e.accountHome)
 }
 
+// SakanaHome anchors a relative HOME in the owner's OS account home so model
+// settings and the services agree even when started from different directories.
+func (e Environment) SakanaHome() (string, error) {
+	value, present := e.Lookup("HOME")
+	if present && value == "" {
+		return "", errors.New("Sakana HOME is empty")
+	}
+	if filepath.IsAbs(value) {
+		return filepath.Clean(value), nil
+	}
+	home, err := e.accountHome()
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(home) {
+		return "", errors.New("Sakana home is unavailable")
+	}
+	return filepath.Join(home, value), nil
+}
+
 func (e Environment) Binary() (string, error) {
 	binary := e.Get("SUSHISOUP_BIN")
 	if binary == "" {

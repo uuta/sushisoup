@@ -297,12 +297,20 @@ func TestPMSakanaSchemaAtModelBoundary(t *testing.T) {
 			job.Set("engine", "sakana")
 			job.Set("model", "fugu-max")
 			job.Set("effort", "xhigh")
+			home := t.TempDir()
+			env, err := runtimeenv.Resolve(func() (string, error) { return w.serviceCwd, nil },
+				[]string{"HOME=owner", runtimeenv.FileKey + "="}, func() (string, error) { return home, nil })
+			require.NoError(t, err)
+			w.d.sakanaHome = env.SakanaHome
 			schema, err := pmprotocol.Schema(kind, job.Get("input").(*pyjson.Object))
 			require.NoError(t, err)
 			raw, err := pyjson.Encode(schema, pyjson.ASCII)
 			require.NoError(t, err)
 			model.EXPECT().Run(mock.Anything).RunAndReturn(func(o reviewprocess.Options) (any, error) {
 				require.Equal(t, "sakana", o.Engine)
+				resolved, err := o.SakanaHome()
+				require.NoError(t, err)
+				require.Equal(t, filepath.Join(home, "owner"), resolved)
 				require.Contains(t, o.Argv, "--deny-network")
 				require.True(t, strings.HasSuffix(o.Prompt, "Return only JSON matching this schema:\n"+string(raw)))
 				require.Contains(t, o.Prompt, "git status")

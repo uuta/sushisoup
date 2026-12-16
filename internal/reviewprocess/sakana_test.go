@@ -1,6 +1,7 @@
 package reviewprocess
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/uuta/sushisoup/internal/pmprotocol"
 	"github.com/uuta/sushisoup/internal/pyjson"
+	"github.com/uuta/sushisoup/internal/runtimeenv"
 )
 
 const sakanaTitle = `<!--pragma[@std/session-title] {"title":"Commit count"}-->`
@@ -83,12 +85,23 @@ func TestSakanaRunner(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := modelOptions(t, "clean")
-			home := t.TempDir()
+			o.ServiceDir = t.TempDir()
+			accountHome := t.TempDir()
+			const relativeHome = "provider-home"
+			home := filepath.Join(accountHome, relativeHome)
+			require.NoError(t, os.Mkdir(home, 0700))
+			decoy := filepath.Join(o.Worktree, relativeHome, ".sakana")
+			require.NoError(t, os.MkdirAll(decoy, 0700))
+			require.NoError(t, os.WriteFile(filepath.Join(decoy, "fixture.txt"), []byte("branch fixture\n"), 0600))
+			env, err := runtimeenv.Resolve(func() (string, error) { return o.ServiceDir, nil },
+				[]string{"HOME=" + relativeHome, runtimeenv.FileKey + "="}, func() (string, error) { return accountHome, nil })
+			require.NoError(t, err)
+			o.SakanaHome = env.SakanaHome
 			lookup := o.LookupEnv
 			o.LookupEnv = func(name string) (string, bool) {
 				switch name {
 				case "HOME":
-					return home, true
+					return relativeHome, true
 				case "SAKANA_HOME":
 					t.Error("runner must not read SAKANA_HOME")
 					return "/custom/sakana", true
@@ -122,6 +135,8 @@ set -eu
 [ "$*" = "exec --json --permission-mode read-only --deny-network --no-web-search --model fugu-max --effort high -" ]
 [ "$SAKANA_MIDDLEWARE" = 0 ]
 [ "${SAKANA_HOME+x}" = "" ]
+case "$HOME" in /*) ;; *) exit 25 ;; esac
+[ "$(/bin/cat provider-home/.sakana/fixture.txt)" = "branch fixture" ]
 /usr/bin/cmp prompt.txt -
 for dir in .sakana "$HOME/.sakana"; do
   [ "$(/bin/cat "$dir/fixture.txt")" = "preserve me" ]
@@ -166,6 +181,8 @@ func TestSakanaRunnerFailsClosed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			o := modelOptions(t, "clean")
 			o.Engine, o.Argv = "sakana", []string{"sakana"}
+			home := t.TempDir()
+			o.SakanaHome = func() (string, error) { return home, nil }
 			require.NoError(t, os.WriteFile(filepath.Join(o.Worktree, "sakana"), []byte("#!/bin/sh\n: > sakana.started\n"), 0700))
 			o.OnStarted = func(int, int) error {
 				t.Error("runner recorded startup without a verified sandbox")
@@ -174,6 +191,41 @@ func TestSakanaRunnerFailsClosed(t *testing.T) {
 			_, err := new(Runner).run(o, tc.platform, func() string { return tc.sandbox })
 			require.Equal(t, "sakana_read_only_sandbox_unavailable", codeOf(err))
 			require.NoFileExists(t, filepath.Join(o.Worktree, "sakana.started"))
+		})
+	}
+}
+
+func TestSakanaRunnerUnavailableOwnerHome(t *testing.T) {
+	requireReviewSandbox(t, "linux")
+	for _, scenario := range []string{"account home unavailable", "empty HOME", "home missing", "home in worktree", "configuration in worktree"} {
+		t.Run(scenario, func(t *testing.T) {
+			o := modelOptions(t, "clean")
+			o.Engine, o.Argv = "sakana", []string{"sakana"}
+			ownerDir, home := t.TempDir(), "relative-home"
+			accountHome := func() (string, error) { return ownerDir, nil }
+			switch scenario {
+			case "account home unavailable":
+				accountHome = func() (string, error) { return "", errors.New("account home unavailable") }
+			case "empty HOME":
+				home = ""
+			case "home in worktree":
+				home = o.Worktree
+			case "configuration in worktree":
+				require.NoError(t, os.Mkdir(filepath.Join(ownerDir, home), 0700))
+				require.NoError(t, os.Symlink(o.Worktree, filepath.Join(ownerDir, home, ".sakana")))
+			}
+			env, err := runtimeenv.Resolve(os.Getwd, []string{"HOME=" + home, runtimeenv.FileKey + "="}, accountHome)
+			require.NoError(t, err)
+			o.SakanaHome = env.SakanaHome
+			o.OnStarted = func(int, int) error {
+				t.Error("runner recorded startup without an owner-controlled home")
+				return nil
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(o.Worktree, "sakana"), []byte("#!/bin/sh\nprintf 'provider started\\n' >&2\n"), 0700))
+			_, err = new(Runner).Run(o)
+			require.Equal(t, "sakana_read_only_sandbox_unavailable", codeOf(err))
+			stderr, _ := os.ReadFile(filepath.Join(o.LogDir, "stderr.log"))
+			require.NotContains(t, string(stderr), "provider started")
 		})
 	}
 }

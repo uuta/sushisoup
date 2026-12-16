@@ -67,6 +67,7 @@ type Store interface {
 }
 type Dependencies struct {
 	runtimeEnvFile *runtimeenv.FileIdentity
+	sakanaHome     func() (string, error)
 	commandContext context.Context
 	Binary         func() (string, error)
 	setup          func() (Dependencies, bool)
@@ -114,7 +115,7 @@ func SupervisedCommand(args []string, dir string, load runtimeenv.Loader, stop c
 			}
 			return runner.Run(options)
 		})
-		return Dependencies{Stop: stop, runtimeEnvFile: env.LoadedFile(), commandContext: env.CommandContext(), Lookup: env.Lookup, Model: model, Binary: env.Binary, UUID: store.UUID, Slack: slack.Func(slack.Post), Home: env.Home,
+		return Dependencies{Stop: stop, runtimeEnvFile: env.LoadedFile(), commandContext: env.CommandContext(), Lookup: env.Lookup, Model: model, Binary: env.Binary, UUID: store.UUID, Slack: slack.Func(slack.Post), Home: env.Home, sakanaHome: env.SakanaHome,
 			NewHerdr: func(session, engine, cwd string) (Herdr, error) {
 				return herdr.NewWithEnvironment(session, engine, env, store.UUID, cwd)
 			}, Now: time.Now, Open: func() (Store, error) {
@@ -646,7 +647,7 @@ func (w *worker) runModel(job *store.PMStep, wt string, remaining time.Duration)
 			fmt.Fprintf(w.errout, "WARN: model usage save: %T\n", saveErr)
 		}
 	}()
-	return w.d.Model.Run(reviewprocess.Options{Argv: argv, Prompt: prompt, Engine: policy[0], OnUsage: func(u reviewprocess.Usage) { usage = &u; observed = time.Now() }, Worktree: wt, LogDir: pathutil.Join(root, id), ServiceDir: w.serviceCwd, Deadline: time.Now().Add(remaining), LookupEnv: w.d.Lookup, RuntimeEnvFile: w.d.runtimeEnvFile, Validate: func(value any) error { _, e := pmprotocol.Validate(kind, value, input); return e }, OnStarted: func(pid, pgid int) error { return w.db.PMRecordProcess(id, w.owner, generation, pid, pgid) }})
+	return w.d.Model.Run(reviewprocess.Options{Argv: argv, Prompt: prompt, Engine: policy[0], OnUsage: func(u reviewprocess.Usage) { usage = &u; observed = time.Now() }, Worktree: wt, LogDir: pathutil.Join(root, id), ServiceDir: w.serviceCwd, Deadline: time.Now().Add(remaining), LookupEnv: w.d.Lookup, SakanaHome: w.d.sakanaHome, RuntimeEnvFile: w.d.runtimeEnvFile, Validate: func(value any) error { _, e := pmprotocol.Validate(kind, value, input); return e }, OnStarted: func(pid, pgid int) error { return w.db.PMRecordProcess(id, w.owner, generation, pid, pgid) }})
 }
 
 func (w *worker) notify(run *store.PMRun, reason string) {

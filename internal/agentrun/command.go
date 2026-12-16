@@ -34,6 +34,7 @@ type Dependencies struct {
 	SelectModelSetting func(ModelSettingsPrompt) (int, error)
 	ModelList          modelListFetch
 	ModelListWait      func(time.Duration)
+	sakanaHome         func() (string, error)
 	Get                func(string) string
 	Environment        []string
 	Open               func(bool) (Store, error)
@@ -61,7 +62,7 @@ func Command(name string, args []string, dir string, load runtimeenv.Loader, out
 			return txStore{db}, err
 		}, GH: gh.WithEnvironment(child), Slack: slack.Func(slack.Post), DirectGH: DirectFunc(func(args []string) (gh.Result, error) {
 			return runDirectGH("gh", gh.Timeout, args, child)
-		}), Git: "git", Home: env.Home}
+		}), Git: "git", Home: env.Home, sakanaHome: env.SakanaHome}
 
 	})
 	return Run(name, args, dir, Dependencies{setup: configure, Input: os.Stdin, Terminals: func() (bool, bool) {
@@ -389,10 +390,14 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 		fetch := d.ModelList
 		if fetch == nil {
 			fetch = func(ctx context.Context, engine string) ([]byte, error) {
-				if d.Home == nil {
+				discoveryHome := d.Home
+				if engine == "sakana" {
+					discoveryHome = d.sakanaHome
+				}
+				if discoveryHome == nil {
 					return nil, errors.New("model discovery home is unavailable")
 				}
-				home, err := d.Home()
+				home, err := discoveryHome()
 				if err != nil {
 					return nil, err
 				}
