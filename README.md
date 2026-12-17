@@ -14,6 +14,8 @@ sushisoup turns a GitHub issue into a reviewed pull request, on your own machine
 
 License: [Apache-2.0](LICENSE)
 
+To see what a run records without installing anything, read [one real run, from issue to merged PR](docs/run-evidence.md). It shows the issue contract, the reviewed diff, the Reviewers' findings, which findings were rejected, and the cost.
+
 Write an issue and add `status:ready`. sushisoup plans the work, starts a coding agent (the Engineer) in its own git worktree, reviews the result with separate agents, and opens a PR. It then checks CI, merge conflicts, and review comments until the PR is ready to merge. You review and merge it yourself.
 
 sushisoup runs `codex`, `claude`, `opencode`, and `agy` for Engineer, PM, and review roles. Each CLI handles its own login; sushisoup stores no model API keys.
@@ -234,6 +236,7 @@ See [model settings](docs/noninteractive-reviews.md#selectable-model-settings-mi
 
 ## More
 
+- [One real run](docs/run-evidence.md): the recorded trace of a run, readable without installing anything.
 - [Operator guide](docs/sushisoup.md): services, deployment, and recovery.
 - [Noninteractive reviews](docs/noninteractive-reviews.md): review flow and model settings.
 - [PR review safety](docs/pr-review-safety.md): how PR comments are judged.
@@ -244,5 +247,11 @@ See [model settings](docs/noninteractive-reviews.md#selectable-model-settings-mi
 ## Status and support
 
 sushisoup is built primarily for production runs on the maintainer's own repositories and is published as-is under [Apache-2.0](LICENSE). Issues and pull requests are reviewed on a best-effort basis; environment-specific setup troubleshooting is not guaranteed.
+
+### Commercial use and consulting
+
+For help adopting sushisoup in your organization, a paid pilot, or technical advice on agent review gates, write to [uuta.support@gmail.com](mailto:uuta.support@gmail.com). Free support is limited to what is described above.
+
+### Security
 
 Report security vulnerabilities privately through [GitHub Security Advisories](https://github.com/uuta/sushisoup/security/advisories/new) rather than public issues.
