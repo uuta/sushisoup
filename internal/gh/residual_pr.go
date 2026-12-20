@@ -2,12 +2,11 @@ package gh
 
 import (
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
-
-	"golang.org/x/net/html"
-	"golang.org/x/net/html/atom"
 )
 
 // ResidualPR identifies the open pull request and section verified before a
@@ -90,39 +89,59 @@ func (pr ResidualPR) hasRenderedIssueLinks(body string) bool {
 		}
 		missing["/"+pr.Repository+"/issues/"+number] = true
 	}
-	page, err := html.Parse(strings.NewReader(body))
-	if err != nil {
-		return false
+	// GitHub has already rendered and sanitized the HTML fragment. Decode
+	// its elements so comments and escaped markup cannot count as links.
+	bodyDecoder := xml.NewDecoder(strings.NewReader(body))
+	bodyDecoder.Strict = false
+	bodyDecoder.AutoClose = xml.HTMLAutoClose
+	bodyDecoder.Entity = xml.HTMLEntity
+	type element struct {
+		hidden, closedDetails, visibleText bool
+		link                               string
 	}
-	var walk func(*html.Node) bool
-	walk = func(n *html.Node) bool {
-		switch n.DataAtom {
-		case atom.Script, atom.Style, atom.Template:
+	stack := []element{{}}
+	for {
+		token, err := bodyDecoder.Token()
+		switch err {
+		case io.EOF:
+			return len(missing) == 0
+		case nil:
+		default:
 			return false
 		}
-		var href string
-		detailsClosed := n.DataAtom == atom.Details
-		for _, attr := range n.Attr {
-			switch attr.Key {
-			case "hidden", "inert":
-				return false
-			case "open":
-				detailsClosed = false
-			case "href":
-				href = attr.Val
+		top := &stack[len(stack)-1]
+		switch token := token.(type) {
+		case xml.StartElement:
+			tag := strings.ToLower(token.Name.Local)
+			child := element{
+				hidden:        top.hidden || (top.closedDetails && tag != "summary"),
+				closedDetails: tag == "details",
 			}
-		}
-		visibleText := n.Type == html.TextNode && strings.TrimSpace(n.Data) != ""
-		for child := n.FirstChild; child != nil; child = child.NextSibling {
-			if !detailsClosed || child.DataAtom == atom.Summary {
-				visibleText = walk(child) || visibleText
+			switch tag {
+			case "script", "style", "template":
+				child.hidden = true
 			}
+			for _, attr := range token.Attr {
+				switch strings.ToLower(attr.Name.Local) {
+				case "hidden", "inert":
+					child.hidden = true
+				case "open":
+					child.closedDetails = false
+				case "href":
+					if tag == "a" && token.Name.Space == "" {
+						child.link = strings.TrimPrefix(attr.Value, "https://github.com")
+					}
+				}
+			}
+			stack = append(stack, child)
+		case xml.CharData:
+			top.visibleText = top.visibleText || (!top.hidden && !top.closedDetails && strings.TrimSpace(string(token)) != "")
+		case xml.EndElement:
+			if top.visibleText {
+				delete(missing, top.link)
+				stack[len(stack)-2].visibleText = true
+			}
+			stack = stack[:len(stack)-1]
 		}
-		if n.DataAtom == atom.A && n.Namespace == "" && visibleText {
-			delete(missing, strings.TrimPrefix(href, "https://github.com"))
-		}
-		return visibleText
 	}
-	walk(page)
-	return len(missing) == 0
 }

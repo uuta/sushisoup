@@ -11,6 +11,7 @@ func TestResidualPRRenderedIssueLinks(t *testing.T) {
 		want       bool
 	}{
 		{"both visible", first + second, true},
+		{"HTML void and entity", first + `<br><a href="/o/r/issues/45">&hellip; #45</a>`, true},
 		{"omitted", first, false},
 		{"comment", first + "<!--" + second + "-->", false},
 		{"code", first + `<pre>&lt;a href="/o/r/issues/45"&gt;#45&lt;/a&gt;</pre>`, false},
