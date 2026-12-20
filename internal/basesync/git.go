@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -22,7 +23,7 @@ type gitReply struct {
 }
 
 // git ports base_sync._git: own session, 120 seconds, SIGKILL on
-// timeout, then an unbounded pipe wait matching Python communicate().
+// timeout, with a bounded pipe wait even if a descendant escapes the session.
 func (w *Runner) git(wt string, args ...string) (gitReply, error) {
 	git := w.Git
 	if git == "" {
@@ -30,6 +31,7 @@ func (w *Runner) git(wt string, args ...string) (gitReply, error) {
 	}
 	cmd := runtimeenv.Command(context.Background(), w.Environment, git, append([]string{"-C", wt}, args...)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.WaitDelay = time.Second
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -75,7 +77,11 @@ func (w *Runner) git(wt string, args ...string) (gitReply, error) {
 		}
 		return gitReply{}, &reviewprotocol.Error{Class: "GitExecutionError", Message: fmt.Sprintf("git %s could not complete in %s: %s", strings.Join(args, " "), wt, err)}
 	}
-	return gitReply{universal(stdout.String()), universal(stderr.String()), code}, nil
+	out := stdout.String()
+	if !slices.Contains(args, "-z") {
+		out = universal(out)
+	}
+	return gitReply{out, universal(stderr.String()), code}, nil
 }
 func baseError(message string) error {
 	return &reviewprotocol.Error{Class: "BaseSyncError", Message: message}

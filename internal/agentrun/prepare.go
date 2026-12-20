@@ -151,9 +151,13 @@ func prepareCandidate(db Store, a store.EngineerReport, run *store.PMRun, tree s
 			return nil, e
 		}
 	}
-	previous, e := db.ReviewLatestCompleted(a.Repo, a.Issue, id)
-	if e != nil {
-		return nil, e
+	var previous *store.ReviewExecution
+	rewrite := run.Rewrite
+	if rewrite == nil || rewrite.StepID != a.Step || rewrite.RestoreSHA != a.Base {
+		previous, e = db.ReviewLatestCompleted(a.Repo, a.Issue, id)
+		if e != nil {
+			return nil, e
+		}
 	}
 	git := func(args ...string) (string, error) { return gittext.Text(d.Git, d.Environment, tree, args...) }
 	target, e := git("merge-base", "HEAD", "origin/"+run.ParentBranch)
@@ -296,7 +300,7 @@ func prepareCandidate(db Store, a store.EngineerReport, run *store.PMRun, tree s
 	if e != nil {
 		return nil, e
 	}
-	assessment := reviewprotocol.Classify(snapshots, sticky, !reviewprotocol.HasCommandEvidence(evidence), false)
+	assessment := reviewprotocol.Classify(snapshots, sticky || rewrite != nil, !reviewprotocol.HasCommandEvidence(evidence), false)
 	request.Set("profile_assessment", assessment)
 	light := assessment.Get("profile") == reviewprotocol.Lightweight
 	if light {

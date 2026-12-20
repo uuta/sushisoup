@@ -1,12 +1,14 @@
 package agentrun
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 
 	"github.com/uuta/sushisoup/internal/config"
+	"github.com/uuta/sushisoup/internal/gittext"
 	"github.com/uuta/sushisoup/internal/launcher"
 	"github.com/uuta/sushisoup/internal/pathutil"
 	"github.com/uuta/sushisoup/internal/pyjson"
@@ -92,7 +94,7 @@ func provision(o options, dir string, d Dependencies, errout io.Writer, fail fun
 	if e != nil {
 		return fail(reviewprotocol.NewError(reviewprotocol.ClassConfigError, e.Error()))
 	}
-	labels := [][3]string{{"status:ready", "1f883d", "Ready for the sushisoup launcher to claim"}, {"status:in-progress", "fbca04", "Sushisoup run is active before PR opening"}, {"status:pr-open", "0969da", "Sushisoup is watching an open PR"}, {"status:ready-to-merge", "0e8a16", "Verified PR is ready to merge"}, {"status:blocked", "d93f0b", "Sushisoup run needs human/external action"}, {"attention:ci-failed", "b60205", "Current PR head has failed required CI"}, {"attention:conflict", "b60205", "Current PR conflicts with its base"}, {"attention:review", "d876e3", "Current PR has review attention"}, {"observation", "c5def5", "Engineer observation candidate; not queued for sushisoup"}}
+	labels := [][3]string{{"status:ready", "1f883d", "Ready for the sushisoup launcher to claim"}, {"status:in-progress", "fbca04", "Sushisoup run is active before PR opening"}, {"status:pr-open", "0969da", "Sushisoup is watching an open PR"}, {"status:ready-to-merge", "0e8a16", "Verified PR is ready to merge"}, {"status:blocked", "d93f0b", "Sushisoup run needs human/external action"}, {"attention:ci-failed", "b60205", "Current PR head has failed required CI"}, {"attention:conflict", "b60205", "Current PR conflicts with its base"}, {"attention:review", "d876e3", "Current PR has review attention"}, {"observation", "c5def5", "Engineer observation candidate; not queued for sushisoup"}, {"release-blocker", "d97706", "Residual review finding to triage before release; not queued for sushisoup"}}
 	failed := []string{}
 	for _, repo := range repos {
 		if !repo.Enabled {
@@ -128,7 +130,9 @@ func markPR(db Store, o options, issue, pr int, d Dependencies, errout io.Writer
 	if current == nil {
 		return fail(reviewprotocol.NewError(reviewprotocol.ClassAgentRunNotFound, "agent_runs row was not found"))
 	}
+	var expected *string
 	if current.PRNumber == nil {
+		verdict := ""
 		gate := func() error {
 			tree := v["worktree"]
 			if tree == "" {
@@ -152,27 +156,33 @@ func markPR(db Store, o options, issue, pr int, d Dependencies, errout io.Writer
 			if head != durable.HeadSHA {
 				return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "current Git HEAD differs from the durable review HEAD")
 			}
-			applied, e := db.ApplyCurrentResult(v["repo"], issue, durable.ExecutionID, head, nil)
+			var measure []store.MeasureReviewGrowth
+			if durable.CandidateID != nil {
+				measure = append(measure, func(first, head string, locations []string) (gittext.RepairGrowth, error) {
+					return gittext.MeasureRepairGrowth(context.Background(), d.Git, d.Environment, tree, first, head, locations)
+				})
+			}
+			applied, e := db.ApplyCurrentResult(v["repo"], issue, durable.ExecutionID, head, nil, measure...)
 			if e != nil {
 				return e
 			}
-			if applied.Status != "clean" || applied.NextStep != "open_pr" {
+			if !includes(applied.Status, "clean", "fix_required") || applied.NextStep != "open_pr" {
 				return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "current durable review result does not authorize PR creation")
 			}
+			verdict = applied.Status
+			expected = &durable.ExecutionID
 			return nil
 		}
 		if e = gate(); e != nil {
 			if reviewprotocol.IsClass(e, reviewprotocol.ClassRuntimeError, reviewprotocol.ClassValueError, reviewprotocol.ClassOSError, reviewprotocol.ClassFileNotFoundError, reviewprotocol.ClassUnicodeDecodeError, reviewprotocol.ClassReviewResultError) {
-				fmt.Fprintf(errout, "ERROR: refusing to record pr_open: %s\nNothing was recorded. Satisfy the pre-PR review gate (a schema-valid reviewer 'clean' result) and re-run.\n", e)
+				fmt.Fprintf(errout, "ERROR: refusing to record pr_open: %s\nNothing was recorded. Satisfy the pre-PR review gate (a clean review or a final review with all residual issues filed) and re-run.\n", e)
 				return 2
 			}
 			return fail(e)
 		}
-		fmt.Fprintln(errout, "pre-PR gate satisfied: DB-authoritative review status 'clean'")
-	}
-	var expected *string
-	if current.PRNumber == nil && current.Metadata.ReviewBackend == "noninteractive" {
-		expected = current.Metadata.ReviewExecutionID
+		if verdict == "clean" {
+			fmt.Fprintln(errout, "pre-PR gate satisfied: DB-authoritative review status 'clean'")
+		}
 	}
 	run, e := db.CommandMarkPROpen(v["repo"], issue, pr, expected)
 	if e != nil {

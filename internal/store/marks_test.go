@@ -123,6 +123,11 @@ func seedCommandResult(t *testing.T, s *Store, status, blocker string) {
 	t.Helper()
 	seedReviewSelection(t, s, 1, selectionExecution)
 	launcherExec(t, s, `UPDATE review_executions SET state='publishing',result_sha256=repeat('c',64),outcome='completed',next_action='consume'`)
+	publishCommandResult(t, s, selectionExecution, status, blocker)
+}
+
+func publishCommandResult(t *testing.T, s *Store, execution, status, blocker string) {
+	t.Helper()
 	var kind any
 	if blocker != "" {
 		kind = blocker
@@ -138,14 +143,14 @@ func seedCommandResult(t *testing.T, s *Store, status, blocker string) {
 		candidates = []any{pyjson.O("candidate_id", id, "finding", finding)}
 	}
 	require.NoError(t, lockReviewRun(s, "o/r", 1, reviewOne, func(tx *ReviewTx, _ *pyjson.Object) error {
-		job, err := tx.ExecutionForUpdate(selectionExecution)
+		job, err := tx.ExecutionForUpdate(execution)
 		if err != nil {
 			return err
 		}
 		if err = tx.PersistReviewResult(NewReviewPublication(job, doc, pyjson.O("lenses", []any{}), pyjson.O(), pyjson.O(), candidates)); err != nil {
 			return err
 		}
-		return tx.PublishComplete(selectionExecution)
+		return tx.PublishComplete(execution)
 	}))
 }
 func TestCommandCurrentResult(t *testing.T) {
@@ -176,13 +181,13 @@ func TestApplyCurrentResult(t *testing.T) {
 		{"not-clean", "fix_required", "", "fix", "fixing", 1},
 		{"verification", "blocked", "verification", "fix", "fixing", 1},
 		{"product", "blocked", "product", "blocked", "blocked", 0},
-		{"budget", "blocked", "verification", "blocked", "blocked", 5},
+		{"budget", "blocked", "verification", "blocked", "blocked", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _ := testStore(t)
 			seedCommandResult(t, s, tc.status, tc.blocker)
 			if tc.name == "budget" {
-				launcherExec(t, s, `UPDATE agent_runs SET local_review_fix_rounds_used=5`)
+				launcherExec(t, s, `UPDATE agent_runs SET local_review_fix_rounds_used=3`)
 			}
 			result, err := s.applyCurrentResult("o/r", 1, selectionExecution, strings.Repeat("a", 40), nil)
 			require.NoError(t, err)

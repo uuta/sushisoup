@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -24,7 +25,7 @@ func prRow(head, branch string) string {
 	return `{"number":7,"head":{"repo":{"full_name":"o/r"},"user":{"login":"o"},"ref":"` + branch + `","sha":"` + head + `"},"base":{"ref":"main","repo":{"full_name":"o/r"}}}`
 }
 func TestPMPR(t *testing.T) {
-	for _, name := range []string{"create", "existing", "ambiguous", "mismatch", "discovery-nonzero", "discovery-malformed", "discovery-object-empty", "discovery-object-keys", "discovery-null-repo", "remote-nonzero", "remote-changed", "local-head-missing", "local-head-changed", "wrong-remote", "two-push-urls", "remote-default", "configured-default", "parent-branch", "branch-dash", "branch-plus", "detached", "moved-head", "push-bad-stderr", "create-nonzero", "create-timeout", "create-missing", "create-bad-stdout", "create-unverified", "percent-branch", "existing-bool-number", "existing-string-number", "ls-remote-nonzero", "ls-remote-malformed", "ls-remote-empty", "push-timeout", "local-dirty", "discovery-short-circuit", "discovery-bad-stderr", "remote-bad-stderr", "writer-record-refused", "after-create-mismatch"} {
+	for _, name := range []string{"create", "existing", "ambiguous", "mismatch", "discovery-nonzero", "discovery-malformed", "discovery-object-empty", "discovery-object-keys", "discovery-null-repo", "remote-nonzero", "remote-changed", "local-head-missing", "local-head-changed", "wrong-remote", "two-push-urls", "remote-default", "configured-default", "parent-branch", "branch-dash", "branch-plus", "detached", "moved-head", "push-bad-stderr", "create-nonzero", "create-timeout", "create-missing", "create-bad-stdout", "create-unverified", "percent-branch", "existing-bool-number", "existing-string-number", "ls-remote-nonzero", "ls-remote-malformed", "ls-remote-empty", "push-timeout", "local-dirty", "discovery-short-circuit", "discovery-bad-stderr", "remote-bad-stderr", "writer-record-refused", "after-create-mismatch", "residual", "residual-replay", "residual-nonzero", "residual-timeout", "residual-bad-url", "residual-missing"} {
 		t.Run("pm-pr-"+name, func(t *testing.T) {
 			git, err := exec.LookPath("git")
 			require.NoError(t, err)
@@ -71,7 +72,25 @@ func TestPMPR(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(root, "git"), []byte(script), 0700))
 			// A shell writer records argv without starting the whole Go test binary;
 			// child admission remains fast when other packages compile concurrently.
-			writerScript := "#!/bin/sh\nprintf '%s\\0' \"$@\" > " + shellQuote(filepath.Join(root, "writer-args")) + "\nprintf ready > " + shellQuote(filepath.Join(root, "writer-ready")) + "\n"
+			residual := strings.HasPrefix(name, "residual")
+			issueScript := ""
+			if residual {
+				object(job.Get("input")).Set("review_status", "residual")
+				object(job.Get("input")).Set("must_fix", []any{pyjson.O("title", "Residual defect")})
+				issueScript = "if [ \"$1\" = issue ]; then\nprintf '%s\\0' \"$@\" > " + shellQuote(filepath.Join(root, "issue-args")) + "\n"
+				switch name {
+				case "residual-nonzero":
+					issueScript += "exit 1\n"
+				case "residual-timeout":
+					issueScript += "exec /bin/sleep 3600\n"
+				case "residual-bad-url":
+					issueScript += "printf 'https://github.com/other/r/issues/44\\n'\nexit 0\n"
+				default:
+					issueScript += "printf 'https://github.com/o/r/issues/44\\n'\nexit 0\n"
+				}
+				issueScript += "fi\n"
+			}
+			writerScript := "#!/bin/sh\n" + issueScript + "printf '%s\\0' \"$@\" > " + shellQuote(filepath.Join(root, "writer-args")) + "\nprintf ready > " + shellQuote(filepath.Join(root, "writer-ready")) + "\n"
 			switch name {
 			case "create-timeout", "writer-record-refused":
 				writerScript += "exec /bin/sleep 3600\n"
@@ -230,6 +249,41 @@ func TestPMPR(t *testing.T) {
 				code = "pr_coordinates_mismatch"
 				uncertain = true
 			}
+			body := "Verified fixture body\n\nCloses #1"
+			if residual {
+				section := "Residual review findings filed for pre-release triage:\n- #44: Residual defect"
+				body += "\n\n" + section
+				success := name == "residual" || name == "residual-replay"
+				if success {
+					gitArgs = append(gitArgs, gitArgs[10:]...)
+					gitCount = len(gitArgs)
+					verified.Out = strings.Replace(verified.Out, `{"number":7,`, "{\"number\":7,\"body\":"+strconv.Quote(body)+",", 1)
+				} else {
+					writer, completeWriter, ghCount = false, false, 2
+					code = map[string]string{"residual-nonzero": "residual_issue_create_uncertain", "residual-timeout": "residual_issue_create_uncertain",
+						"residual-bad-url": "residual_issue_identity_unverified", "residual-missing": "residual_issue_not_attempted"}[name]
+					uncertain = name != "residual-missing"
+					if !uncertain {
+						require.NoError(t, os.Remove(filepath.Join(root, "gh")))
+					}
+				}
+				finding := &store.ResidualIssue{Title: "Residual defect", Location: "file.go:3", Severity: "high",
+					Description: "concrete defect", Evidence: "observed failure", Contract: "required behavior"}
+				address := "https://github.com/o/r/issues/44"
+				filed := *finding
+				filed.Number, filed.URL = 44, address
+				reservation := finding
+				if name == "residual-replay" {
+					reservation = &filed
+				}
+				reserve := db.EXPECT().PMResidualIssue(mock.Anything, mock.Anything, 0, "", "").Return(reservation, nil).Once()
+				if name == "residual" {
+					db.EXPECT().PMResidualIssue(mock.Anything, mock.Anything, 0, store.RunEventResidualFiled, address).Return(&filed, nil).Once().NotBefore(reserve)
+				}
+				if name == "residual-missing" {
+					db.EXPECT().PMResidualIssue(mock.Anything, mock.Anything, 0, store.RunEventResidualNotAttempted, "").Return(finding, nil).Once().NotBefore(reserve)
+				}
+			}
 			prWriteConfig(t, command)
 			discoverArgs := []string{"api", "-X", "GET", "repos/o/r/pulls", "-f", "state=open", "-f", "head=o:" + branch, "-f", "per_page=100"}
 			remoteBranch := "feat%2F1"
@@ -317,9 +371,23 @@ func TestPMPR(t *testing.T) {
 			writerArgs, readErr := os.ReadFile(filepath.Join(root, "writer-args"))
 			if writer {
 				require.NoError(t, readErr)
-				require.Equal(t, []string{"pr", "create", "--repo", "o/r", "--base", "main", "--head", "o:" + branch, "--title", "Fixture PR 日本語", "--body", "Verified fixture body\n\nCloses #1"}, strings.Split(strings.TrimSuffix(string(writerArgs), "\x00"), "\x00"))
+				require.Equal(t, []string{"pr", "create", "--repo", "o/r", "--base", "main", "--head", "o:" + branch, "--title", "Fixture PR 日本語", "--body", body}, strings.Split(strings.TrimSuffix(string(writerArgs), "\x00"), "\x00"))
 			} else {
 				require.True(t, os.IsNotExist(readErr), "unexpected PR writer")
+			}
+			if residual {
+				raw, err := os.ReadFile(filepath.Join(root, "issue-args"))
+				if name == "residual-replay" || name == "residual-missing" {
+					require.ErrorIs(t, err, os.ErrNotExist)
+				} else {
+					require.NoError(t, err)
+					args := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
+					require.Equal(t, []string{"issue", "create", "--repo", "o/r", "--label", "release-blocker", "--title", "Residual defect", "--body"}, args[:9])
+					for _, phrase := range []string{"Parent issue #1", head, "Residual defect", "file.go:3", "high", "concrete defect",
+						"observed failure", "required behavior", "base-rewrite + fix bound", "`status:ready` omitted"} {
+						require.Contains(t, args[9], phrase)
+					}
+				}
 			}
 			if pid > 0 {
 				require.Eventually(t, func() bool { return errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH) }, time.Second, time.Millisecond, "writer process group leaked: %d", pid)

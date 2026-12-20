@@ -3,10 +3,12 @@ package pmservice
 import (
 	_ "embed"
 	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
 
+	"github.com/uuta/sushisoup/internal/basesync"
 	"github.com/uuta/sushisoup/internal/config"
 	"github.com/uuta/sushisoup/internal/herdr"
 	"github.com/uuta/sushisoup/internal/pathutil"
@@ -207,6 +209,7 @@ func (w *worker) handoff(cfg config.Repository, run *store.PMRun, job *store.PMS
 		return herdr.Delivery{}, err
 	}
 	id := job.ID
+	rewrite := run.Rewrite != nil && run.Rewrite.StepID == id && run.Status == "fixing"
 	receipt := run.Metadata.Delivery
 	if receipt.StepID == id && (receipt.State == "pending" || receipt.State == "uncertain") {
 		return herdr.Delivery{}, herdr.Failure(herdr.ClassDeliveryUncertain, "Earlier Engineer submission may have happened; inspect before retry", nil)
@@ -218,7 +221,7 @@ func (w *worker) handoff(cfg config.Repository, run *store.PMRun, job *store.PMS
 			return herdr.Delivery{}, err
 		}
 	} else {
-		if run.Metadata.EngineerBackend != "herdr" || run.Status != "claimed" || run.Metadata.Assignment != nil {
+		if run.Metadata.EngineerBackend != "herdr" || (run.Status != "claimed" && !rewrite) || run.Metadata.Assignment != nil {
 			return herdr.Delivery{}, herdr.Failure(herdr.ClassLegacyIdentity, "Legacy Engineer has no Herdr identity; inspect/finish manually", nil)
 		}
 		if info, e := os.Stat(wt); e != nil || !info.IsDir() {
@@ -231,6 +234,9 @@ func (w *worker) handoff(cfg config.Repository, run *store.PMRun, job *store.PMS
 		opened, e := gateway.Open(wt, root)
 		if e != nil {
 			return herdr.Delivery{}, e
+		}
+		if rewrite && !opened.Created {
+			return herdr.Delivery{}, herdr.Failure(herdr.ClassCreationAmbiguous, "Rewrite requires a confirmed fresh Engineer workspace", nil)
 		}
 		identity = opened.Identity
 		receipt = store.DeliveryReceipt{StepID: id, State: "created", StartAttempted: new(false)}
@@ -333,6 +339,70 @@ func (w *worker) handoff(cfg config.Repository, run *store.PMRun, job *store.PMS
 	_, err = w.db.PMRecordTerminal(run, id, nil, &receipt)
 	return delivery, err
 }
+
+const rewriteInstruction = "Implement the issue from the base. Choose one coherent design that satisfies the issue and avoids these defects; do not add a second parser or validator beside an existing one when one shared path can serve, and do not introduce limits or mechanisms that neither the issue nor these defects require. Do not inspect or reuse commits from the earlier discarded attempt on this branch."
+
+func rewritePrompt(plan *store.RewritePlan) string {
+	var prompt strings.Builder
+	fmt.Fprintf(&prompt, "%s\n%s\n\n%s\n\nAccepted defects to avoid:\n", plan.Title, plan.URL, plan.Contract)
+	for _, finding := range plan.Defects {
+		fmt.Fprintf(&prompt, "\n- %s\n  %s\n", finding.Title, finding.Description)
+	}
+	return prompt.String() + "\n" + rewriteInstruction
+}
+
+func (w *worker) prepareRewrite(cfg config.Repository, run *store.PMRun, job *store.PMStep) (*store.PMRun, string, error) {
+	plan, err := w.db.PMRewritePlan(run, job)
+	if err != nil {
+		return nil, "", err
+	}
+	if plan.RestoreSHA == "" {
+		identity, err := run.Binding.Identity()
+		if err != nil {
+			return nil, "", err
+		}
+		wt, err := pathutil.RealPath(worktree(cfg, run))
+		if err != nil {
+			return nil, "", err
+		}
+		gateway, err := w.d.NewHerdr(identity.Session, run.EngineerPolicy()[0], w.serviceCwd)
+		if err != nil {
+			return nil, "", err
+		}
+		snapshot, err := gateway.WorkspaceSnapshot()
+		if err != nil {
+			return nil, "", err
+		}
+		closed, reason, err := gateway.CloseBoundWorkspace(identity, wt, snapshot)
+		if err != nil {
+			return nil, "", fmt.Errorf("old Engineer workspace close is unconfirmed: %w", err)
+		}
+		if closed != "closed" && closed != "absent" {
+			return nil, "", fmt.Errorf("old Engineer workspace close is unconfirmed (%s): %s", closed, reason)
+		}
+		if run.Branch != "feat/"+strconv.Itoa(run.Issue) {
+			return nil, "", runtimeError("rewrite requires the issue's feature branch")
+		}
+		git := basesync.Runner{Git: w.d.Git, Environment: w.d.Environment}
+		restore, err := git.RestoreBaseTree(wt, run.ParentBranch, "origin", run.Branch, cfg.DefaultBranch, plan.InitialBase, plan.HeadSHA, job.ID)
+		if err != nil {
+			return nil, "", err
+		}
+		run, err = w.db.PMRecordRewrite(run, job, closed, restore)
+		if err != nil {
+			return nil, "", err
+		}
+		plan.RestoreSHA = restore.RestoreSHA
+	}
+	input := protocolDocument(job.Input).Copy()
+	input.Set("base_sha", plan.RestoreSHA)
+	job.Input, err = pyjson.EncodeEvidence(input, pyjson.Unicode)
+	if err != nil {
+		return nil, "", err
+	}
+	return run, rewritePrompt(plan), nil
+}
+
 func (w *worker) apply(cfg config.Repository, run *store.PMRun, job *store.PMStep) (bool, error) {
 	if run.Metadata.Mode != "finite_steps" {
 		return false, runtimeError("refusing to apply a finite step to a legacy run")
@@ -385,9 +455,19 @@ func (w *worker) apply(cfg config.Repository, run *store.PMRun, job *store.PMSte
 	case kind == "review_selection" && action == "select_review":
 		return true, w.db.PMFinishSelection(repo, issue, job, w.observeEngineerSession(run))
 	case action == "handoff_engineer":
-		instructions, err := handoffText(job)
-		if err != nil {
-			return false, err
+		var instructions string
+		var err error
+		if kind == "fix_handoff" && protocolDocument(job.Input).Get("rewrite") == true {
+			run, instructions, err = w.prepareRewrite(cfg, run, job)
+			if err != nil {
+				_, err = w.db.PMBlock(id, "Inspect the base rewrite and Engineer workspace before retrying. "+err.Error(), "local_review_rewrite_incomplete", true, nil)
+				return true, err
+			}
+		} else {
+			instructions, err = handoffText(job)
+			if err != nil {
+				return false, err
+			}
 		}
 		delivery, err := w.handoff(cfg, run, job, instructions)
 		if err != nil {

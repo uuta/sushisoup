@@ -99,8 +99,8 @@ func Validate(kind string, value any, input *pyjson.Object) (*pyjson.Object, err
 		}
 	}
 	if kind == "triage" && input != nil {
-		expected := map[string]string{"clean": "prepare_pr", "fix_required": "fix", "blocked": "human_attention"}[Text(input, "review_status")]
-		if expected == "" || action != expected {
+		expected := map[string]string{"clean": "prepare_pr", "residual": "prepare_pr", "fix_required": "fix", "blocked": "human_attention"}[Text(input, "review_status")]
+		if expected == "" || action != expected || !validResidualTriage(input) {
 			var want any = expected
 			if expected == "" {
 				want = nil
@@ -126,7 +126,44 @@ func contains(values, v any) bool {
 	}
 	return false
 }
+
+type ResidualIssueLink struct {
+	Number int
+	Title  string
+}
+
+func ResidualIssueSection(links []ResidualIssueLink) string {
+	if len(links) == 0 {
+		return ""
+	}
+	var section strings.Builder
+	section.WriteString("Residual review findings filed for pre-release triage:")
+	for _, link := range links {
+		title := strings.Join(strings.Fields(link.Title), " ")
+		fmt.Fprintf(&section, "\n- #%d: %s", link.Number, title)
+	}
+	return section.String()
+}
+
+func AppliedReviewStatus(next, verdict string) string {
+	if next == "open_pr" && verdict == "fix_required" {
+		return "residual"
+	}
+	return map[string]string{"open_pr": "clean", "fix": "fix_required", "blocked": "blocked"}[next]
+}
+
+func validResidualTriage(input *pyjson.Object) bool {
+	if input.Get("review_status") != "residual" {
+		return true
+	}
+	findings, _ := input.Get("must_fix").([]any)
+	return input.Get("source_review_status") == "fix_required" && input.Get("next_step") == "open_pr" && len(findings) > 0
+}
+
 func Triage(input *pyjson.Object) (*pyjson.Object, error) {
+	if !validResidualTriage(input) {
+		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "residual triage requires an authorized final review with accepted findings")
+	}
 	action := map[string]string{"open_pr": "prepare_pr", "fix": "fix", "blocked": "human_attention"}[Text(input, "next_step")]
 	if action == "" {
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassKeyError, pyjson.Repr(input.Get("next_step")))

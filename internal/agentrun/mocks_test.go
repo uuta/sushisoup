@@ -483,8 +483,14 @@ func (_m *MockStore) EXPECT() *MockStore_Expecter {
 }
 
 // ApplyCurrentResult provides a mock function for the type MockStore
-func (_mock *MockStore) ApplyCurrentResult(s string, n int, s1 string, s2 string, fn func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error) (*store.AppliedReviewResult, error) {
-	ret := _mock.Called(s, n, s1, s2, fn)
+func (_mock *MockStore) ApplyCurrentResult(s string, n int, s1 string, s2 string, fn func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error, measureReviewGrowths ...store.MeasureReviewGrowth) (*store.AppliedReviewResult, error) {
+	var tmpRet mock.Arguments
+	if len(measureReviewGrowths) > 0 {
+		tmpRet = _mock.Called(s, n, s1, s2, fn, measureReviewGrowths)
+	} else {
+		tmpRet = _mock.Called(s, n, s1, s2, fn)
+	}
+	ret := tmpRet
 
 	if len(ret) == 0 {
 		panic("no return value specified for ApplyCurrentResult")
@@ -492,18 +498,18 @@ func (_mock *MockStore) ApplyCurrentResult(s string, n int, s1 string, s2 string
 
 	var r0 *store.AppliedReviewResult
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string, int, string, string, func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error) (*store.AppliedReviewResult, error)); ok {
-		return returnFunc(s, n, s1, s2, fn)
+	if returnFunc, ok := ret.Get(0).(func(string, int, string, string, func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error, ...store.MeasureReviewGrowth) (*store.AppliedReviewResult, error)); ok {
+		return returnFunc(s, n, s1, s2, fn, measureReviewGrowths...)
 	}
-	if returnFunc, ok := ret.Get(0).(func(string, int, string, string, func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error) *store.AppliedReviewResult); ok {
-		r0 = returnFunc(s, n, s1, s2, fn)
+	if returnFunc, ok := ret.Get(0).(func(string, int, string, string, func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error, ...store.MeasureReviewGrowth) *store.AppliedReviewResult); ok {
+		r0 = returnFunc(s, n, s1, s2, fn, measureReviewGrowths...)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(*store.AppliedReviewResult)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(string, int, string, string, func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error) error); ok {
-		r1 = returnFunc(s, n, s1, s2, fn)
+	if returnFunc, ok := ret.Get(1).(func(string, int, string, string, func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error, ...store.MeasureReviewGrowth) error); ok {
+		r1 = returnFunc(s, n, s1, s2, fn, measureReviewGrowths...)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -521,11 +527,13 @@ type MockStore_ApplyCurrentResult_Call struct {
 //   - s1 string
 //   - s2 string
 //   - fn func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error
-func (_e *MockStore_Expecter) ApplyCurrentResult(s any, n any, s1 any, s2 any, fn any) *MockStore_ApplyCurrentResult_Call {
-	return &MockStore_ApplyCurrentResult_Call{Call: _e.mock.On("ApplyCurrentResult", s, n, s1, s2, fn)}
+//   - measureReviewGrowths ...store.MeasureReviewGrowth
+func (_e *MockStore_Expecter) ApplyCurrentResult(s any, n any, s1 any, s2 any, fn any, measureReviewGrowths ...any) *MockStore_ApplyCurrentResult_Call {
+	return &MockStore_ApplyCurrentResult_Call{Call: _e.mock.On("ApplyCurrentResult",
+		append([]any{s, n, s1, s2, fn}, measureReviewGrowths...)...)}
 }
 
-func (_c *MockStore_ApplyCurrentResult_Call) Run(run func(s string, n int, s1 string, s2 string, fn func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error)) *MockStore_ApplyCurrentResult_Call {
+func (_c *MockStore_ApplyCurrentResult_Call) Run(run func(s string, n int, s1 string, s2 string, fn func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error, measureReviewGrowths ...store.MeasureReviewGrowth)) *MockStore_ApplyCurrentResult_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 string
 		if args[0] != nil {
@@ -547,12 +555,19 @@ func (_c *MockStore_ApplyCurrentResult_Call) Run(run func(s string, n int, s1 st
 		if args[4] != nil {
 			arg4 = args[4].(func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error)
 		}
+		var arg5 []store.MeasureReviewGrowth
+		var variadicArgs []store.MeasureReviewGrowth
+		if len(args) > 5 {
+			variadicArgs = args[5].([]store.MeasureReviewGrowth)
+		}
+		arg5 = variadicArgs
 		run(
 			arg0,
 			arg1,
 			arg2,
 			arg3,
 			arg4,
+			arg5...,
 		)
 	})
 	return _c
@@ -563,7 +578,7 @@ func (_c *MockStore_ApplyCurrentResult_Call) Return(appliedReviewResult *store.A
 	return _c
 }
 
-func (_c *MockStore_ApplyCurrentResult_Call) RunAndReturn(run func(s string, n int, s1 string, s2 string, fn func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error) (*store.AppliedReviewResult, error)) *MockStore_ApplyCurrentResult_Call {
+func (_c *MockStore_ApplyCurrentResult_Call) RunAndReturn(run func(s string, n int, s1 string, s2 string, fn func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error, measureReviewGrowths ...store.MeasureReviewGrowth) (*store.AppliedReviewResult, error)) *MockStore_ApplyCurrentResult_Call {
 	_c.Call.Return(run)
 	return _c
 }

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/uuta/sushisoup/internal/basesync"
 	"github.com/uuta/sushisoup/internal/config"
 	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/gittext"
@@ -55,6 +56,9 @@ type Store interface {
 	PMFinishSelection(string, int, *store.PMStep, *store.EngineerSessionObservation) error
 	PMFinishTriage(string, int, string, string, json.RawMessage) error
 	PMFinishPR(string, int) error
+	PMResidualIssue(*store.PMRun, *store.PMStep, int, string, string) (*store.ResidualIssue, error)
+	PMRewritePlan(*store.PMRun, *store.PMStep) (*store.RewritePlan, error)
+	PMRecordRewrite(*store.PMRun, *store.PMStep, string, basesync.RestoreOutcome) (*store.PMRun, error)
 	ReserveObservation(string, int, string) (*store.ReservedObservation, error)
 	PMRecordTerminal(*store.PMRun, string, *herdr.SessionIdentity, *store.DeliveryReceipt) ([]string, error)
 	PMRecordEffectProcess(string, int, int, time.Time) error
@@ -62,7 +66,7 @@ type Store interface {
 	ReadPMRun(string, int) (*store.PMRun, error)
 	CommandCurrentResult(string, int) (*store.CurrentReviewResult, error)
 	ReviewResultDocument(string) (json.RawMessage, error)
-	ApplyCurrentResult(string, int, string, string, func(TriageTx, *store.PMRun, *store.AppliedReviewResult) error) (*store.AppliedReviewResult, error)
+	ApplyCurrentResult(string, int, string, string, func(TriageTx, *store.PMRun, *store.AppliedReviewResult) error, ...store.MeasureReviewGrowth) (*store.AppliedReviewResult, error)
 	Close()
 }
 type Dependencies struct {
@@ -702,12 +706,14 @@ func (w *worker) enqueueReview(cfg config.Repository, run *store.PMRun) error {
 	_, err = w.db.ApplyCurrentResult(repo, issue, id, head, func(tx TriageTx, locked *store.PMRun, applied *store.AppliedReviewResult) error {
 		next := applied.NextStep
 		input.Set("next_step", next)
-		input.Set("review_status", map[string]string{"open_pr": "clean", "fix": "fix_required", "blocked": "blocked"}[next])
+		input.Set("review_status", pmprotocol.AppliedReviewStatus(next, applied.Status))
 		raw, e := pyjson.EncodeEvidence(input, pyjson.Unicode)
 		if e != nil {
 			return e
 		}
 		return tx.PMEnqueueReviewTriage(locked, id, raw)
+	}, func(first, head string, locations []string) (gittext.RepairGrowth, error) {
+		return gittext.MeasureRepairGrowth(w.d.cliContext(), w.d.Git, w.d.Environment, worktree(cfg, run), first, head, locations)
 	})
 	return err
 }

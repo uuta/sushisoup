@@ -356,7 +356,14 @@ func (s *Store) blockEngineerRejection(repo string, issue int, step, generation,
 		if e != nil {
 			return e
 		}
-		if job == nil || job.Get("step_execution_id") != step || job.Get("state") != "completed" || job.Get("effect_state") != "applied" || reviewObject(job.Get("result")).Get("action") != "handoff_engineer" || !pyjson.Equal(assignment.Get("base_sha"), reviewObject(job.Get("input")).Get("base_sha")) {
+		if job == nil || job.Get("step_execution_id") != step || job.Get("state") != "completed" || job.Get("effect_state") != "applied" || reviewObject(job.Get("result")).Get("action") != "handoff_engineer" {
+			return nil
+		}
+		base, e := engineerBase(tx.tx, job)
+		if e != nil {
+			return e
+		}
+		if !pyjson.Equal(assignment.Get("base_sha"), base) {
 			return nil
 		}
 		existing, e := reviewOne(tx.tx, "SELECT submission_id FROM engineer_submissions WHERE agent_run_id=$1 AND pm_step_execution_id=$2 AND run_generation=$3", run.Get("run_id"), step, generation)

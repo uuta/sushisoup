@@ -42,7 +42,7 @@ type Store interface {
 	ReviewDispositionHistory(string, int, string) (json.RawMessage, error)
 	ReviewLineageStandard(string, int) (bool, error)
 	LockPMRun(string, int, func(AnchorTx, *store.PMRun) error) error
-	ApplyCurrentResult(string, int, string, string, func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error) (*store.AppliedReviewResult, error)
+	ApplyCurrentResult(string, int, string, string, func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error, ...store.MeasureReviewGrowth) (*store.AppliedReviewResult, error)
 	Close()
 }
 type txStore struct{ *store.Store }

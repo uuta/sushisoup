@@ -185,11 +185,11 @@ func (s *Store) PMFinishPR(id string, number int) error {
 			return e
 		}
 		if row == nil {
-			return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "clean-review PR authorization changed")
+			return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "review PR authorization changed")
 		}
 		tag, e := tx.tx.Exec(reviewContext, pmFinishPrEffect2SQL, number, row.Get("execution_id"), number, row.Get("run_id"))
 		if e == nil && tag.RowsAffected() != 1 {
-			return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "clean-review PR authorization changed")
+			return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "review PR authorization changed")
 		}
 		return e
 	})
@@ -217,7 +217,10 @@ func (s *Store) PMFinishEngineer(id, generation, blocker string) (applied bool, 
 			}
 		}
 		applied = true
-		base := reviewObject(row.Get("input")).Get("base_sha")
+		base, e := engineerBase(tx.tx, row)
+		if e != nil {
+			return e
+		}
 		if _, e = tx.tx.Exec(reviewContext, pmFinishEngineerEffect4SQL, id, base, base, row.Get("run_id")); e != nil {
 			return e
 		}

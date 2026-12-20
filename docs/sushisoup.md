@@ -72,8 +72,26 @@ attention; authoritative reviewer statuses and accepted deferrals remain intact.
 A follow-up candidate
 must name the current repair assignment whose prior review is already applied.
 
-`sushisoup mark-pr-open` verifies the current clean result and exact HEAD from the DB.
-It does not send a Slack notification; ready-to-merge and blocked notifications
+The pre-PR budget allows three repair rounds. The first repair patches the
+current candidate. A follow-up finding that the review manager accepted in
+repair-added lines can trigger one rewrite per claim generation. The runner
+closes the bound Herdr workspace, appends a restore commit with the parent
+base tree, and starts a fresh Engineer with the pinned policy. The initial
+Confirming Review can spend one remaining round on a patch. When a late
+rewrite uses round three, a Confirming Review that needs changes blocks.
+
+A Final Review after that patch can authorize a PR with residual code findings.
+The runner files each finding as a GitHub issue labeled `release-blocker`,
+omits `status:ready`, and includes the issue links in the PR body. A failed or
+uncertain issue write blocks publication. Inspect the issue tracker and the
+generation's filing reservations before resuming. A Final Review blocked on
+verification also blocks publication.
+
+`sushisoup mark-pr-open` verifies the exact HEAD and the applied clean result
+or the fully filed Final Review authorization from the DB. `sushisoup
+run-evidence` lists repair growth, rewrite history, and residual issue URLs
+under each generation's `local_review_events`.
+The command does not send a Slack notification. Ready-to-merge and blocked notifications
 continue through their existing delivery paths.
 No gate files, PM archives, reset CLI, terminal capture, composer inference, or
 reviewer-to-PM delivery participates in this path.

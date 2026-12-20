@@ -256,7 +256,7 @@ func TestMarkPRGate(t *testing.T) {
 			require.Equal(t, expected, code)
 			require.Empty(t, out)
 			if expected == 2 {
-				require.Equal(t, "ERROR: refusing to record pr_open: "+message+"\nNothing was recorded. Satisfy the pre-PR review gate (a schema-valid reviewer 'clean' result) and re-run.\n", errout)
+				require.Equal(t, "ERROR: refusing to record pr_open: "+message+"\nNothing was recorded. Satisfy the pre-PR review gate (a clean review or a final review with all residual issues filed) and re-run.\n", errout)
 			} else if kind == "dirty" {
 				require.Contains(t, errout, message)
 			} else if kind == "write-error" {
