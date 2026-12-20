@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -53,6 +54,9 @@ func textContext(parent context.Context, program string, environment []string, w
 	}
 	if err != nil {
 		return fail("CalledProcessError", "git returned a nonzero exit status")
+	}
+	if slices.Contains(args, "-z") {
+		return out.String(), nil
 	}
 	return strings.ReplaceAll(strings.ReplaceAll(out.String(), "\r\n", "\n"), "\r", "\n"), nil
 }

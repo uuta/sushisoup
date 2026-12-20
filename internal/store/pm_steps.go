@@ -5,6 +5,7 @@ import (
 	"github.com/uuta/sushisoup/internal/pmprotocol"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -107,7 +108,12 @@ func (s *Store) pmBeginEffect(id string) (row *pyjson.Object, err error) {
 			return nil
 		}
 		row, e = reviewOne(tx.tx, pmBeginEffect2SQL, id)
-		return e
+		if e != nil || row == nil || row.Get("step_kind") != "pr_preparation" || reviewObject(row.Get("input")).Get("review_status") != "residual" {
+			return e
+		}
+		return appendRunEvent(reviewContext, tx.tx, pyjson.Str(row.Get("agent_run_id")), RunEventResidualPRStarted,
+			runEventKinds[RunEventResidualPRStarted], pyjson.Str(row.Get("run_generation")),
+			pyjson.O("step_id", id, "review_execution_id", row.Get("source_review_execution_id")))
 	})
 	return
 }
@@ -180,16 +186,16 @@ func (s *Store) PMFinishHuman(id, reason string) error {
 }
 func (s *Store) PMFinishPR(id string, number int) error {
 	return s.pmTransaction(func(tx *ReviewTx) error {
-		row, e := reviewOne(tx.tx, pmFinishPrEffect1SQL, id)
+		row, e := reviewOne(tx.tx, pmFinishPrEffect1SQL, id, strconv.Itoa(number))
 		if e != nil {
 			return e
 		}
 		if row == nil {
-			return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "clean-review PR authorization changed")
+			return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "review PR authorization changed")
 		}
 		tag, e := tx.tx.Exec(reviewContext, pmFinishPrEffect2SQL, number, row.Get("execution_id"), number, row.Get("run_id"))
 		if e == nil && tag.RowsAffected() != 1 {
-			return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "clean-review PR authorization changed")
+			return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "review PR authorization changed")
 		}
 		return e
 	})
@@ -217,7 +223,10 @@ func (s *Store) PMFinishEngineer(id, generation, blocker string) (applied bool, 
 			}
 		}
 		applied = true
-		base := reviewObject(row.Get("input")).Get("base_sha")
+		base, e := engineerBase(tx.tx, row)
+		if e != nil {
+			return e
+		}
 		if _, e = tx.tx.Exec(reviewContext, pmFinishEngineerEffect4SQL, id, base, base, row.Get("run_id")); e != nil {
 			return e
 		}

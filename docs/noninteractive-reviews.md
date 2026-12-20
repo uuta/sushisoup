@@ -145,6 +145,21 @@ major missed defect, with an explanation of what changed. A changed issue
 contract is captured by a fresh claim generation; existing request/result
 documents remain immutable.
 
+Local review spends at most three repair rounds. Follow-up review application
+records the diff from the generation's first reviewed submission to the
+current HEAD in `run_events`, including whether accepted must-fix locations
+overlap added lines. A code finding in those lines can trigger one append-only
+base-tree rewrite per generation. The runner keeps growth evidence out of
+review prompts.
+
+A Confirming Review uses `initial` mode and the restore commit as its
+reviewed-from SHA, with an empty history from the discarded attempt and the
+`standard/v1` profile. If the budget allows, one ordinary fix leads to a
+`follow_up` Final Review from the rewritten candidate. A clean review can
+open a PR. A Final Review with remaining code findings can open a PR after
+every finding has a durable `release-blocker` issue and a link in the PR body.
+Verification blocks and exhausted ordinary repair budgets block the run.
+
 Execution outcomes distinguish completed, stale, retryable,
 verification-required, human-attention, and uncertain-writer states. Only a
 confirmed-dead read-only transient attempt may use the bounded retry. The final

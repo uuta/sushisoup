@@ -27,6 +27,8 @@ schema and migration notes are in `app/db/README.md`.
   review bodies belong in issue/PR comments, CI logs, or the review export.
 - A blocked run returns to `ready` only by an explicit DB transition after the
   block and any uncertain external effects were investigated (`sushisoup resume`).
+  A residual Markdown preview failure can resume the same PR preparation in
+  `reviewing` after confirming all filings and the absence of a PR writer.
   A GitHub label never authorizes a reclaim of a run that did work.
 
 ## Transitions
@@ -43,8 +45,16 @@ schema and migration notes are in `app/db/README.md`.
   `tmp/review-result.json` is a rebuildable export with status `clean`,
   `fix_required`, or `blocked`; local gate/archive/reset files never authorize a
   transition.
-- `sushisoup mark-pr-open` requires a schema-valid `clean` result for the exact
-  reviewed HEAD.
+- `sushisoup mark-pr-open` requires an applied result for the exact reviewed
+  HEAD. A `clean` result qualifies. A Final Review with `fix_required` qualifies
+  only after the same generation's rewrite and one post-rewrite fix, with every
+  remaining must-fix finding durably filed as a `release-blocker` issue.
+- Local pre-PR review allows up to three repair rounds. Round 1 uses the
+  existing Engineer. From Round 2, the first accepted code finding in lines
+  added since the first reviewed submission can trigger one base-tree rewrite
+  per generation. The rewrite consumes a repair round. Run an initial
+  Confirming Review on the rewrite and allow at most one remaining patch and
+  Final Review. Verification blocks never authorize PR opening.
 - `internal/reviewprotocol` is the sole classifier/profile owner. Uncertainty
   selects `standard/v1`. Must-fix findings need evidence: violated expectation,
   reachable conditions, concrete impact, and why this candidate must address it.
@@ -113,8 +123,10 @@ terminal target from either.
 - Prompt submission requires idle/done with a matched manifest rule or the
   documented `agy` idle footer evidence. Other idle fallbacks and working,
   blocked and unknown states send nothing.
-- Close only workspaces proven to belong to this runner/machine's finished run.
-  Leave unmatched manual workspaces alone. The subsequent done-only worktree
+- Close only workspaces proven to belong to this runner/machine's finished run
+  or current authorized rewrite. A rewrite requires confirmed closed or absent
+  state before clearing the old binding and starting a fresh Engineer with the
+  recorded policy. Leave unmatched manual workspaces alone. The subsequent done-only worktree
   sweep verifies GitHub merge, HEAD, clean git state, closed/absent Herdr state
   and registered paths before deleting through `internal/worktree`.
 

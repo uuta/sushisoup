@@ -28,7 +28,7 @@ type Store interface {
 	ReadPMRun(string, int) (*store.PMRun, error)
 	CommandResume(string, int, bool, string, string) (*store.ResumeResult, error)
 	CommandMarkBlocked(string, int, string) (*store.PMRun, error)
-	CommandMarkPROpen(string, int, int, *string) (*store.PMRun, error)
+	CommandMarkPROpen(string, int, int, *string, ...func(gh.ResidualPR) error) (*store.PMRun, error)
 	CommandCurrentResult(string, int) (*store.CurrentReviewResult, error)
 	ReadCIFailures(string, int) ([]*store.CIFailure, error)
 	CommandClassifyCI(string, int, string, string, string, []string, string) (*store.CIFailure, error)
@@ -42,7 +42,7 @@ type Store interface {
 	ReviewDispositionHistory(string, int, string) (json.RawMessage, error)
 	ReviewLineageStandard(string, int) (bool, error)
 	LockPMRun(string, int, func(AnchorTx, *store.PMRun) error) error
-	ApplyCurrentResult(string, int, string, string, func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error) (*store.AppliedReviewResult, error)
+	ApplyCurrentResult(string, int, string, string, func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error, ...store.MeasureReviewGrowth) (*store.AppliedReviewResult, error)
 	Close()
 }
 type txStore struct{ *store.Store }

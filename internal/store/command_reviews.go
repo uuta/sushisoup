@@ -2,7 +2,6 @@ package store
 
 import (
 	"encoding/json"
-	"fmt"
 	"sort"
 
 	"github.com/uuta/sushisoup/internal/pyjson"
@@ -143,7 +142,13 @@ func (s *Store) ReviewExternalRequirements(id string) ([]string, error) {
 }
 
 func (s *Store) reviewDispositionHistory(repo string, issue int, exclude string) ([]any, error) {
-	rows, err := reviewAll(s.conn, `SELECT e.* FROM review_executions e JOIN agent_runs r ON r.run_id=e.agent_run_id JOIN review_results rr USING(execution_id) WHERE r.repository_full_name=$1 AND r.github_issue_number=$2 AND e.state='completed' AND ($3::uuid IS NULL OR e.execution_id<>$3::uuid) AND EXISTS(SELECT 1 FROM review_finding_dispositions d WHERE d.execution_id=e.execution_id) ORDER BY e.generation DESC LIMIT 5`, repo, issue, nullableString(exclude))
+	rows, err := reviewAll(s.conn, `SELECT e.* FROM review_executions e JOIN agent_runs r ON r.run_id=e.agent_run_id JOIN review_results rr USING(execution_id) WHERE r.repository_full_name=$1 AND r.github_issue_number=$2 AND e.state='completed' AND ($3::uuid IS NULL OR e.execution_id<>$3::uuid) AND NOT EXISTS (
+    SELECT 1 FROM run_events w
+    JOIN engineer_submissions origin ON origin.pm_step_execution_id::text=w.payload->>'step_id'
+      AND origin.run_generation=w.generation AND origin.agent_run_id=w.agent_run_id
+    JOIN review_executions after_rewrite ON after_rewrite.candidate_submission_id=origin.submission_id
+    WHERE `+rewriteForRun+` AND e.generation<after_rewrite.generation)
+  AND EXISTS(SELECT 1 FROM review_finding_dispositions d WHERE d.execution_id=e.execution_id) ORDER BY e.generation DESC LIMIT 5`, repo, issue, nullableString(exclude))
 	if err != nil {
 		return nil, err
 	}
@@ -194,9 +199,9 @@ func (s *Store) ReviewLineageStandard(repo string, issue int) (bool, error) {
 // current replay supplies the locked pre-update run and recorded result; first
 // application supplies the re-read run and applied result. Hook errors roll
 // back every application write, including consumption and budget changes.
-func (s *Store) applyCurrentResult(repo string, issue int, id, head string, onApplied func(*ReviewTx, *pyjson.Object, *pyjson.Object) error) (applied *pyjson.Object, err error) {
+func (s *Store) applyCurrentResult(repo string, issue int, id, head string, onApplied func(*ReviewTx, *pyjson.Object, *pyjson.Object) error, growth ...MeasureReviewGrowth) (applied *pyjson.Object, err error) {
 	err = lockReviewRun(s, repo, issue, reviewOne, func(tx *ReviewTx, run *pyjson.Object) error {
-		result, e := reviewOne(tx.tx, `SELECT e.*,rr.status AS result_status,rr.applied_at,rr.next_step AS result_next_step FROM review_executions e JOIN review_results rr USING(execution_id) WHERE e.execution_id=$1 FOR UPDATE OF e,rr`, id)
+		result, e := reviewOne(tx.tx, `SELECT e.*,rr.status AS result_status,rr.review_mode,rr.applied_at,rr.next_step AS result_next_step FROM review_executions e JOIN review_results rr USING(execution_id) WHERE e.execution_id=$1 FOR UPDATE OF e,rr`, id)
 		if e != nil {
 			return e
 		}
@@ -247,22 +252,13 @@ func (s *Store) applyCurrentResult(repo string, issue int, id, head string, onAp
 		if cycle == 0 {
 			cycle = 1
 		}
-		next, status := "blocked", "blocked"
-		newUsed := used
-		var reason any
-		repairable := reviewprotocol.RequiresEngineerFollowup(result.Get("result_status"), doc.Get("blocker_kind"))
-		if result.Get("result_status") == "clean" {
-			next, status = "open_pr", "reviewing"
-		} else if repairable && used < 5 {
-			next, status, newUsed = "fix", "fixing", used+1
-		} else if repairable {
-			reason = "local review fix-round budget (5) is exhausted"
-		} else {
-			code := result.Get("error_code")
-			if code == nil || code == "" {
-				code = "review result"
-			}
-			reason = fmt.Sprintf("local review is blocked (%s)", code)
+		var measure MeasureReviewGrowth
+		if len(growth) != 0 {
+			measure = growth[0]
+		}
+		next, status, newUsed, reason, e := tx.decideLocalReview(run, result, doc, used, measure)
+		if e != nil {
+			return e
 		}
 		applied, e = reviewOne(tx.tx, `UPDATE review_results SET applied_at=now(),next_step=$1,budget_cycle=$2,fix_rounds_used=$3 WHERE execution_id=$4 RETURNING *`, next, cycle, newUsed, id)
 		if e != nil {
@@ -298,7 +294,7 @@ func (s *Store) ReviewResultDocument(id string) (json.RawMessage, error) {
 	return pyjson.EncodeEvidence(doc, pyjson.Unicode)
 }
 
-func (s *Store) ApplyCurrentResult(repo string, issue int, id, head string, hook func(*ReviewTx, *PMRun, *AppliedReviewResult) error) (*AppliedReviewResult, error) {
+func (s *Store) ApplyCurrentResult(repo string, issue int, id, head string, hook func(*ReviewTx, *PMRun, *AppliedReviewResult) error, growth ...MeasureReviewGrowth) (*AppliedReviewResult, error) {
 	var onApplied func(*ReviewTx, *pyjson.Object, *pyjson.Object) error
 	if hook != nil {
 		onApplied = func(tx *ReviewTx, run, applied *pyjson.Object) error {
@@ -313,7 +309,7 @@ func (s *Store) ApplyCurrentResult(repo string, issue int, id, head string, hook
 			return hook(tx, current, result)
 		}
 	}
-	return convertRow[AppliedReviewResult](s.applyCurrentResult(repo, issue, id, head, onApplied))
+	return convertRow[AppliedReviewResult](s.applyCurrentResult(repo, issue, id, head, onApplied, growth...))
 }
 
 func (s *Store) ReviewDispositionHistory(repo string, issue int, exclude string) (json.RawMessage, error) {

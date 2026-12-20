@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/uuta/sushisoup/internal/config"
 	"github.com/uuta/sushisoup/internal/gh"
+	"github.com/uuta/sushisoup/internal/pmprotocol"
 	"github.com/uuta/sushisoup/internal/pyjson"
 )
 
@@ -24,7 +26,7 @@ func prRow(head, branch string) string {
 	return `{"number":7,"head":{"repo":{"full_name":"o/r"},"user":{"login":"o"},"ref":"` + branch + `","sha":"` + head + `"},"base":{"ref":"main","repo":{"full_name":"o/r"}}}`
 }
 func TestPMPR(t *testing.T) {
-	for _, name := range []string{"create", "existing", "ambiguous", "mismatch", "discovery-nonzero", "discovery-malformed", "discovery-object-empty", "discovery-object-keys", "discovery-null-repo", "remote-nonzero", "remote-changed", "local-head-missing", "local-head-changed", "wrong-remote", "two-push-urls", "remote-default", "configured-default", "parent-branch", "branch-dash", "branch-plus", "detached", "moved-head", "push-bad-stderr", "create-nonzero", "create-timeout", "create-missing", "create-bad-stdout", "create-unverified", "percent-branch", "existing-bool-number", "existing-string-number", "ls-remote-nonzero", "ls-remote-malformed", "ls-remote-empty", "push-timeout", "local-dirty", "discovery-short-circuit", "discovery-bad-stderr", "remote-bad-stderr", "writer-record-refused", "after-create-mismatch"} {
+	for _, name := range []string{"create", "existing", "ambiguous", "mismatch", "discovery-nonzero", "discovery-malformed", "discovery-object-empty", "discovery-object-keys", "discovery-null-repo", "remote-nonzero", "remote-changed", "local-head-missing", "local-head-changed", "wrong-remote", "two-push-urls", "remote-default", "configured-default", "parent-branch", "branch-dash", "branch-plus", "detached", "moved-head", "push-bad-stderr", "create-nonzero", "create-timeout", "create-missing", "create-bad-stdout", "create-unverified", "percent-branch", "existing-bool-number", "existing-string-number", "ls-remote-nonzero", "ls-remote-malformed", "ls-remote-empty", "push-timeout", "local-dirty", "discovery-short-circuit", "discovery-bad-stderr", "remote-bad-stderr", "writer-record-refused", "after-create-mismatch", "residual", "residual-replay", "residual-hidden", "residual-fence", "residual-preview-error", "residual-remote-moved", "residual-nonzero", "residual-timeout", "residual-bad-url", "residual-missing"} {
 		t.Run("pm-pr-"+name, func(t *testing.T) {
 			git, err := exec.LookPath("git")
 			require.NoError(t, err)
@@ -64,14 +66,40 @@ func TestPMPR(t *testing.T) {
 			job := passJob("pr_preparation", "pending")
 			job.Set("source_review_execution_id", passID)
 			job.Set("input", pyjson.O("head_sha", head))
-			job.Set("result", pyjson.O("action", "open_pr", "title", "Fixture PR 日本語", "body", "Verified fixture body\n\nCloses #1"))
+			body := "Verified fixture body\n\nCloses #1"
+			if name == "residual-fence" {
+				body += "\n\n" + "```go\nexample()"
+			}
+			job.Set("result", pyjson.O("action", "open_pr", "title", "Fixture PR 日本語", "body", body))
 			command := prCommandConfig{Root: root, Git: git, Bare: bare, Mode: name}
 			shellQuote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 			script := "#!/bin/sh\nexec " + shellQuote(binary) + " -test.run=^TestPRCommandChild$ -- git \"$@\"\n"
 			require.NoError(t, os.WriteFile(filepath.Join(root, "git"), []byte(script), 0700))
 			// A shell writer records argv without starting the whole Go test binary;
 			// child admission remains fast when other packages compile concurrently.
-			writerScript := "#!/bin/sh\nprintf '%s\\0' \"$@\" > " + shellQuote(filepath.Join(root, "writer-args")) + "\nprintf ready > " + shellQuote(filepath.Join(root, "writer-ready")) + "\n"
+			residual := strings.HasPrefix(name, "residual")
+			issueScript := ""
+			writerRepo := "o/r"
+			var hostArgs []string
+			if residual {
+				hostArgs = []string{"--hostname", "github.com"}
+				writerRepo = "github.com/o/r"
+				object(job.Get("input")).Set("review_status", "residual")
+				object(job.Get("input")).Set("must_fix", []any{pyjson.O("title", "Residual defect")})
+				issueScript = "if [ \"$1\" = issue ]; then\nprintf '%s\\0' \"$@\" > " + shellQuote(filepath.Join(root, "issue-args")) + "\n"
+				switch name {
+				case "residual-nonzero":
+					issueScript += "exit 1\n"
+				case "residual-timeout":
+					issueScript += "exec /bin/sleep 3600\n"
+				case "residual-bad-url":
+					issueScript += "printf 'https://github.com/other/r/issues/44\\n'\nexit 0\n"
+				default:
+					issueScript += "printf 'https://github.com/o/r/issues/44\\n'\nexit 0\n"
+				}
+				issueScript += "fi\n"
+			}
+			writerScript := "#!/bin/sh\n" + issueScript + "printf '%s\\0' \"$@\" > " + shellQuote(filepath.Join(root, "writer-args")) + "\nprintf ready > " + shellQuote(filepath.Join(root, "writer-ready")) + "\n"
 			switch name {
 			case "create-timeout", "writer-record-refused":
 				writerScript += "exec /bin/sleep 3600\n"
@@ -83,6 +111,12 @@ func TestPMPR(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(root, "gh"), []byte(writerScript), 0700))
 			// Keep executable lookup inside the fixture, even when gh is removed.
 			childEnv := append(env, "PATH="+root, "SUSHISOUP_PR_COMMAND_CHILD=1", "SUSHISOUP_PR_COMMAND_CONFIG="+filepath.Join(root, "command.json"))
+			if name == "residual-replay" {
+				// The alternate host can return identical repository names, refs and SHAs.
+				// Explicit host arguments must bind every residual request anyway.
+				t.Setenv("GH_HOST", "alternate.example.test")
+				childEnv = append(childEnv, "GH_HOST=alternate.example.test")
+			}
 			t.Setenv("PATH", t.TempDir())
 			db, g := NewMockStore(t), NewMockGitHub(t)
 			now := time.Now()
@@ -230,26 +264,111 @@ func TestPMPR(t *testing.T) {
 				code = "pr_coordinates_mismatch"
 				uncertain = true
 			}
+			var renderedPR, preview *gh.Result
+			var filedCall *mock.Call
+			if residual {
+				section := "Residual review findings filed for pre-release triage:\n- #44: Residual defect"
+				body += "\n\n" + section
+				success := name == "residual" || name == "residual-replay"
+				rendered := `<p>Closing #1</p><ul><li><a href="https://github.com/o/r/issues/44">#44</a>: Residual defect</li></ul>`
+				if success || name == "residual-hidden" || name == "residual-remote-moved" {
+					preview = &gh.Result{Out: rendered}
+				}
+				if name == "residual-fence" || name == "residual-preview-error" {
+					preview = &gh.Result{Out: "<pre><code>example()\n\n" + section + "</code></pre>"}
+					writer, completeWriter, ghCount = false, false, 2
+					if name == "residual-preview-error" {
+						preview = &gh.Result{Code: 1, Err: "temporary renderer outage"}
+					}
+					code = store.ResidualPreviewUnverified
+				} else if name == "residual-remote-moved" {
+					gitArgs = append(gitArgs, gitArgs[10:]...)
+					gitCount = len(gitArgs)
+					writer, completeWriter, ghCount = false, false, 2
+					code = "pr_remote_head_changed"
+				} else if success || name == "residual-hidden" {
+					headCheck := gitArgs[10:12]
+					gitArgs = append(gitArgs, headCheck...)
+					gitArgs = append(gitArgs, headCheck...)
+					reservePR := db.EXPECT().PMRecordResidualPR(mock.Anything, mock.Anything, 0, "").Return(nil).Once()
+					if success {
+						gitArgs = append(gitArgs, headCheck...)
+						db.EXPECT().PMRecordResidualPR(mock.Anything, mock.Anything, 7, section).Return(nil).Once().NotBefore(reservePR)
+					} else {
+						rendered = "<p>Closing #1</p><!--" + section + "-->"
+						code, uncertain = "residual_pr_revalidation_failed", true
+					}
+					gitCount = len(gitArgs)
+					renderedPR = &gh.Result{Out: strings.Replace(prRow(head, branch), `{"number":7,`,
+						"{\"number\":7,\"state\":\"open\",\"body_html\":"+strconv.Quote(rendered)+",", 1)}
+				} else {
+					writer, completeWriter, ghCount = false, false, 2
+					code = map[string]string{"residual-nonzero": "residual_issue_create_uncertain", "residual-timeout": "residual_issue_create_uncertain",
+						"residual-bad-url": "residual_issue_identity_unverified", "residual-missing": "residual_issue_not_attempted"}[name]
+					uncertain = name != "residual-missing"
+					if !uncertain {
+						require.NoError(t, os.Remove(filepath.Join(root, "gh")))
+					}
+				}
+				finding := &store.ResidualIssue{Title: "Residual defect", Location: "file.go:3", Severity: "high",
+					Description: "concrete defect", Evidence: "observed failure", Contract: "required behavior"}
+				address := "https://github.com/o/r/issues/44"
+				filed := *finding
+				filed.Number, filed.URL = 44, address
+				reservation := finding
+				if name == "residual-replay" {
+					reservation = &filed
+				}
+				reserve := db.EXPECT().PMResidualIssue(mock.Anything, mock.Anything, 0, "", "").Return(reservation, nil).Once()
+				if preview != nil && name != "residual-replay" {
+					filedCall = db.EXPECT().PMResidualIssue(mock.Anything, mock.Anything, 0, store.RunEventResidualFiled, address).Return(&filed, nil).Once().NotBefore(reserve)
+				}
+				if name == "residual-missing" {
+					db.EXPECT().PMResidualIssue(mock.Anything, mock.Anything, 0, store.RunEventResidualNotAttempted, "").Return(finding, nil).Once().NotBefore(reserve)
+				}
+			}
 			prWriteConfig(t, command)
-			discoverArgs := []string{"api", "-X", "GET", "repos/o/r/pulls", "-f", "state=open", "-f", "head=o:" + branch, "-f", "per_page=100"}
+			discoverArgs := append([]string{"api", "-X", "GET", "repos/o/r/pulls", "-f", "state=open", "-f", "head=o:" + branch, "-f", "per_page=100"}, hostArgs...)
 			remoteBranch := "feat%2F1"
 			if name == "percent-branch" {
 				remoteBranch = "feat%2F%C3%A9%231"
 			}
+			remoteArgs := append([]string{"api", "repos/o/r/commits/" + remoteBranch, "--jq", ".sha"}, hostArgs...)
 			var previousGH *mock.Call
 			if ghCount > 0 {
 				previousGH = g.EXPECT().Run(discoverArgs).Return(discovery).Once()
 			}
 			if ghCount > 1 {
-				previousGH = g.EXPECT().Run([]string{"api", "repos/o/r/commits/" + remoteBranch, "--jq", ".sha"}).Run(func([]string) {
+				previousGH = g.EXPECT().Run(remoteArgs).Run(func([]string) {
 					if name == "create-missing" {
 						_, err := os.Stat(filepath.Join(root, "gh"))
 						require.True(t, os.IsNotExist(err))
 					}
 				}).Return(remote).Once().NotBefore(previousGH)
 			}
+			if preview != nil {
+				render := g.EXPECT().Run([]string{"api", "markdown", "--hostname", "github.com", "--method", "POST", "-H", "Accept: text/html",
+					"-f", "mode=gfm", "-f", "context=o/r", "-f", "text=" + body}).Run(func([]string) {
+					_, err := os.Stat(filepath.Join(root, "writer-args"))
+					require.ErrorIs(t, err, os.ErrNotExist, "preview must precede the PR writer")
+				}).Return(*preview).Once().NotBefore(previousGH)
+				if filedCall != nil {
+					render.NotBefore(filedCall)
+				}
+				previousGH = render
+			}
+			if preview != nil && code != store.ResidualPreviewUnverified {
+				after := remote
+				if name == "residual-remote-moved" {
+					after.Out = strings.Repeat("f", 40)
+				}
+				previousGH = g.EXPECT().Run(remoteArgs).Return(after).Once().NotBefore(previousGH)
+			}
 			if ghCount > 2 {
-				g.EXPECT().Run(discoverArgs).Return(verified).Once().NotBefore(previousGH)
+				previousGH = g.EXPECT().Run(discoverArgs).Return(verified).Once().NotBefore(previousGH)
+			}
+			if renderedPR != nil {
+				g.EXPECT().Run([]string{"api", "repos/o/r/pulls/7", "--hostname", "github.com", "-H", "Accept: application/vnd.github.html+json"}).Return(*renderedPR).Once().NotBefore(previousGH)
 			}
 			var pid int
 			if writer {
@@ -281,8 +400,13 @@ func TestPMPR(t *testing.T) {
 			db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, run), nil).Times(2)
 			db.EXPECT().CommandCurrentResult("o/r", 1).Return(nil, nil).Once()
 			db.EXPECT().PMFailures("o/r", 1).Return(nil, nil).Once()
+			if name == "residual-replay" {
+				job.Set("effect_state", "applying")
+				db.EXPECT().PMRecoverResidualPR(mock.Anything, mock.Anything).Return(nil, nil).Once()
+			} else {
+				db.EXPECT().PMBeginEffect(passID).Return(fixtureRow[store.PMStep](t, job), nil).Once()
+			}
 			db.EXPECT().PMEffects("o/r", 1).Return(fixtureRows[store.PMStep](t, []*pyjson.Object{job}), nil).Once()
-			db.EXPECT().PMBeginEffect(passID).Return(fixtureRow[store.PMStep](t, job), nil).Once()
 			if code == "" {
 				db.EXPECT().PMFinishPR(passID, number).Return(nil).Once()
 				var reserved *pyjson.Object
@@ -317,15 +441,92 @@ func TestPMPR(t *testing.T) {
 			writerArgs, readErr := os.ReadFile(filepath.Join(root, "writer-args"))
 			if writer {
 				require.NoError(t, readErr)
-				require.Equal(t, []string{"pr", "create", "--repo", "o/r", "--base", "main", "--head", "o:" + branch, "--title", "Fixture PR 日本語", "--body", "Verified fixture body\n\nCloses #1"}, strings.Split(strings.TrimSuffix(string(writerArgs), "\x00"), "\x00"))
+				require.Equal(t, []string{"pr", "create", "--repo", writerRepo, "--base", "main", "--head", "o:" + branch, "--title", "Fixture PR 日本語", "--body", body}, strings.Split(strings.TrimSuffix(string(writerArgs), "\x00"), "\x00"))
 			} else {
 				require.True(t, os.IsNotExist(readErr), "unexpected PR writer")
+			}
+			if residual {
+				raw, err := os.ReadFile(filepath.Join(root, "issue-args"))
+				if name == "residual-replay" || name == "residual-missing" {
+					require.ErrorIs(t, err, os.ErrNotExist)
+				} else {
+					require.NoError(t, err)
+					args := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
+					require.Equal(t, []string{"issue", "create", "--repo", writerRepo, "--label", "release-blocker", "--title", "Residual defect", "--body"}, args[:9])
+					for _, phrase := range []string{"Parent issue #1", head, "Residual defect", "file.go:3", "high", "concrete defect",
+						"observed failure", "required behavior", "base-rewrite + fix bound", "`status:ready` omitted"} {
+						require.Contains(t, args[9], phrase)
+					}
+				}
 			}
 			if pid > 0 {
 				require.Eventually(t, func() bool { return errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH) }, time.Second, time.Millisecond, "writer process group leaked: %d", pid)
 			}
 			if gitCount >= 10 && name != "push-timeout" && name != "push-bad-stderr" && name != "existing" && !strings.HasPrefix(name, "existing-") {
 				require.Equal(t, head, setupGit(bare, "rev-parse", "refs/heads/"+branch))
+			}
+		})
+	}
+}
+
+func TestWorkerRevalidatesResidualPRProof(t *testing.T) {
+	for _, scenario := range []string{"current", "closed", "remote-head-moved", "links-removed", "links-commented-out", "invisible-link-label", "foreign-head", "base-changed", "local-head-moved"} {
+		t.Run(scenario, func(t *testing.T) {
+			root := t.TempDir()
+			git := filepath.Join(root, "git")
+			head := strings.Repeat("a", 40)
+			localHead := head
+			if scenario == "local-head-moved" {
+				localHead = strings.Repeat("b", 40)
+			}
+			require.NoError(t, os.WriteFile(git, []byte("#!/bin/sh\ncase \"$3\" in\ndiff) exit 0;;\nrev-parse) echo "+localHead+";;\nesac\n"), 0700))
+			db, github := NewMockStore(t), NewMockGitHub(t)
+			cfg := config.Repository{WorkspaceRoot: root}
+			run := fixtureRow[store.PMRun](t, passRun())
+			job := fixtureRow[store.PMStep](t, passJob("pr_preparation", "applying"))
+			job.SourceReviewID = passID
+			job.Input = fixtureJSON(t, pyjson.O("review_status", "residual"))
+			job.Result = fixtureJSON(t, pyjson.O("action", "open_pr"))
+			proof := &gh.ResidualPR{Repository: "o/r", Number: 7, HeadSHA: head, HeadBranch: "feat/1", BaseBranch: "main",
+				Section: pmprotocol.ResidualIssueSection([]pmprotocol.ResidualIssueLink{{Number: 44, Title: "Remaining defect"}})}
+			db.EXPECT().PMRecoverResidualPR(run, job).Return(proof, nil).Once()
+			if scenario != "local-head-moved" {
+				body, state, remoteHead, headRepo, base := proof.Section, "open", head, "o/r", "main"
+				rendered := `<a href="/o/r/issues/44">#44</a>`
+				switch scenario {
+				case "closed":
+					state = "closed"
+				case "remote-head-moved":
+					remoteHead = strings.Repeat("b", 40)
+				case "links-removed":
+					body, rendered = "Closing #1", "<p>Closing #1</p>"
+				case "links-commented-out":
+					body, rendered = "<!--\n"+proof.Section+"\n-->", "<!--"+rendered+"-->"
+				case "invisible-link-label":
+					rendered = `<a href="/o/r/issues/44">&#x200B;</a>`
+				case "foreign-head":
+					headRepo = "fork/r"
+				case "base-changed":
+					base = "other"
+				}
+				response := fixtureJSON(t, pyjson.O("number", 7, "state", state, "body", body, "body_html", rendered,
+					"head", pyjson.O("sha", remoteHead, "ref", "feat/1", "repo", pyjson.O("full_name", headRepo)),
+					"base", pyjson.O("ref", base, "repo", pyjson.O("full_name", "o/r"))))
+				github.EXPECT().Run([]string{"api", "repos/o/r/pulls/7", "--hostname", "github.com", "-H", "Accept: application/vnd.github.html+json"}).Return(gh.Result{Out: string(response)}).Once()
+			}
+			if scenario == "current" {
+				db.EXPECT().PMFinishPR(job.ID, 7).Return(nil).Once()
+				db.EXPECT().ReserveObservation(run.Repository, run.Issue, run.Metadata.Generation).Return(nil, nil).Once()
+			}
+			w := worker{db: db, d: Dependencies{Git: git, GH: github}}
+			applied, err := w.apply(cfg, run, job)
+			if scenario == "current" {
+				require.NoError(t, err)
+				require.True(t, applied)
+			} else {
+				require.Error(t, err)
+				require.Equal(t, "residual_pr_revalidation_failed", errorCode(err))
+				require.False(t, applied)
 			}
 		})
 	}

@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/launcher"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
@@ -32,7 +33,7 @@ func validateResume(o *options) error {
 }
 
 func resume(db Store, o options, issue int, d Dependencies, out, errout io.Writer, fail func(error) int) int {
-	actor := d.GH.Run([]string{"api", "user", "--jq", ".login"})
+	actor := d.GH.Run([]string{"api", "user", "--hostname", gh.ResidualHost, "--jq", ".login"})
 	login := strings.TrimSpace(actor.Out)
 	if actor.Code != 0 || !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$`).MatchString(login) {
 		return fail(reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "could not identify the authenticated GitHub user; nothing was resumed"))
@@ -55,13 +56,13 @@ func resume(db Store, o options, issue int, d Dependencies, out, errout io.Write
 	}
 	// Use the committed event so the Issue comment and DB audit agree, including time.
 	raw := event.Audit
-	body := fmt.Sprintf("Agent run resumed: %s → ready.\n\nResume audit (quoted JSON data):\n\n```json\n%s\n```", event.PreviousStatus, raw)
-	result := d.GH.Run([]string{"issue", "comment", fmt.Sprint(issue), "--repo", repo, "--body", body})
+	body := fmt.Sprintf("Agent run resumed: %s → %s.\n\nResume audit (quoted JSON data):\n\n```json\n%s\n```", event.PreviousStatus, event.Status, raw)
+	result := d.GH.Run([]string{"issue", "comment", fmt.Sprint(issue), "--repo", gh.ResidualHost+"/"+repo, "--body", body})
 	if result.Code != 0 {
 		fmt.Fprintf(errout, "%s#%d: resumed and audit saved, but Issue comment failed. Inspect the Issue before posting the audit manually; do not repeat resume.\nAudit: %s\n", repo, issue, raw)
 		return 1
 	}
-	fmt.Fprintf(out, "%s#%d: status=ready; resumed by %s at %s; audit saved and Issue comment posted\n", repo, issue, login, event.ResumedAt)
+	fmt.Fprintf(out, "%s#%d: status=%s; resumed by %s at %s; audit saved and Issue comment posted\n", repo, issue, event.Status, login, event.ResumedAt)
 	return 0
 }
 
@@ -80,7 +81,7 @@ func resumeEligibility(github GitHub, repo string, issue int, run *store.PMRun) 
 	default:
 		return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "resume requires a blocked or cancelled run; nothing was resumed")
 	}
-	result := github.Run([]string{"issue", "view", fmt.Sprint(issue), "--repo", repo, "--json", "state"})
+	result := github.Run([]string{"issue", "view", fmt.Sprint(issue), "--repo", gh.ResidualHost+"/"+repo, "--json", "state"})
 	value, err := pyjson.Decode([]byte(result.Out))
 	if result.Code != 0 || err != nil || (obj(value).Get("state") != "OPEN" && obj(value).Get("state") != "CLOSED") {
 		return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "could not verify Issue state; nothing was resumed")

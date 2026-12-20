@@ -4,3 +4,4 @@ app/config/repositories.yml
 app/state/
 .cursor/
 /sushisoup
+/tmp/

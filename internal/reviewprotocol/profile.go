@@ -142,7 +142,12 @@ func ValidateRequest(value any) (*pyjson.Object, error) {
 		}
 	}
 	if diff, ok := r.Get("diff").(string); ok {
-		if pytext.Strip(diff) == "" {
+		head, _ := r.Get("head_sha").(string)
+		paths, hasPaths := r.Get("directly_affected_paths").([]any)
+		evidenceOnly := diff == "" && r.Get("review_mode") == "follow_up" &&
+			len(head) == 40 && strings.Trim(head, "0123456789abcdef") == "" &&
+			head == r.Get("reviewed_from_sha") && hasPaths && len(paths) == 0
+		if pytext.Strip(diff) == "" && !evidenceOnly {
 			return nil, NewError(ClassValueError, "request requires non-empty diff")
 		}
 	} else if _, err := ValidateDiffManifest(r.Get("diff")); err != nil {

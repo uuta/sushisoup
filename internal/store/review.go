@@ -411,7 +411,11 @@ func (tx *ReviewTx) PublishComplete(id string) error {
 }
 
 func (s *Store) ReadPMRun(repo string, issue int) (*PMRun, error) {
-	return readReviewRun(reviewTyped[PMRun], s.conn, repo, issue)
+	return readReviewRun(func(db reviewDB, _ string, args ...any) (*PMRun, error) {
+		return reviewTyped[PMRun](db, `SELECT r.*, (SELECT w.payload FROM run_events w WHERE `+rewriteForRun+`
+		  ORDER BY w.event_id DESC LIMIT 1) AS local_review_rewrite
+		  FROM agent_runs r WHERE r.repository_full_name=$1 AND r.github_issue_number=$2`, args...)
+	}, s.conn, repo, issue)
 }
 
 func (s *Store) LockPMRun(repo string, issue int, fn func(*ReviewTx, *PMRun) error) error {

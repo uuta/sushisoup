@@ -64,7 +64,7 @@ func TestPMFinishPR(t *testing.T) {
 			run, e := s.reviewRun("o/r", 1)
 			require.NoError(t, e)
 			if name != "create" && name != "existing" {
-				require.EqualError(t, err, "clean-review PR authorization changed")
+				require.EqualError(t, err, "review PR authorization changed")
 				require.Equal(t, "applying", current.Get("effect_state"))
 				require.Nil(t, current.Get("effect_applied_at"))
 				require.NotEqual(t, "pr_open", run.Get("status"))

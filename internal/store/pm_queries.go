@@ -7,9 +7,14 @@ const engineerDeliveryNotAttempted = "engineer_delivery_not_attempted"
 // SQL copied from the Python service at da2b183; clause and lock order are intentional.
 
 // app/pm_steps.py:741
-const pmEnqueueReviewTriageLocked1SQL = `SELECT e.*,rr.status AS result_status,rr.next_step,rr.applied_at
-               FROM review_executions e JOIN review_results rr USING (execution_id)
-               WHERE e.execution_id=$1 AND e.agent_run_id=$2`
+const reviewRewriteAuthorized = `EXISTS (SELECT 1 FROM run_events a WHERE a.agent_run_id=r.run_id
+    AND a.generation::text=r.metadata->>'orchestration_generation' AND a.kind='local_review_rewrite_authorized'
+    AND a.payload->>'review_execution_id'=e.execution_id::text)`
+
+const pmEnqueueReviewTriageLocked1SQL = `SELECT e.*,rr.status AS result_status,rr.next_step,rr.applied_at,
+    ` + residualReview + ` AS residual, ` + reviewRewriteAuthorized + ` AS rewrite_authorized
+    FROM review_executions e JOIN review_results rr USING (execution_id)
+    JOIN agent_runs r ON r.run_id=e.agent_run_id WHERE e.execution_id=$1 AND e.agent_run_id=$2`
 
 // app/pm_steps.py:846; arguments: runner, machine, owner
 const pmClaim1SQL = `WITH candidate AS (
@@ -98,7 +103,9 @@ const pmBeginEffect2SQL = `UPDATE pm_step_executions SET effect_state='applying'
                            AND effect_state='pending' RETURNING *`
 
 // app/pm_steps.py:1020
-const pmRecordEngineerTerminal1SQL = `SELECT step_execution_id FROM pm_step_executions WHERE step_execution_id=$1 AND agent_run_id=$2 AND run_generation=$3 AND effect_state='applying' FOR UPDATE`
+const pmRecordEngineerTerminal1SQL = `SELECT s.step_execution_id, EXISTS (SELECT 1 FROM run_events w WHERE w.agent_run_id=s.agent_run_id
+  AND w.generation=s.run_generation AND w.kind='local_review_rewrite' AND w.payload->>'step_id'=s.step_execution_id::text) AS rewrite
+  FROM pm_step_executions s WHERE s.step_execution_id=$1 AND s.agent_run_id=$2 AND s.run_generation=$3 AND s.effect_state='applying' FOR UPDATE`
 
 // app/pm_steps.py:1045
 const pmRecordEngineerTerminal2SQL = `UPDATE agent_runs SET metadata=metadata || jsonb_build_object('engineer_delivery',$1::jsonb) WHERE run_id=$2`
@@ -112,7 +119,7 @@ const pmFinishEngineerEffect2SQL = `UPDATE pm_step_executions s SET effect_state
                        WHERE s.step_execution_id=$1 AND s.agent_run_id=r.run_id
                          AND s.effect_state='applying'
                          AND s.run_generation::text=r.metadata->>'orchestration_generation'
-                       RETURNING s.step_kind,r.run_id,s.input`
+                       RETURNING s.step_execution_id,s.step_kind,r.run_id,s.input`
 
 // app/pm_steps.py:1086
 var pmFinishEngineerEffect3SQL = "UPDATE agent_runs SET " + transitionAssignment("agent_runs.status", "'engineering'") + `,block_reason=NULL
@@ -164,9 +171,10 @@ const pmDeferEngineerEffect1SQL = `UPDATE pm_step_executions s
 const pmFinishTriageEffect1SQL = `SELECT * FROM pm_step_executions WHERE step_execution_id=$1 FOR UPDATE`
 
 // app/pm_steps.py:1244
-const pmFinishTriageEffect2SQL = `SELECT rr.status,rr.blocker_kind,rr.next_step,rr.applied_at
-                   FROM review_executions e JOIN review_results rr USING (execution_id)
-                   WHERE e.execution_id=$1 AND e.agent_run_id=$2`
+const pmFinishTriageEffect2SQL = `SELECT rr.status,rr.blocker_kind,rr.next_step,rr.applied_at,
+    ` + residualReview + ` AS residual, ` + reviewRewriteAuthorized + ` AS rewrite_authorized
+    FROM review_executions e JOIN review_results rr USING (execution_id)
+    JOIN agent_runs r ON r.run_id=e.agent_run_id WHERE e.execution_id=$1 AND e.agent_run_id=$2`
 
 // app/pm_steps.py:1264
 const pmFinishTriageEffect3SQL = `UPDATE pm_step_executions SET effect_state='applied',
@@ -194,6 +202,7 @@ const pmFinishPrEffect1SQL = `UPDATE pm_step_executions s SET effect_state='appl
                            pm_step_executions parent
                        WHERE s.step_execution_id=$1 AND s.step_kind='pr_preparation'
                          AND s.effect_state='applying' AND s.agent_run_id=r.run_id
+                         AND (s.effect_process_pid IS NULL OR s.effect_process_completed_at IS NOT NULL)
                          AND s.parent_step_execution_id=parent.step_execution_id
                          AND parent.agent_run_id=r.run_id AND parent.step_kind='triage'
                          AND parent.effect_state='applied'
@@ -201,10 +210,11 @@ const pmFinishPrEffect1SQL = `UPDATE pm_step_executions s SET effect_state='appl
                          AND parent.source_review_execution_id=s.source_review_execution_id
                          AND s.source_review_execution_id=e.execution_id
                          AND rr.execution_id=e.execution_id AND e.agent_run_id=r.run_id
+                         AND e.state='completed' AND e.head_sha=s.input->>'head_sha'
                          AND s.run_generation::text=r.metadata->>'orchestration_generation'
                          AND r.status='reviewing' AND r.pr_number IS NULL
                          AND r.metadata->>'review_execution_id'=e.execution_id::text
-                         AND rr.status='clean' AND rr.next_step='open_pr'
+                         AND (rr.status='clean' OR (` + residualReview + ` AND ` + residualIssuesFiled + ` AND ` + residualPRVerified + `)) AND rr.next_step='open_pr'
                          AND rr.applied_at IS NOT NULL
                        RETURNING r.run_id,e.execution_id`
 

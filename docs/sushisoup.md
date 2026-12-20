@@ -72,8 +72,38 @@ attention; authoritative reviewer statuses and accepted deferrals remain intact.
 A follow-up candidate
 must name the current repair assignment whose prior review is already applied.
 
-`sushisoup mark-pr-open` verifies the current clean result and exact HEAD from the DB.
-It does not send a Slack notification; ready-to-merge and blocked notifications
+The pre-PR budget allows three repair rounds. The first repair patches the
+current candidate. A follow-up finding that the review manager accepted in
+repair-added lines can trigger one rewrite per claim generation. The runner
+closes the bound Herdr workspace, appends a restore commit with the parent
+base tree, and starts a fresh Engineer with the pinned policy. An interrupted
+restore can resume from its reserved commit after confirming the old workspace
+is closed or absent. An interruption after rotation requires inspection before
+retrying terminal creation or delivery. The initial
+Confirming Review can spend one remaining round on a patch. When a late
+rewrite uses round three, a Confirming Review that needs changes blocks.
+
+A Final Review after that patch can authorize a PR with residual code findings.
+The runner files each finding as a GitHub issue labeled `release-blocker`,
+omits `status:ready`, and includes the issue links in the PR body. A failed or
+uncertain issue write blocks publication. On a service restart during filing,
+the same preparation step reuses confirmed issue numbers. An unresolved issue
+or PR writer reservation requires inspection before resuming. A Final Review
+with outstanding verification blocks publication, including a review that
+also reports code findings.
+
+`sushisoup mark-pr-open` verifies the exact HEAD and the applied clean result
+or revalidates the recorded residual PR against current GitHub state, including
+its open status, repository, branches, reviewed SHA, and visible links to
+every residual issue in the rendered PR body. PR preparation previews the exact
+outgoing Markdown before creating a residual PR and checks the current GitHub
+body before recording it as open. The preview is pinned to `github.com`. If
+the preview fails, `sushisoup resume` retries the same preparation with its
+confirmed issue numbers once the writer fence verifies no PR write was
+reserved or started. `sushisoup run-evidence` lists repair
+growth, rewrite history, and residual issue URLs under each generation's
+`local_review_events`.
+The command does not send a Slack notification. Ready-to-merge and blocked notifications
 continue through their existing delivery paths.
 No gate files, PM archives, reset CLI, terminal capture, composer inference, or
 reviewer-to-PM delivery participates in this path.
@@ -122,9 +152,10 @@ timestamp, reason and previous block/budget to `metadata.resume_history`. Use
 `--reset-fix-rounds` only when granting a fresh `pr_review_fix_rounds` allowance;
 other budgets stay unchanged. The committed audit is also posted to the Issue.
 If that comment fails, the command reports the saved audit and returns nonzero;
-inspect the Issue before posting it manually, since the run is already ready.
-The launcher then reclaims the same finite row/worktree. The label projector
-reflects DB status independently.
+inspect the Issue before posting it manually, since the DB transition has
+committed. The launcher reclaims runs returned to `ready`. A resumed residual
+preview returns to `reviewing` and continues the original preparation.
+The label projector reflects DB status independently.
 
 After a merged PR, the watcher commits `done` and best-effort closes the issue.
 The projector removes projected labels independently. GitHub failures never

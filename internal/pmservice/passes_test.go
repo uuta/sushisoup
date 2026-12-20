@@ -412,7 +412,7 @@ func TestPMReviewEnqueue(t *testing.T) {
 				if name == "head-changed" {
 					actualHead = strings.Repeat("b", 40)
 				}
-				db.EXPECT().ApplyCurrentResult("o/r", 1, passID, actualHead, mock.Anything).RunAndReturn(func(_ string, _ int, _, _ string, hook func(TriageTx, *store.PMRun, *store.AppliedReviewResult) error) (*store.AppliedReviewResult, error) {
+				db.EXPECT().ApplyCurrentResult("o/r", 1, passID, actualHead, mock.Anything, mock.Anything).RunAndReturn(func(_ string, _ int, _, _ string, hook func(TriageTx, *store.PMRun, *store.AppliedReviewResult) error, _ ...store.MeasureReviewGrowth) (*store.AppliedReviewResult, error) {
 					if name == "invalid-result" || name == "head-changed" {
 						return nil, sentinel
 					}

@@ -256,7 +256,7 @@ func TestMarkPRGate(t *testing.T) {
 			require.Equal(t, expected, code)
 			require.Empty(t, out)
 			if expected == 2 {
-				require.Equal(t, "ERROR: refusing to record pr_open: "+message+"\nNothing was recorded. Satisfy the pre-PR review gate (a schema-valid reviewer 'clean' result) and re-run.\n", errout)
+				require.Equal(t, "ERROR: refusing to record pr_open: "+message+"\nNothing was recorded. Satisfy the pre-PR review gate (a clean review or a final review with all residual issues filed) and re-run.\n", errout)
 			} else if kind == "dirty" {
 				require.Contains(t, errout, message)
 			} else if kind == "write-error" {
@@ -267,6 +267,65 @@ func TestMarkPRGate(t *testing.T) {
 		})
 	}
 }
+func TestMarkPROpenRevalidatesResidualProof(t *testing.T) {
+	for _, scenario := range []string{"current", "closed", "head-moved", "links-removed", "links-commented-out", "invisible-link-label"} {
+		t.Run(scenario, func(t *testing.T) {
+			db, d := ownerDB(t, false)
+			github := NewMockGitHub(t)
+			d.GH = github
+			d.Get = func(string) string { return "" }
+			tree := t.TempDir()
+			head := strings.Repeat("a", 40)
+			d.Git = filepath.Join(tree, "git")
+			require.NoError(t, os.WriteFile(d.Git, []byte("#!/bin/sh\ncase \"$3\" in\ndiff) exit 0;;\nrev-parse) echo "+head+";;\nesac\n"), 0700))
+			current := markRun("reviewing", nil, pyjson.O("review_backend", "noninteractive", "review_execution_id", "execution"))
+			durable := pyjson.O("state", "completed", "head_sha", head, "execution_id", "execution")
+			applied := pyjson.O("status", "fix_required", "next_step", "open_pr")
+			db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, current), nil).Once()
+			db.EXPECT().CommandCurrentResult("o/r", 1).Return(fixtureRow[store.CurrentReviewResult](t, durable), nil).Once()
+			db.EXPECT().ApplyCurrentResult("o/r", 1, "execution", head, mock.Anything).Return(fixtureRow[store.AppliedReviewResult](t, applied), nil).Once()
+			proof := gh.ResidualPR{Repository: "o/r", Number: 7, HeadSHA: head, HeadBranch: "feat/1", BaseBranch: "main",
+				Section: "Residual review findings filed for pre-release triage:\n- #44: Remaining defect"}
+			state, remoteHead, body := "open", head, proof.Section
+			rendered := `<a href="https://github.com/o/r/issues/44">#44</a>`
+			switch scenario {
+			case "closed":
+				state = "closed"
+			case "head-moved":
+				remoteHead = strings.Repeat("b", 40)
+			case "links-removed":
+				body, rendered = "Closing #1", "<p>Closing #1</p>"
+			case "links-commented-out":
+				body, rendered = "<!--\n"+proof.Section+"\n-->", ""
+			case "invisible-link-label":
+				rendered = `<a href="https://github.com/o/r/issues/44">&#x200B;</a>`
+			}
+			response, err := pyjson.EncodeEvidence(pyjson.O("number", 7, "state", state, "body", body, "body_html", rendered,
+				"head", pyjson.O("sha", remoteHead, "ref", "feat/1", "repo", pyjson.O("full_name", "o/r")),
+				"base", pyjson.O("ref", "main", "repo", pyjson.O("full_name", "o/r"))), pyjson.Unicode)
+			require.NoError(t, err)
+			github.EXPECT().Run([]string{"api", "repos/o/r/pulls/7", "--hostname", "github.com", "-H", "Accept: application/vnd.github.html+json"}).Return(gh.Result{Out: string(response)}).Once()
+			db.EXPECT().CommandMarkPROpen("o/r", 1, 7, new("execution"), mock.Anything).
+				RunAndReturn(func(_ string, _, _ int, _ *string, verify ...func(gh.ResidualPR) error) (*store.PMRun, error) {
+					require.Len(t, verify, 1)
+					if err := verify[0](proof); err != nil {
+						return nil, err
+					}
+					return fixtureRow[store.PMRun](t, markRun("pr_open", 7, pyjson.O())), nil
+				}).Once()
+			code, _, errout := runOwner(t, "mark-pr-open", append(markArguments("mark-pr-open"), "--worktree", tree), d)
+			if scenario == "current" {
+				require.Zero(t, code)
+				require.Contains(t, errout, "status=pr_open pr=7")
+			} else {
+				require.NotZero(t, code)
+				require.Contains(t, errout, "residual PR #7")
+				require.NotContains(t, errout, "status=pr_open")
+			}
+		})
+	}
+}
+
 func TestMarkStoreErrors(t *testing.T) {
 	for _, name := range []string{"mark-blocked", "mark-pr-open"} {
 		scenario := "commands-mark-blocked-missing-run"

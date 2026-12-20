@@ -16,6 +16,7 @@ import (
 	"github.com/uuta/sushisoup/internal/config"
 	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/gittext"
+	"github.com/uuta/sushisoup/internal/pmprotocol"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/pytext"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
@@ -80,10 +81,10 @@ func getDefault(o *pyjson.Object, key string) any {
 	}
 	return v
 }
-func (w *worker) matchingPR(run *store.PMRun, head string) (*int, error) {
+func (w *worker) matchingPR(run *store.PMRun, head string, hostArgs ...string) (*int, error) {
 	repo, branch := run.Repository, run.Branch
 	owner := strings.SplitN(repo, "/", 2)[0]
-	r := w.d.GH.Run([]string{"api", "-X", "GET", "repos/" + repo + "/pulls", "-f", "state=open", "-f", "head=" + owner + ":" + branch, "-f", "per_page=100"})
+	r := w.d.GH.Run(append([]string{"api", "-X", "GET", "repos/" + repo + "/pulls", "-f", "state=open", "-f", "head=" + owner + ":" + branch, "-f", "per_page=100"}, hostArgs...))
 	raw, err := decodeGH(r)
 	if err != nil {
 		return nil, err
@@ -206,10 +207,32 @@ func quoteBranch(s string) string {
 	}
 	return out.String()
 }
+func (w *worker) verifyPRRemoteHead(run *store.PMRun, head string, hostArgs ...string) error {
+	r := w.d.GH.Run(append([]string{"api", "repos/" + run.Repository + "/commits/" + quoteBranch(run.Branch), "--jq", ".sha"}, hostArgs...))
+	raw, e := decodeGH(r)
+	if e != nil {
+		return e
+	}
+	if r.Code != 0 {
+		return prePR(prRemoteHeadUnavailable, "could not verify the published feature branch on GitHub")
+	}
+	if pytext.Strip(raw) != head {
+		return prePR(prRemoteHeadChanged, "remote feature branch does not equal the reviewed HEAD")
+	}
+	return nil
+}
+
 func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.PMStep) (number int, err error) {
-	head := text(protocolDocument(job.Input), "head_sha")
+	input := protocolDocument(job.Input)
+	head := text(input, "head_sha")
 	if !reviewedSHA.MatchString(head) {
 		return 0, prePR(prReviewedHeadMissing, "PR preparation is missing its reviewed HEAD")
+	}
+	repo, writerRepo := run.Repository, run.Repository
+	var hostArgs []string
+	if text(input, "review_status") == "residual" {
+		hostArgs = []string{"--hostname", gh.ResidualHost}
+		writerRepo = gh.ResidualHost + "/" + repo
 	}
 	wt := worktree(cfg, run)
 	stage := prLocalHeadVerificationFailed
@@ -223,7 +246,7 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 			return prePR(prLocalHeadChanged, "local branch HEAD changed after the authorized review")
 		}
 		stage = prDiscoveryFailed
-		existing, e = w.matchingPR(run, head)
+		existing, e = w.matchingPR(run, head, hostArgs...)
 		if e != nil {
 			return e
 		}
@@ -234,16 +257,8 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 			}
 		}
 		stage = prRemoteHeadVerificationFailed
-		r := w.d.GH.Run([]string{"api", "repos/" + run.Repository + "/commits/" + quoteBranch(run.Branch), "--jq", ".sha"})
-		raw, e := decodeGH(r)
-		if e != nil {
+		if e = w.verifyPRRemoteHead(run, head, hostArgs...); e != nil {
 			return e
-		}
-		if r.Code != 0 {
-			return prePR(prRemoteHeadUnavailable, "could not verify the published feature branch on GitHub")
-		}
-		if pytext.Strip(raw) != head {
-			return prePR(prRemoteHeadChanged, "remote feature branch does not equal the reviewed HEAD")
 		}
 		actual, e = gittext.CheckedHeadContext(w.d.cliContext(), w.d.Git, w.d.Environment, wt)
 		if e != nil {
@@ -267,12 +282,56 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 		}[stage]
 		return 0, prePR(stage, reason)
 	}
-	if existing != nil {
-		return *existing, nil
+	links, err := w.fileResidualIssues(run, job, head)
+	if err != nil {
+		return 0, err
 	}
+	section := pmprotocol.ResidualIssueSection(links)
 	result := protocolDocument(job.Result)
-	repo := run.Repository
-	command := runtimeenv.Command(context.Background(), w.d.Environment, "gh", "pr", "create", "--repo", repo, "--base", run.ParentBranch, "--head", strings.SplitN(repo, "/", 2)[0]+":"+run.Branch, "--title", text(result, "title"), "--body", text(result, "body"))
+	body := text(result, "body")
+	proof := gh.ResidualPR{Repository: repo, HeadSHA: head,
+		HeadBranch: run.Branch, BaseBranch: run.ParentBranch, Section: section}
+	if section != "" {
+		if existing == nil {
+			body += "\n\n" + section
+			if err := proof.VerifyMarkdown(w.d.GH.Run, body); err != nil {
+				return 0, prePR(store.ResidualPreviewUnverified, err.Error())
+			}
+		}
+		actual, err := gittext.CheckedHeadContext(w.d.cliContext(), w.d.Git, w.d.Environment, wt)
+		if err != nil {
+			return 0, prePR(prLocalHeadVerificationFailed, "could not verify HEAD after filing residual review issues")
+		}
+		if actual != head {
+			return 0, prePR(prLocalHeadChanged, "local branch HEAD changed while filing residual review issues")
+		}
+		if err := w.verifyPRRemoteHead(run, head, hostArgs...); err != nil {
+			var typed *prNotAttempted
+			if errors.As(err, &typed) {
+				return 0, err
+			}
+			return 0, prePR(prRemoteHeadVerificationFailed, "could not verify remote HEAD after filing residual review issues")
+		}
+	}
+	recordResidualPR := func(number int) error {
+		if section == "" {
+			return nil
+		}
+		proof.Number = number
+		if err := w.verifyResidualPR(wt, proof); err != nil {
+			return prePR("residual_pr_revalidation_failed", err.Error())
+		}
+		return w.db.PMRecordResidualPR(run, job, number, section)
+	}
+	if existing != nil {
+		return *existing, recordResidualPR(*existing)
+	}
+	if section != "" {
+		if err := w.db.PMRecordResidualPR(run, job, 0, ""); err != nil {
+			return 0, err
+		}
+	}
+	command := runtimeenv.Command(context.Background(), w.d.Environment, "gh", "pr", "create", "--repo", writerRepo, "--base", run.ParentBranch, "--head", strings.SplitN(repo, "/", 2)[0]+":"+run.Branch, "--title", text(result, "title"), "--body", body)
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
@@ -338,18 +397,27 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 		if processErr != nil {
 			return uncertainPR(prCreateFailed)
 		}
-		verified, e := w.matchingPR(run, head)
+		verified, e := w.matchingPR(run, head, hostArgs...)
 		if e != nil {
 			return e
 		}
 		if verified == nil {
 			return uncertainPR(prCreatedIdentityUnverified)
 		}
+		if err := recordResidualPR(*verified); err != nil {
+			return err
+		}
 		number = *verified
 		return nil
 	})
 	return
 }
+func (w *worker) verifyResidualPR(wt string, proof gh.ResidualPR) error {
+	return proof.Verify(w.d.GH.Run, func() (string, error) {
+		return gittext.CheckedHeadContext(w.d.cliContext(), w.d.Git, w.d.Environment, wt)
+	})
+}
+
 func (w *worker) stopWriter(pid int) error {
 	for _, phase := range []struct {
 		signal syscall.Signal

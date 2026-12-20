@@ -64,7 +64,7 @@ func (s *Store) PMRecordTerminal(run *PMRun, id string, identity *herdr.SessionI
 				}
 				bound = true
 			}
-			if !bound {
+			if !bound && step.Get("rewrite") != true {
 				overrides, e := modelOverrides(tx.tx)
 				if e != nil {
 					return e
@@ -113,8 +113,8 @@ func (s *Store) PMFinishTriage(repo string, issue int, stepID, kind string, docu
 		if e != nil {
 			return e
 		}
-		expected := map[string][3]string{"fix_handoff": {"fix", "fixing", "fix_required"}, "pr_preparation": {"prepare_pr", "reviewing", "clean"}}[kind]
-		if parent == nil || parent.Get("step_kind") != "triage" || parent.Get("effect_state") != "applying" || parent.Get("run_generation") != reviewObject(run.Get("metadata")).Get("orchestration_generation") || reviewObject(parent.Get("result")).Get("action") != expected[0] || run.Get("status") != expected[1] || input.Get("review_status") != expected[2] {
+		expected := map[string][2]string{"fix_handoff": {"fix", "fixing"}, "pr_preparation": {"prepare_pr", "reviewing"}}[kind]
+		if parent == nil || parent.Get("step_kind") != "triage" || parent.Get("effect_state") != "applying" || parent.Get("run_generation") != reviewObject(run.Get("metadata")).Get("orchestration_generation") || reviewObject(parent.Get("result")).Get("action") != expected[0] || run.Get("status") != expected[1] || parent.Get("agent_run_id") != run.Get("run_id") || parent.Get("source_review_execution_id") != reviewObject(run.Get("metadata")).Get("review_execution_id") {
 			return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "triage effect authorization changed")
 		}
 		review, e := reviewOne(tx.tx, pmFinishTriageEffect2SQL, parent.Get("source_review_execution_id"), run.Get("run_id"))
@@ -126,16 +126,26 @@ func (s *Store) PMFinishTriage(repo string, issue int, stepID, kind string, docu
 			if kind == "fix_handoff" {
 				authorized = reviewprotocol.RequiresEngineerFollowup(review.Get("status"), review.Get("blocker_kind"))
 			} else {
-				authorized = review.Get("status") == "clean"
+				authorized = review.Get("status") == "clean" || review.Get("residual") == true
 			}
 			next := "open_pr"
 			if kind == "fix_handoff" {
 				next = "fix"
 			}
-			authorized = authorized && review.Get("next_step") == next && review.Get("applied_at") != nil
+			authorized = authorized && review.Get("next_step") == next && review.Get("applied_at") != nil && input.Get("review_status") == pmprotocol.AppliedReviewStatus(next, pyjson.Str(review.Get("status")))
 		}
 		if !authorized {
 			return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "triage review authorization changed")
+		}
+		input.Delete("rewrite")
+		if kind == "fix_handoff" && review.Get("rewrite_authorized") == true {
+			input.Set("rewrite", true)
+		}
+		if input.Get("review_status") == "residual" {
+			parentInput := reviewObject(parent.Get("input"))
+			for _, key := range []string{"head_sha", "must_fix"} {
+				input.Set(key, parentInput.Get(key))
+			}
 		}
 		id, e := UUID()
 		if e != nil {
@@ -162,9 +172,23 @@ func (tx *ReviewTx) PMEnqueueReviewTriage(run *PMRun, id string, raw json.RawMes
 		return e
 	}
 	meta := run.Metadata
-	expected := map[string]string{"open_pr": "clean", "fix": "fix_required", "blocked": "blocked"}
-	if review == nil || review.Get("state") != "completed" || review.Get("applied_at") == nil || input.Get("review_status") != expected[pyjson.Str(review.Get("next_step"))] || input.Get("source_review_status") != review.Get("result_status") || (meta.ReviewExecutionID == nil || *meta.ReviewExecutionID != id) || meta.ReviewExecutionConsumed != id {
+	if review == nil || review.Get("state") != "completed" || review.Get("applied_at") == nil || input.Get("review_status") != pmprotocol.AppliedReviewStatus(pyjson.Str(review.Get("next_step")), pyjson.Str(review.Get("result_status"))) || input.Get("source_review_status") != review.Get("result_status") || (meta.ReviewExecutionID == nil || *meta.ReviewExecutionID != id) || meta.ReviewExecutionConsumed != id {
 		return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "triage requires the applied current review result")
+	}
+	if input.Get("review_status") == "residual" {
+		if review.Get("residual") != true {
+			return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "residual PR preparation requires a completed post-rewrite fix")
+		}
+		doc, _, e := reviewResultContext(tx.tx, id, false)
+		if e != nil {
+			return e
+		}
+		input.Set("head_sha", review.Get("head_sha"))
+		input.Set("must_fix", doc.Get("must_fix"))
+	}
+	input.Delete("rewrite")
+	if review.Get("rewrite_authorized") == true {
+		input.Set("rewrite", true)
 	}
 	key := "review:" + id
 	existing, e := reviewOne(tx.tx, `SELECT * FROM pm_step_executions WHERE agent_run_id=$1 AND step_kind=$2 AND dedupe_key=$3`, run.RunID, "triage", key)

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/pytext"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
@@ -78,12 +79,44 @@ func (s *Store) commandMarkBlocked(repo string, issue int, reason string) (*pyjs
 
 var commandActive = []string{"claimed", "pm_started", "engineering", "reviewing", "fixing", "pr_open", "pr_watching", "ready_to_merge"}
 
-func (s *Store) commandMarkPROpen(repo string, issue, pr int, expected any) (*pyjson.Object, error) {
+func (s *Store) commandMarkPROpen(repo string, issue, pr int, expected any, verify ...func(gh.ResidualPR) error) (*pyjson.Object, error) {
 	if err := validateCommandCoordinates(repo, issue); err != nil {
 		return nil, err
 	}
 	if pr <= 0 {
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "pr_number must be positive when set")
+	}
+	if expected != nil {
+		// Residual issues are filed inside PR preparation. Finish an applying
+		// effect through the same transaction as the PM worker so the run's
+		// lifecycle fence remains in force until the preparation is complete.
+		step, err := reviewOne(s.conn, `SELECT s.step_execution_id FROM pm_step_executions s
+  JOIN agent_runs r ON r.run_id=s.agent_run_id JOIN review_results rr ON rr.execution_id=s.source_review_execution_id
+  WHERE r.repository_full_name=$1 AND r.github_issue_number=$2
+    AND r.runner_id=$3 AND r.machine_id=$4 AND s.source_review_execution_id=$5
+    AND s.run_generation::text=r.metadata->>'orchestration_generation'
+    AND s.step_kind='pr_preparation' AND s.effect_state='applying' AND rr.status='fix_required'`,
+			repo, issue, s.Identity.Runner, s.Identity.Machine, expected)
+		if err != nil {
+			return nil, err
+		}
+		if step != nil {
+			id := pyjson.Str(step.Get("step_execution_id"))
+			proof, err := residualPRProof(s.conn, id)
+			if err != nil {
+				return nil, err
+			}
+			if proof == nil || proof.Number != pr || len(verify) != 1 || verify[0] == nil {
+				return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "residual PR requires current GitHub verification of the recorded PR")
+			}
+			if err := verify[0](*proof); err != nil {
+				return nil, err
+			}
+			if err := s.PMFinishPR(id, pr); err != nil {
+				return nil, err
+			}
+			return readReviewRun(reviewOne, s.conn, repo, issue)
+		}
 	}
 	allowed := []string{"reviewing", "fixing"}
 	metadata := pyjson.O("pr_open", pyjson.O("pr_number", pr))
@@ -96,7 +129,9 @@ func (s *Store) commandMarkPROpen(repo string, issue, pr int, expected any) (*py
 	}
 	sql := "UPDATE agent_runs SET pr_number=COALESCE($1,pr_number)," + transitionAssignment("agent_runs.status", "'pr_open'") + ",pr_review_fix_rounds=pr_review_fix_rounds+0,block_reason=NULL,locked_by=locked_by,lease_until=lease_until,metadata=metadata || $2::jsonb WHERE repository_full_name=$3 AND github_issue_number=$4 AND status=ANY($5) AND ($6::text IS NULL OR metadata->>'review_execution_id'=$6)"
 	if expected != nil {
-		sql += ` AND EXISTS(SELECT 1 FROM review_executions e JOIN review_results rr USING(execution_id) WHERE e.execution_id=$6::uuid AND e.agent_run_id=agent_runs.run_id AND e.state='completed' AND e.generation=(agent_runs.metadata->>'local_review_generation')::bigint AND rr.status='clean' AND rr.next_step='open_pr' AND rr.applied_at IS NOT NULL)`
+		sql += ` AND EXISTS(SELECT 1 FROM review_executions e JOIN review_results rr USING(execution_id) JOIN agent_runs r ON r.run_id=e.agent_run_id WHERE e.execution_id=$6::uuid AND e.agent_run_id=agent_runs.run_id AND e.state='completed' AND e.generation=(agent_runs.metadata->>'local_review_generation')::bigint AND rr.status='clean' AND rr.next_step='open_pr' AND rr.applied_at IS NOT NULL)`
+	} else {
+		sql += ` AND pr_number IS NOT NULL`
 	}
 	sql += ` RETURNING *`
 	if expected != nil {
@@ -284,12 +319,12 @@ func (s *Store) CommandMarkBlocked(repo string, issue int, reason string) (*PMRu
 	return convertRow[PMRun](s.commandMarkBlocked(repo, issue, reason))
 }
 
-func (s *Store) CommandMarkPROpen(repo string, issue, pr int, expected *string) (*PMRun, error) {
+func (s *Store) CommandMarkPROpen(repo string, issue, pr int, expected *string, verify ...func(gh.ResidualPR) error) (*PMRun, error) {
 	var execution any
 	if expected != nil {
 		execution = *expected
 	}
-	return convertRow[PMRun](s.commandMarkPROpen(repo, issue, pr, execution))
+	return convertRow[PMRun](s.commandMarkPROpen(repo, issue, pr, execution, verify...))
 }
 
 func (tx *ReviewTx) ReviewOptions() (json.RawMessage, error) {

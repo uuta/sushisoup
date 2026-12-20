@@ -25,9 +25,10 @@ type PMRun struct {
 	PRNumber         *int          `json:"pr_number"`
 	Metadata         PMRunMetadata `json:"metadata"`
 	herdr.Binding
-	EngineerEngine string `json:"engineer_engine"`
-	EngineerModel  string `json:"engineer_model"`
-	EngineerEffort string `json:"engineer_effort"`
+	Rewrite        *ReviewRewrite `json:"local_review_rewrite"`
+	EngineerEngine string         `json:"engineer_engine"`
+	EngineerModel  string         `json:"engineer_model"`
+	EngineerEffort string         `json:"engineer_effort"`
 }
 
 func (r PMRun) EngineerPolicy() []string {
@@ -187,6 +188,7 @@ type AppliedReviewResult struct {
 }
 
 type ResumeResult struct {
+	Status         string          `json:"status"`
 	PreviousStatus string          `json:"previous_status"`
 	ResumedAt      string          `json:"resumed_at"`
 	Audit          json.RawMessage `json:"-"`

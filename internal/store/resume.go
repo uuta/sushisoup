@@ -68,18 +68,43 @@ func (s *Store) CommandResume(repo string, issue int, reset bool, actor, reason 
 		metadata += " - ARRAY['cancel_reason','herdr_workspace_close','engineer_delivery','engineer_assignment']"
 		terminalReset = ",herdr_session=NULL,herdr_workspace_id=NULL,herdr_pane_id=NULL,herdr_agent_name=NULL,herdr_terminal_id=NULL"
 	}
+	status := "ready"
+	var preview *PMStep
+	if !cancelled && run.Get("pr_number") == nil {
+		preview, err = residualPreviewToResume(tx, run)
+		if err != nil {
+			return nil, err
+		}
+		if preview != nil {
+			status = "reviewing"
+			details.Set("resumed_status", status)
+			details.Set("resumed_pr_preparation_step_id", preview.ID)
+		}
+	}
 	auditRaw, err := reviewJSON(audit)
 	if err != nil {
 		return nil, err
 	}
-	row, err := reviewOne(tx, "UPDATE agent_runs SET "+transitionAssignment("status", "'ready'")+`,block_reason=NULL,
+	row, err := reviewOne(tx, "UPDATE agent_runs SET "+transitionAssignment("status", "$4")+`,block_reason=NULL,
   locked_by=NULL,lease_until=NULL,
   pr_review_fix_rounds=CASE WHEN $2 THEN 0 ELSE pr_review_fix_rounds END,
   metadata=jsonb_set(`+metadata+`,'{resume_history}',COALESCE(metadata->'resume_history','[]'::jsonb) ||
    jsonb_build_array($3::jsonb || jsonb_build_object('resumed_at',statement_timestamp())))`+terminalReset+`
-  WHERE run_id=$1 RETURNING metadata->'resume_history'->-1 AS event`, run.Get("run_id"), reset, auditRaw)
+  WHERE run_id=$1 RETURNING metadata->'resume_history'->-1 AS event`, run.Get("run_id"), reset, auditRaw, status)
 	if err != nil {
 		return nil, err
+	}
+	// Change the run status before rearming its effect. Applying effects fence
+	// run transitions, and both changes must commit together.
+	if preview != nil {
+		tag, err := tx.Exec(reviewContext, `UPDATE pm_step_executions SET effect_state='applying',effect_applied_at=NULL,error_code=NULL
+WHERE step_execution_id=$1 AND effect_state='applied' AND error_code IS NOT NULL`, preview.ID)
+		if err != nil {
+			return nil, err
+		}
+		if tag.RowsAffected() != 1 {
+			return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "residual PR preparation changed; nothing resumed")
+		}
 	}
 	event := reviewObject(row.Get("event"))
 	for _, field := range details.Fields {
@@ -96,5 +121,5 @@ func (s *Store) CommandResume(repo string, issue int, reset bool, actor, reason 
 	if err = tx.Commit(reviewContext); err != nil {
 		return nil, err
 	}
-	return &ResumeResult{PreviousStatus: pyjson.Str(event.Get("previous_status")), ResumedAt: pyjson.Str(event.Get("resumed_at")), Audit: raw}, nil
+	return &ResumeResult{Status: status, PreviousStatus: pyjson.Str(event.Get("previous_status")), ResumedAt: pyjson.Str(event.Get("resumed_at")), Audit: raw}, nil
 }
