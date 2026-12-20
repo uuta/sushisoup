@@ -106,11 +106,17 @@ func residualPreviewToResume(db reviewDB, run *pyjson.Object) (*PMStep, error) {
 	runID := run.Get("run_id")
 	job, err := reviewTyped[PMStep](db, `SELECT s.* FROM pm_step_executions s
 JOIN agent_runs r ON r.run_id=s.agent_run_id
+JOIN review_executions e ON e.execution_id=s.source_review_execution_id
+JOIN review_results rr ON rr.execution_id=e.execution_id
 WHERE s.agent_run_id=$1 AND s.run_generation::text=r.metadata->>'orchestration_generation'
   AND s.source_review_execution_id::text=r.metadata->>'review_execution_id'
-  AND s.step_kind='pr_preparation' AND s.error_code=$2`, runID, ResidualPreviewUnverified)
+  AND s.step_kind='pr_preparation' AND s.error_code IS NOT NULL
+  AND `+residualReview, runID)
 	if err != nil || job == nil {
 		return nil, err
+	}
+	if job.EffectState != "applied" {
+		return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "residual PR filings or writer require inspection; nothing resumed")
 	}
 	stage, err := readResidualPreparation(db, runID, job, "blocked", "applied")
 	if err != nil {
@@ -120,7 +126,18 @@ WHERE s.agent_run_id=$1 AND s.run_generation::text=r.metadata->>'orchestration_g
 	if err != nil {
 		return nil, err
 	}
-	if stage.Get("all_filed") != true || !residualPRWriterUnstarted(stage, events) {
+	if stage.Get("all_filed") != true {
+		anyAttempt, e := reviewOne(db, `SELECT 1 FROM run_events WHERE agent_run_id=$1 AND generation=$2 AND payload->>'review_execution_id'=$3 AND kind=ANY($4) LIMIT 1`,
+			runID, job.Generation, job.SourceReviewID, []string{RunEventResidualReserved, RunEventResidualFiled})
+		if e != nil {
+			return nil, e
+		}
+		if anyAttempt == nil && residualPRWriterUnstarted(stage, events) {
+			return nil, nil
+		}
+		return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "residual PR filings or writer require inspection; nothing resumed")
+	}
+	if !residualPRWriterUnstarted(stage, events) {
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "residual PR filings or writer require inspection; nothing resumed")
 	}
 	return job, nil

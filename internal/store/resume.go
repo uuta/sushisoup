@@ -98,7 +98,7 @@ func (s *Store) CommandResume(repo string, issue int, reset bool, actor, reason 
 	// run transitions, and both changes must commit together.
 	if preview != nil {
 		tag, err := tx.Exec(reviewContext, `UPDATE pm_step_executions SET effect_state='applying',effect_applied_at=NULL,error_code=NULL
-WHERE step_execution_id=$1 AND effect_state='applied' AND error_code=$2`, preview.ID, ResidualPreviewUnverified)
+WHERE step_execution_id=$1 AND effect_state='applied' AND error_code IS NOT NULL`, preview.ID)
 		if err != nil {
 			return nil, err
 		}

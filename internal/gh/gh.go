@@ -204,6 +204,13 @@ func restArgs(args []string) (argv, fields []string, listing bool, limit int, ok
 	if repo == "" || jsonFields == "" {
 		return
 	}
+	pinnedHost := false
+	if trimmed, hasHost := strings.CutPrefix(repo, ResidualHost+"/"); hasHost {
+		if trimmed == "" {
+			return
+		}
+		repo, pinnedHost = trimmed, true
+	}
 	fields = strings.Split(jsonFields, ",")
 	for _, f := range fields {
 		switch f {
@@ -221,6 +228,9 @@ func restArgs(args []string) (argv, fields []string, listing bool, limit int, ok
 		endpoint += "/" + args[2]
 	}
 	argv = []string{"api", "--method", "GET", endpoint}
+	if pinnedHost {
+		argv = []string{"api", "--hostname", ResidualHost, "--method", "GET", endpoint}
+	}
 	limit = 30
 	if listing {
 		var e error
