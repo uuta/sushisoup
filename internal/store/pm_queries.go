@@ -202,6 +202,7 @@ const pmFinishPrEffect1SQL = `UPDATE pm_step_executions s SET effect_state='appl
                            pm_step_executions parent
                        WHERE s.step_execution_id=$1 AND s.step_kind='pr_preparation'
                          AND s.effect_state='applying' AND s.agent_run_id=r.run_id
+                         AND (s.effect_process_pid IS NULL OR s.effect_process_completed_at IS NOT NULL)
                          AND s.parent_step_execution_id=parent.step_execution_id
                          AND parent.agent_run_id=r.run_id AND parent.step_kind='triage'
                          AND parent.effect_state='applied'

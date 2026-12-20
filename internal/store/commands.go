@@ -85,6 +85,27 @@ func (s *Store) commandMarkPROpen(repo string, issue, pr int, expected any) (*py
 	if pr <= 0 {
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "pr_number must be positive when set")
 	}
+	if expected != nil {
+		// Residual issues are filed inside PR preparation. Finish an applying
+		// effect through the same transaction as the PM worker so the run's
+		// lifecycle fence remains in force until the preparation is complete.
+		step, err := reviewOne(s.conn, `SELECT s.step_execution_id FROM pm_step_executions s
+  JOIN agent_runs r ON r.run_id=s.agent_run_id JOIN review_results rr ON rr.execution_id=s.source_review_execution_id
+  WHERE r.repository_full_name=$1 AND r.github_issue_number=$2
+    AND r.runner_id=$3 AND r.machine_id=$4 AND s.source_review_execution_id=$5
+    AND s.run_generation::text=r.metadata->>'orchestration_generation'
+    AND s.step_kind='pr_preparation' AND s.effect_state='applying' AND rr.status='fix_required'`,
+			repo, issue, s.Identity.Runner, s.Identity.Machine, expected)
+		if err != nil {
+			return nil, err
+		}
+		if step != nil {
+			if err := s.PMFinishPR(pyjson.Str(step.Get("step_execution_id")), pr); err != nil {
+				return nil, err
+			}
+			return s.reviewRun(repo, issue)
+		}
+	}
 	allowed := []string{"reviewing", "fixing"}
 	metadata := pyjson.O("pr_open", pyjson.O("pr_number", pr))
 	if expected != nil {

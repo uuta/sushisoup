@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/uuta/sushisoup/internal/basesync"
@@ -246,6 +247,10 @@ func TestRewriteReviewLifecycle(t *testing.T) {
 				require.Contains(t, string(raw), address)
 			}
 			if scenario == "mark_pr_open" {
+				require.NoError(t, s.PMRecordEffectProcess(pr.ID, 123, 123, time.Now().Add(time.Minute)))
+				_, err = s.commandMarkPROpen("o/r", 1, 8, id)
+				require.ErrorContains(t, err, "authorization changed")
+				require.NoError(t, s.PMCompleteEffectProcess(pr.ID))
 				_, err = s.commandMarkPROpen("o/r", 1, 8, id)
 				require.NoError(t, err)
 			} else {
