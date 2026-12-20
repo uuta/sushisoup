@@ -27,6 +27,8 @@ schema and migration notes are in `app/db/README.md`.
   review bodies belong in issue/PR comments, CI logs, or the review export.
 - A blocked run returns to `ready` only by an explicit DB transition after the
   block and any uncertain external effects were investigated (`sushisoup resume`).
+  A residual Markdown preview failure can resume the same PR preparation in
+  `reviewing` after confirming all filings and the absence of a PR writer.
   A GitHub label never authorizes a reclaim of a run that did work.
 
 ## Transitions

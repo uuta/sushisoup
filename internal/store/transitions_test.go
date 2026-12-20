@@ -26,13 +26,14 @@ func TestRunTransitionPolicy(t *testing.T) {
 		require.True(t, allowedRunTransition(previous, "done"), previous)
 		require.Equal(t, previous != "ready" && previous != "pm_started", allowedRunTransition(previous, "cancelled"), previous)
 	}
-	for _, next := range []string{"claimed", "engineering", "reviewing", "fixing", "pr_watching"} {
+	for _, next := range []string{"claimed", "engineering", "fixing", "pr_watching"} {
 		require.False(t, allowedRunTransition("blocked", next), next)
 	}
 	require.True(t, allowedRunTransition("cancelled", "ready"))
 	require.False(t, allowedRunTransition("done", "done"))
 	require.False(t, allowedRunTransition("unknown", "done"))
 	require.True(t, allowedRunTransition("blocked", "ready"))
+	require.True(t, allowedRunTransition("blocked", "reviewing"))
 }
 
 // Catch status assignments outside the common builder, including assignments

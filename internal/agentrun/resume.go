@@ -55,13 +55,13 @@ func resume(db Store, o options, issue int, d Dependencies, out, errout io.Write
 	}
 	// Use the committed event so the Issue comment and DB audit agree, including time.
 	raw := event.Audit
-	body := fmt.Sprintf("Agent run resumed: %s → ready.\n\nResume audit (quoted JSON data):\n\n```json\n%s\n```", event.PreviousStatus, raw)
+	body := fmt.Sprintf("Agent run resumed: %s → %s.\n\nResume audit (quoted JSON data):\n\n```json\n%s\n```", event.PreviousStatus, event.Status, raw)
 	result := d.GH.Run([]string{"issue", "comment", fmt.Sprint(issue), "--repo", repo, "--body", body})
 	if result.Code != 0 {
 		fmt.Fprintf(errout, "%s#%d: resumed and audit saved, but Issue comment failed. Inspect the Issue before posting the audit manually; do not repeat resume.\nAudit: %s\n", repo, issue, raw)
 		return 1
 	}
-	fmt.Fprintf(out, "%s#%d: status=ready; resumed by %s at %s; audit saved and Issue comment posted\n", repo, issue, login, event.ResumedAt)
+	fmt.Fprintf(out, "%s#%d: status=%s; resumed by %s at %s; audit saved and Issue comment posted\n", repo, issue, event.Status, login, event.ResumedAt)
 	return 0
 }
 

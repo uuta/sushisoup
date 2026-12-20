@@ -188,6 +188,7 @@ type AppliedReviewResult struct {
 }
 
 type ResumeResult struct {
+	Status         string          `json:"status"`
 	PreviousStatus string          `json:"previous_status"`
 	ResumedAt      string          `json:"resumed_at"`
 	Audit          json.RawMessage `json:"-"`

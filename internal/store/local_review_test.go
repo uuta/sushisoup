@@ -143,11 +143,11 @@ func TestOrdinaryLocalReviewCap(t *testing.T) {
 }
 
 func TestRewriteReviewLifecycle(t *testing.T) {
-	for _, scenario := range []string{"clean", "fix_required", "blocked", "mark_pr_open", "verification_after_rewrite", "mixed_final"} {
+	for _, scenario := range []string{"clean", "fix_required", "blocked", "mark_pr_open", "preview_resume", "preview_resume_writer_reserved", "verification_after_rewrite", "mixed_final"} {
 		t.Run(scenario, func(t *testing.T) {
 			final := scenario
 			switch scenario {
-			case "mark_pr_open", "mixed_final":
+			case "mark_pr_open", "mixed_final", "preview_resume", "preview_resume_writer_reserved":
 				final = "fix_required"
 			case "verification_after_rewrite":
 				final = "clean"
@@ -256,6 +256,41 @@ func TestRewriteReviewLifecycle(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, 44, recorded.Number)
 				require.Equal(t, address, recorded.URL)
+				if scenario == "preview_resume" || scenario == "preview_resume_writer_reserved" {
+					if scenario == "preview_resume_writer_reserved" {
+						require.NoError(t, s.PMRecordResidualPR(run, pr, 0, ""))
+					}
+					blocked, err := s.PMBlock(pr.ID, "Markdown renderer unavailable", ResidualPreviewUnverified, false, nil)
+					require.NoError(t, err)
+					require.True(t, blocked)
+					effects, err := s.PMEffects("o/r", 1)
+					require.NoError(t, err)
+					require.Empty(t, effects, "preview failures require operator resume")
+					resumed, err := s.CommandResume("o/r", 1, false, "operator", "Renderer restored")
+					if scenario == "preview_resume_writer_reserved" {
+						require.ErrorContains(t, err, "writer require inspection")
+						current, err := s.ReadPMRun("o/r", 1)
+						require.NoError(t, err)
+						require.Equal(t, "blocked", current.Status)
+						return
+					}
+					require.NoError(t, err)
+					require.Equal(t, "reviewing", resumed.Status)
+					require.Equal(t, pr.ID, resumeAudit(t, resumed).Get("resumed_pr_preparation_step_id"))
+					run, err = s.ReadPMRun("o/r", 1)
+					require.NoError(t, err)
+					require.Equal(t, pr.Generation, run.Metadata.Generation)
+					effects, err = s.PMEffects("o/r", 1)
+					require.NoError(t, err)
+					require.Len(t, effects, 1)
+					require.Equal(t, pr.ID, effects[0].ID)
+					require.Equal(t, "applying", effects[0].EffectState)
+					reused, err := s.PMResidualIssue(run, effects[0], 0, "", "")
+					require.NoError(t, err)
+					require.Equal(t, recorded, reused)
+					require.Equal(t, 2, countResidualEvents(t, s), "resume must not reserve or file a second issue")
+				}
+
 				require.NoError(t, s.PMRecover())
 				effects, err := s.PMEffects("o/r", 1)
 				require.NoError(t, err)

@@ -26,7 +26,7 @@ func prRow(head, branch string) string {
 	return `{"number":7,"head":{"repo":{"full_name":"o/r"},"user":{"login":"o"},"ref":"` + branch + `","sha":"` + head + `"},"base":{"ref":"main","repo":{"full_name":"o/r"}}}`
 }
 func TestPMPR(t *testing.T) {
-	for _, name := range []string{"create", "existing", "ambiguous", "mismatch", "discovery-nonzero", "discovery-malformed", "discovery-object-empty", "discovery-object-keys", "discovery-null-repo", "remote-nonzero", "remote-changed", "local-head-missing", "local-head-changed", "wrong-remote", "two-push-urls", "remote-default", "configured-default", "parent-branch", "branch-dash", "branch-plus", "detached", "moved-head", "push-bad-stderr", "create-nonzero", "create-timeout", "create-missing", "create-bad-stdout", "create-unverified", "percent-branch", "existing-bool-number", "existing-string-number", "ls-remote-nonzero", "ls-remote-malformed", "ls-remote-empty", "push-timeout", "local-dirty", "discovery-short-circuit", "discovery-bad-stderr", "remote-bad-stderr", "writer-record-refused", "after-create-mismatch", "residual", "residual-replay", "residual-hidden", "residual-fence", "residual-remote-moved", "residual-nonzero", "residual-timeout", "residual-bad-url", "residual-missing"} {
+	for _, name := range []string{"create", "existing", "ambiguous", "mismatch", "discovery-nonzero", "discovery-malformed", "discovery-object-empty", "discovery-object-keys", "discovery-null-repo", "remote-nonzero", "remote-changed", "local-head-missing", "local-head-changed", "wrong-remote", "two-push-urls", "remote-default", "configured-default", "parent-branch", "branch-dash", "branch-plus", "detached", "moved-head", "push-bad-stderr", "create-nonzero", "create-timeout", "create-missing", "create-bad-stdout", "create-unverified", "percent-branch", "existing-bool-number", "existing-string-number", "ls-remote-nonzero", "ls-remote-malformed", "ls-remote-empty", "push-timeout", "local-dirty", "discovery-short-circuit", "discovery-bad-stderr", "remote-bad-stderr", "writer-record-refused", "after-create-mismatch", "residual", "residual-replay", "residual-hidden", "residual-fence", "residual-preview-error", "residual-remote-moved", "residual-nonzero", "residual-timeout", "residual-bad-url", "residual-missing"} {
 		t.Run("pm-pr-"+name, func(t *testing.T) {
 			git, err := exec.LookPath("git")
 			require.NoError(t, err)
@@ -79,7 +79,11 @@ func TestPMPR(t *testing.T) {
 			// child admission remains fast when other packages compile concurrently.
 			residual := strings.HasPrefix(name, "residual")
 			issueScript := ""
+			writerRepo := "o/r"
+			var hostArgs []string
 			if residual {
+				hostArgs = []string{"--hostname", "github.com"}
+				writerRepo = "github.com/o/r"
 				object(job.Get("input")).Set("review_status", "residual")
 				object(job.Get("input")).Set("must_fix", []any{pyjson.O("title", "Residual defect")})
 				issueScript = "if [ \"$1\" = issue ]; then\nprintf '%s\\0' \"$@\" > " + shellQuote(filepath.Join(root, "issue-args")) + "\n"
@@ -107,6 +111,12 @@ func TestPMPR(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(root, "gh"), []byte(writerScript), 0700))
 			// Keep executable lookup inside the fixture, even when gh is removed.
 			childEnv := append(env, "PATH="+root, "SUSHISOUP_PR_COMMAND_CHILD=1", "SUSHISOUP_PR_COMMAND_CONFIG="+filepath.Join(root, "command.json"))
+			if name == "residual-replay" {
+				// The alternate host can return identical repository names, refs and SHAs.
+				// Explicit host arguments must bind every residual request anyway.
+				t.Setenv("GH_HOST", "alternate.example.test")
+				childEnv = append(childEnv, "GH_HOST=alternate.example.test")
+			}
 			t.Setenv("PATH", t.TempDir())
 			db, g := NewMockStore(t), NewMockGitHub(t)
 			now := time.Now()
@@ -264,10 +274,13 @@ func TestPMPR(t *testing.T) {
 				if success || name == "residual-hidden" || name == "residual-remote-moved" {
 					preview = &gh.Result{Out: rendered}
 				}
-				if name == "residual-fence" {
+				if name == "residual-fence" || name == "residual-preview-error" {
 					preview = &gh.Result{Out: "<pre><code>example()\n\n" + section + "</code></pre>"}
 					writer, completeWriter, ghCount = false, false, 2
-					code = "residual_pr_body_unverified"
+					if name == "residual-preview-error" {
+						preview = &gh.Result{Code: 1, Err: "temporary renderer outage"}
+					}
+					code = store.ResidualPreviewUnverified
 				} else if name == "residual-remote-moved" {
 					gitArgs = append(gitArgs, gitArgs[10:]...)
 					gitCount = len(gitArgs)
@@ -315,17 +328,18 @@ func TestPMPR(t *testing.T) {
 				}
 			}
 			prWriteConfig(t, command)
-			discoverArgs := []string{"api", "-X", "GET", "repos/o/r/pulls", "-f", "state=open", "-f", "head=o:" + branch, "-f", "per_page=100"}
+			discoverArgs := append([]string{"api", "-X", "GET", "repos/o/r/pulls", "-f", "state=open", "-f", "head=o:" + branch, "-f", "per_page=100"}, hostArgs...)
 			remoteBranch := "feat%2F1"
 			if name == "percent-branch" {
 				remoteBranch = "feat%2F%C3%A9%231"
 			}
+			remoteArgs := append([]string{"api", "repos/o/r/commits/" + remoteBranch, "--jq", ".sha"}, hostArgs...)
 			var previousGH *mock.Call
 			if ghCount > 0 {
 				previousGH = g.EXPECT().Run(discoverArgs).Return(discovery).Once()
 			}
 			if ghCount > 1 {
-				previousGH = g.EXPECT().Run([]string{"api", "repos/o/r/commits/" + remoteBranch, "--jq", ".sha"}).Run(func([]string) {
+				previousGH = g.EXPECT().Run(remoteArgs).Run(func([]string) {
 					if name == "create-missing" {
 						_, err := os.Stat(filepath.Join(root, "gh"))
 						require.True(t, os.IsNotExist(err))
@@ -333,7 +347,7 @@ func TestPMPR(t *testing.T) {
 				}).Return(remote).Once().NotBefore(previousGH)
 			}
 			if preview != nil {
-				render := g.EXPECT().Run([]string{"api", "markdown", "--method", "POST", "-H", "Accept: text/html",
+				render := g.EXPECT().Run([]string{"api", "markdown", "--hostname", "github.com", "--method", "POST", "-H", "Accept: text/html",
 					"-f", "mode=gfm", "-f", "context=o/r", "-f", "text=" + body}).Run(func([]string) {
 					_, err := os.Stat(filepath.Join(root, "writer-args"))
 					require.ErrorIs(t, err, os.ErrNotExist, "preview must precede the PR writer")
@@ -343,18 +357,18 @@ func TestPMPR(t *testing.T) {
 				}
 				previousGH = render
 			}
-			if preview != nil && name != "residual-fence" {
+			if preview != nil && code != store.ResidualPreviewUnverified {
 				after := remote
 				if name == "residual-remote-moved" {
 					after.Out = strings.Repeat("f", 40)
 				}
-				previousGH = g.EXPECT().Run([]string{"api", "repos/o/r/commits/" + remoteBranch, "--jq", ".sha"}).Return(after).Once().NotBefore(previousGH)
+				previousGH = g.EXPECT().Run(remoteArgs).Return(after).Once().NotBefore(previousGH)
 			}
 			if ghCount > 2 {
 				previousGH = g.EXPECT().Run(discoverArgs).Return(verified).Once().NotBefore(previousGH)
 			}
 			if renderedPR != nil {
-				g.EXPECT().Run([]string{"api", "repos/o/r/pulls/7", "-H", "Accept: application/vnd.github.html+json"}).Return(*renderedPR).Once().NotBefore(previousGH)
+				g.EXPECT().Run([]string{"api", "repos/o/r/pulls/7", "--hostname", "github.com", "-H", "Accept: application/vnd.github.html+json"}).Return(*renderedPR).Once().NotBefore(previousGH)
 			}
 			var pid int
 			if writer {
@@ -427,7 +441,7 @@ func TestPMPR(t *testing.T) {
 			writerArgs, readErr := os.ReadFile(filepath.Join(root, "writer-args"))
 			if writer {
 				require.NoError(t, readErr)
-				require.Equal(t, []string{"pr", "create", "--repo", "o/r", "--base", "main", "--head", "o:" + branch, "--title", "Fixture PR 日本語", "--body", body}, strings.Split(strings.TrimSuffix(string(writerArgs), "\x00"), "\x00"))
+				require.Equal(t, []string{"pr", "create", "--repo", writerRepo, "--base", "main", "--head", "o:" + branch, "--title", "Fixture PR 日本語", "--body", body}, strings.Split(strings.TrimSuffix(string(writerArgs), "\x00"), "\x00"))
 			} else {
 				require.True(t, os.IsNotExist(readErr), "unexpected PR writer")
 			}
@@ -438,7 +452,7 @@ func TestPMPR(t *testing.T) {
 				} else {
 					require.NoError(t, err)
 					args := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
-					require.Equal(t, []string{"issue", "create", "--repo", "o/r", "--label", "release-blocker", "--title", "Residual defect", "--body"}, args[:9])
+					require.Equal(t, []string{"issue", "create", "--repo", writerRepo, "--label", "release-blocker", "--title", "Residual defect", "--body"}, args[:9])
 					for _, phrase := range []string{"Parent issue #1", head, "Residual defect", "file.go:3", "high", "concrete defect",
 						"observed failure", "required behavior", "base-rewrite + fix bound", "`status:ready` omitted"} {
 						require.Contains(t, args[9], phrase)
@@ -498,7 +512,7 @@ func TestWorkerRevalidatesResidualPRProof(t *testing.T) {
 				response := fixtureJSON(t, pyjson.O("number", 7, "state", state, "body", body, "body_html", rendered,
 					"head", pyjson.O("sha", remoteHead, "ref", "feat/1", "repo", pyjson.O("full_name", headRepo)),
 					"base", pyjson.O("ref", base, "repo", pyjson.O("full_name", "o/r"))))
-				github.EXPECT().Run([]string{"api", "repos/o/r/pulls/7", "-H", "Accept: application/vnd.github.html+json"}).Return(gh.Result{Out: string(response)}).Once()
+				github.EXPECT().Run([]string{"api", "repos/o/r/pulls/7", "--hostname", "github.com", "-H", "Accept: application/vnd.github.html+json"}).Return(gh.Result{Out: string(response)}).Once()
 			}
 			if scenario == "current" {
 				db.EXPECT().PMFinishPR(job.ID, 7).Return(nil).Once()

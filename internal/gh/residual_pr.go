@@ -10,6 +10,9 @@ import (
 	"unicode"
 )
 
+// ResidualHost is the host required by the runner's residual issue URL fence.
+const ResidualHost = "github.com"
+
 // ResidualPR identifies the open pull request and section verified before a
 // residual preparation was interrupted.
 type ResidualPR struct {
@@ -41,7 +44,7 @@ func (pr ResidualPR) Verify(run func([]string) Result, head func() (string, erro
 	if err := verifyHead(); err != nil {
 		return err
 	}
-	result := run([]string{"api", fmt.Sprintf("repos/%s/pulls/%d", pr.Repository, pr.Number), "-H", "Accept: application/vnd.github.html+json"})
+	result := run([]string{"api", fmt.Sprintf("repos/%s/pulls/%d", pr.Repository, pr.Number), "--hostname", ResidualHost, "-H", "Accept: application/vnd.github.html+json"})
 	if result.Code != 0 {
 		return fmt.Errorf("could not read residual PR #%d from GitHub", pr.Number)
 	}
@@ -75,7 +78,7 @@ func (pr ResidualPR) Verify(run func([]string) Result, head func() (string, erro
 
 // VerifyMarkdown previews the exact outgoing body in the repository context.
 func (pr ResidualPR) VerifyMarkdown(run func([]string) Result, body string) error {
-	result := run([]string{"api", "markdown", "--method", "POST", "-H", "Accept: text/html",
+	result := run([]string{"api", "markdown", "--hostname", ResidualHost, "--method", "POST", "-H", "Accept: text/html",
 		"-f", "mode=gfm", "-f", "context=" + pr.Repository, "-f", "text=" + body})
 	if result.Code != 0 {
 		return fmt.Errorf("could not render the outgoing PR body on GitHub")
@@ -150,7 +153,7 @@ func (pr ResidualPR) hasRenderedIssueLinks(body string) bool {
 					child.closedDetails = false
 				case "href":
 					if tag == "a" && token.Name.Space == "" {
-						child.link = strings.TrimPrefix(attr.Value, "https://github.com")
+						child.link = strings.TrimPrefix(attr.Value, "https://"+ResidualHost)
 					}
 				}
 			}

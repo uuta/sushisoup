@@ -38,6 +38,9 @@ func fixtureRows[T any](t *testing.T, rows []*pyjson.Object) []*T {
 func fixtureResume(t *testing.T, row *pyjson.Object) *store.ResumeResult {
 	t.Helper()
 	result := fixtureRow[store.ResumeResult](t, row)
+	if result.Status == "" {
+		result.Status = "ready"
+	}
 	result.Audit = fixtureJSON(t, row)
 	return result
 }

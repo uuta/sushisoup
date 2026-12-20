@@ -81,10 +81,10 @@ func getDefault(o *pyjson.Object, key string) any {
 	}
 	return v
 }
-func (w *worker) matchingPR(run *store.PMRun, head string) (*int, error) {
+func (w *worker) matchingPR(run *store.PMRun, head string, hostArgs ...string) (*int, error) {
 	repo, branch := run.Repository, run.Branch
 	owner := strings.SplitN(repo, "/", 2)[0]
-	r := w.d.GH.Run([]string{"api", "-X", "GET", "repos/" + repo + "/pulls", "-f", "state=open", "-f", "head=" + owner + ":" + branch, "-f", "per_page=100"})
+	r := w.d.GH.Run(append([]string{"api", "-X", "GET", "repos/" + repo + "/pulls", "-f", "state=open", "-f", "head=" + owner + ":" + branch, "-f", "per_page=100"}, hostArgs...))
 	raw, err := decodeGH(r)
 	if err != nil {
 		return nil, err
@@ -207,8 +207,8 @@ func quoteBranch(s string) string {
 	}
 	return out.String()
 }
-func (w *worker) verifyPRRemoteHead(run *store.PMRun, head string) error {
-	r := w.d.GH.Run([]string{"api", "repos/" + run.Repository + "/commits/" + quoteBranch(run.Branch), "--jq", ".sha"})
+func (w *worker) verifyPRRemoteHead(run *store.PMRun, head string, hostArgs ...string) error {
+	r := w.d.GH.Run(append([]string{"api", "repos/" + run.Repository + "/commits/" + quoteBranch(run.Branch), "--jq", ".sha"}, hostArgs...))
 	raw, e := decodeGH(r)
 	if e != nil {
 		return e
@@ -223,9 +223,16 @@ func (w *worker) verifyPRRemoteHead(run *store.PMRun, head string) error {
 }
 
 func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.PMStep) (number int, err error) {
-	head := text(protocolDocument(job.Input), "head_sha")
+	input := protocolDocument(job.Input)
+	head := text(input, "head_sha")
 	if !reviewedSHA.MatchString(head) {
 		return 0, prePR(prReviewedHeadMissing, "PR preparation is missing its reviewed HEAD")
+	}
+	repo, writerRepo := run.Repository, run.Repository
+	var hostArgs []string
+	if text(input, "review_status") == "residual" {
+		hostArgs = []string{"--hostname", gh.ResidualHost}
+		writerRepo = gh.ResidualHost + "/" + repo
 	}
 	wt := worktree(cfg, run)
 	stage := prLocalHeadVerificationFailed
@@ -239,7 +246,7 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 			return prePR(prLocalHeadChanged, "local branch HEAD changed after the authorized review")
 		}
 		stage = prDiscoveryFailed
-		existing, e = w.matchingPR(run, head)
+		existing, e = w.matchingPR(run, head, hostArgs...)
 		if e != nil {
 			return e
 		}
@@ -250,7 +257,7 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 			}
 		}
 		stage = prRemoteHeadVerificationFailed
-		if e = w.verifyPRRemoteHead(run, head); e != nil {
+		if e = w.verifyPRRemoteHead(run, head, hostArgs...); e != nil {
 			return e
 		}
 		actual, e = gittext.CheckedHeadContext(w.d.cliContext(), w.d.Git, w.d.Environment, wt)
@@ -279,7 +286,6 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 	if err != nil {
 		return 0, err
 	}
-	repo := run.Repository
 	section := pmprotocol.ResidualIssueSection(links)
 	result := protocolDocument(job.Result)
 	body := text(result, "body")
@@ -289,7 +295,7 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 		if existing == nil {
 			body += "\n\n" + section
 			if err := proof.VerifyMarkdown(w.d.GH.Run, body); err != nil {
-				return 0, prePR("residual_pr_body_unverified", err.Error())
+				return 0, prePR(store.ResidualPreviewUnverified, err.Error())
 			}
 		}
 		actual, err := gittext.CheckedHeadContext(w.d.cliContext(), w.d.Git, w.d.Environment, wt)
@@ -299,7 +305,7 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 		if actual != head {
 			return 0, prePR(prLocalHeadChanged, "local branch HEAD changed while filing residual review issues")
 		}
-		if err := w.verifyPRRemoteHead(run, head); err != nil {
+		if err := w.verifyPRRemoteHead(run, head, hostArgs...); err != nil {
 			var typed *prNotAttempted
 			if errors.As(err, &typed) {
 				return 0, err
@@ -325,7 +331,7 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 			return 0, err
 		}
 	}
-	command := runtimeenv.Command(context.Background(), w.d.Environment, "gh", "pr", "create", "--repo", repo, "--base", run.ParentBranch, "--head", strings.SplitN(repo, "/", 2)[0]+":"+run.Branch, "--title", text(result, "title"), "--body", body)
+	command := runtimeenv.Command(context.Background(), w.d.Environment, "gh", "pr", "create", "--repo", writerRepo, "--base", run.ParentBranch, "--head", strings.SplitN(repo, "/", 2)[0]+":"+run.Branch, "--title", text(result, "title"), "--body", body)
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
@@ -391,7 +397,7 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 		if processErr != nil {
 			return uncertainPR(prCreateFailed)
 		}
-		verified, e := w.matchingPR(run, head)
+		verified, e := w.matchingPR(run, head, hostArgs...)
 		if e != nil {
 			return e
 		}

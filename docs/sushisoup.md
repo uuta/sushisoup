@@ -97,7 +97,10 @@ or revalidates the recorded residual PR against current GitHub state, including
 its open status, repository, branches, reviewed SHA, and visible links to
 every residual issue in the rendered PR body. PR preparation previews the exact
 outgoing Markdown before creating a residual PR and checks the current GitHub
-body before recording it as open. `sushisoup run-evidence` lists repair
+body before recording it as open. The preview is pinned to `github.com`. If
+the preview fails, `sushisoup resume` retries the same preparation with its
+confirmed issue numbers once the writer fence verifies no PR write was
+reserved or started. `sushisoup run-evidence` lists repair
 growth, rewrite history, and residual issue URLs under each generation's
 `local_review_events`.
 The command does not send a Slack notification. Ready-to-merge and blocked notifications
@@ -149,9 +152,10 @@ timestamp, reason and previous block/budget to `metadata.resume_history`. Use
 `--reset-fix-rounds` only when granting a fresh `pr_review_fix_rounds` allowance;
 other budgets stay unchanged. The committed audit is also posted to the Issue.
 If that comment fails, the command reports the saved audit and returns nonzero;
-inspect the Issue before posting it manually, since the run is already ready.
-The launcher then reclaims the same finite row/worktree. The label projector
-reflects DB status independently.
+inspect the Issue before posting it manually, since the DB transition has
+committed. The launcher reclaims runs returned to `ready`. A resumed residual
+preview returns to `reviewing` and continues the original preparation.
+The label projector reflects DB status independently.
 
 After a merged PR, the watcher commits `done` and best-effort closes the issue.
 The projector removes projected labels independently. GitHub failures never

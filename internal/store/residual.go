@@ -12,6 +12,9 @@ import (
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
 )
 
+// ResidualPreviewUnverified identifies a blocked residual PR before writer startup.
+const ResidualPreviewUnverified = "residual_pr_body_unverified"
+
 type ResidualIssue struct {
 	Title       string `json:"title"`
 	Location    string `json:"location"`
@@ -27,7 +30,7 @@ type ResidualIssue struct {
 func ResidualIssueNumber(repo, address string) (int, error) {
 	u, err := url.Parse(address)
 	prefix := "/" + repo + "/issues/"
-	if err == nil && u.Scheme == "https" && u.Host == "github.com" && u.User == nil &&
+	if err == nil && u.Scheme == "https" && u.Host == gh.ResidualHost && u.User == nil &&
 		u.RawPath == "" && !u.ForceQuery && u.RawQuery == "" && u.Fragment == "" && len(u.Path) > len(prefix) && strings.EqualFold(u.Path[:len(prefix)], prefix) {
 		value := u.Path[len(prefix):]
 		number, err := strconv.Atoi(value)
@@ -39,7 +42,11 @@ func ResidualIssueNumber(repo, address string) (int, error) {
 }
 
 func (tx *ReviewTx) residualPreparation(current *pyjson.Object, job *PMStep) (*pyjson.Object, error) {
-	result, err := reviewOne(tx.tx, `SELECT e.head_sha,r.branch_name,r.parent_branch,s.effect_process_pid,
+	return readResidualPreparation(tx.tx, current.Get("run_id"), job, "reviewing", "applying")
+}
+
+func readResidualPreparation(db reviewDB, runID any, job *PMStep, status, effectState string) (*pyjson.Object, error) {
+	result, err := reviewOne(db, `SELECT e.head_sha,r.branch_name,r.parent_branch,s.effect_process_pid,
   `+residualIssuesFiled+` AS all_filed, s.effect_process_completed_at
 FROM pm_step_executions s JOIN agent_runs r ON r.run_id=s.agent_run_id
 JOIN pm_step_executions parent ON parent.step_execution_id=s.parent_step_execution_id
@@ -47,13 +54,13 @@ JOIN review_executions e ON e.execution_id=s.source_review_execution_id
 JOIN review_results rr ON rr.execution_id=e.execution_id
 WHERE s.step_execution_id=$1 AND r.run_id=$2 AND s.run_generation=$3 AND e.execution_id=$4
   AND s.run_generation::text=r.metadata->>'orchestration_generation'
-  AND s.step_kind='pr_preparation' AND s.state='completed' AND s.effect_state='applying'
-  AND s.result->>'action'='open_pr' AND r.status='reviewing' AND r.pr_number IS NULL
+  AND s.step_kind='pr_preparation' AND s.state='completed' AND s.effect_state=$6
+  AND s.result->>'action'='open_pr' AND r.status=$5 AND r.pr_number IS NULL
   AND parent.agent_run_id=r.run_id AND parent.run_generation=s.run_generation AND parent.effect_state='applied'
   AND parent.step_kind='triage' AND parent.source_review_execution_id=e.execution_id AND parent.result->>'action'='prepare_pr'
   AND r.metadata->>'review_execution_id'=e.execution_id::text AND e.agent_run_id=r.run_id AND e.state='completed'
   AND e.head_sha=s.input->>'head_sha' AND rr.next_step='open_pr' AND rr.applied_at IS NOT NULL
-  AND `+residualReview, job.ID, current.Get("run_id"), job.Generation, job.SourceReviewID)
+  AND `+residualReview, job.ID, runID, job.Generation, job.SourceReviewID, status, effectState)
 	if result == nil && err == nil {
 		err = reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "residual PR preparation authorization changed")
 	}
@@ -81,6 +88,44 @@ WHERE s.step_execution_id=$1 AND s.effect_state='applying'
 ORDER BY proof.event_id DESC LIMIT 1`, step)
 }
 
+func residualPRWriterEvents(db reviewDB, runID any, job *PMStep) ([]*pyjson.Object, error) {
+	return reviewAll(db, `SELECT kind FROM run_events
+WHERE agent_run_id=$1 AND generation=$2 AND payload->>'step_id'=$3
+AND kind=ANY($4) ORDER BY event_id`, runID, job.Generation, job.ID, []string{
+		RunEventResidualPRStarted, RunEventResidualPRReserved, RunEventResidualPRVerified})
+}
+
+func residualPRWriterUnstarted(stage *pyjson.Object, events []*pyjson.Object) bool {
+	return len(events) == 1 && events[0].Get("kind") == RunEventResidualPRStarted &&
+		stage.Get("effect_process_pid") == nil && stage.Get("effect_process_completed_at") == nil
+}
+
+// residualPreviewToResume identifies a blocked preparation whose original
+// filings and authorization can be reused without replaying a writer.
+func residualPreviewToResume(db reviewDB, run *pyjson.Object) (*PMStep, error) {
+	runID := run.Get("run_id")
+	job, err := reviewTyped[PMStep](db, `SELECT s.* FROM pm_step_executions s
+JOIN agent_runs r ON r.run_id=s.agent_run_id
+WHERE s.agent_run_id=$1 AND s.run_generation::text=r.metadata->>'orchestration_generation'
+  AND s.source_review_execution_id::text=r.metadata->>'review_execution_id'
+  AND s.step_kind='pr_preparation' AND s.error_code=$2`, runID, ResidualPreviewUnverified)
+	if err != nil || job == nil {
+		return nil, err
+	}
+	stage, err := readResidualPreparation(db, runID, job, "blocked", "applied")
+	if err != nil {
+		return nil, err
+	}
+	events, err := residualPRWriterEvents(db, runID, job)
+	if err != nil {
+		return nil, err
+	}
+	if stage.Get("all_filed") != true || !residualPRWriterUnstarted(stage, events) {
+		return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "residual PR filings or writer require inspection; nothing resumed")
+	}
+	return job, nil
+}
+
 // PMRecoverResidualPR identifies the PR to revalidate or continues the filing phase
 // in the same claim. Once the PR writer may have started, only verified
 // identity can advance the step. Reservations never authorize a replay.
@@ -90,10 +135,7 @@ func (s *Store) PMRecoverResidualPR(run *PMRun, job *PMStep) (proof *gh.Residual
 		if e != nil {
 			return e
 		}
-		events, e := reviewAll(tx.tx, `SELECT kind,payload FROM run_events
-WHERE agent_run_id=$1 AND generation=$2 AND payload->>'step_id'=$3
-AND kind=ANY($4) ORDER BY event_id`, current.Get("run_id"), job.Generation, job.ID, []string{
-			RunEventResidualPRStarted, RunEventResidualPRReserved, RunEventResidualPRVerified})
+		events, e := residualPRWriterEvents(tx.tx, current.Get("run_id"), job)
 		if e != nil {
 			return e
 		}
@@ -103,7 +145,7 @@ AND kind=ANY($4) ORDER BY event_id`, current.Get("run_id"), job.Generation, job.
 				return e
 			}
 		}
-		if len(events) != 1 || events[0].Get("kind") != RunEventResidualPRStarted || stage.Get("effect_process_pid") != nil {
+		if !residualPRWriterUnstarted(stage, events) {
 			return &reviewprotocol.Error{Code: "residual_pr_writer_unresolved", Uncertain: true}
 		}
 		pending, e := reviewOne(tx.tx, `SELECT kind FROM (

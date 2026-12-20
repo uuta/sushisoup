@@ -304,7 +304,7 @@ func TestMarkPROpenRevalidatesResidualProof(t *testing.T) {
 				"head", pyjson.O("sha", remoteHead, "ref", "feat/1", "repo", pyjson.O("full_name", "o/r")),
 				"base", pyjson.O("ref", "main", "repo", pyjson.O("full_name", "o/r"))), pyjson.Unicode)
 			require.NoError(t, err)
-			github.EXPECT().Run([]string{"api", "repos/o/r/pulls/7", "-H", "Accept: application/vnd.github.html+json"}).Return(gh.Result{Out: string(response)}).Once()
+			github.EXPECT().Run([]string{"api", "repos/o/r/pulls/7", "--hostname", "github.com", "-H", "Accept: application/vnd.github.html+json"}).Return(gh.Result{Out: string(response)}).Once()
 			db.EXPECT().CommandMarkPROpen("o/r", 1, 7, new("execution"), mock.Anything).
 				RunAndReturn(func(_ string, _, _ int, _ *string, verify ...func(gh.ResidualPR) error) (*store.PMRun, error) {
 					require.Len(t, verify, 1)

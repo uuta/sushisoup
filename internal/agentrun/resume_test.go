@@ -24,7 +24,7 @@ func TestResumeArguments(t *testing.T) {
 }
 
 func TestResumeCommand(t *testing.T) {
-	for _, kind := range []string{"success", "cancelled", "reset", "default-reason", "auth-failure", "empty-actor", "invalid-actor", "store-failure", "comment-failure"} {
+	for _, kind := range []string{"success", "residual-preview", "cancelled", "reset", "default-reason", "auth-failure", "empty-actor", "invalid-actor", "store-failure", "comment-failure"} {
 		t.Run(kind, func(t *testing.T) {
 			db, d := ownerDB(t, true)
 			github := NewMockGitHub(t)
@@ -49,6 +49,10 @@ func TestResumeCommand(t *testing.T) {
 				reason = "Owner requested resumption after investigating the stop."
 			}
 			want := 1
+			next := "ready"
+			if kind == "residual-preview" {
+				next = "reviewing"
+			}
 			if !strings.Contains(kind, "actor") && kind != "auth-failure" {
 				status := "blocked"
 				if kind == "cancelled" {
@@ -61,7 +65,9 @@ func TestResumeCommand(t *testing.T) {
 				if kind == "store-failure" {
 					storeErr = reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "expected exactly one blocked run")
 				}
-				transition := db.EXPECT().CommandResume("o/r", 1, kind == "reset", "operator", reason).Return(fixtureResume(t, event), storeErr).Once().NotBefore(checked)
+				resumed := fixtureResume(t, event)
+				resumed.Status = next
+				transition := db.EXPECT().CommandResume("o/r", 1, kind == "reset", "operator", reason).Return(resumed, storeErr).Once().NotBefore(checked)
 				if storeErr == nil {
 					raw, err := pyjson.Encode(event, pyjson.Unicode)
 					require.NoError(t, err)
@@ -72,7 +78,7 @@ func TestResumeCommand(t *testing.T) {
 						want = 0
 					}
 					github.EXPECT().Run(mock.MatchedBy(func(a []string) bool {
-						return len(a) == 7 && strings.Join(a[:6], " ") == "issue comment 1 --repo o/r --body" && strings.Contains(a[6], string(raw)) && strings.Contains(a[6], status+" → ready")
+						return len(a) == 7 && strings.Join(a[:6], " ") == "issue comment 1 --repo o/r --body" && strings.Contains(a[6], string(raw)) && strings.Contains(a[6], status+" → "+next)
 					})).Return(result).Once().NotBefore(transition)
 				}
 			}
@@ -88,7 +94,7 @@ func TestResumeCommand(t *testing.T) {
 				require.Contains(t, errout, "do not repeat resume")
 				require.Contains(t, errout, `"resumed_at": "2026-11-08T00:00:00Z"`)
 			default:
-				require.Contains(t, out, "status=ready; resumed by operator at 2026-11-08T00:00:00Z")
+				require.Contains(t, out, "status="+next+"; resumed by operator at 2026-11-08T00:00:00Z")
 				require.Empty(t, errout)
 			}
 		})

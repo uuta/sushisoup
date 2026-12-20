@@ -20,7 +20,7 @@ var runTransitions = map[string][]string{
 	"pr_open":        {"pr_watching", "ready_to_merge", "fixing", "blocked", "done", "cancelled"}, // Watch PR; human attention; merge; cancellation.
 	"pr_watching":    {"ready_to_merge", "fixing", "blocked", "done", "cancelled"},                // CI/review result; human attention; merge; cancellation.
 	"ready_to_merge": {"done", "fixing", "pr_watching", "blocked", "cancelled"},                   // Merged, new feedback, CI pending again, human attention, cancellation.
-	"blocked":        {"ready", "done", "cancelled"},                                              // Only owner resume restarts a stopped run; merge/cancellation still finish it.
+	"blocked":        {"ready", "reviewing", "done", "cancelled"},                                 // Only owner resume restarts a stopped run; merge/cancellation still finish it.
 	"cancelled":      {"ready"},                                                                   // Explicit owner resume only.
 	"pm_started":     {"done"},                                                                    // Historical state: a merged PR completes every unfinished state.
 }

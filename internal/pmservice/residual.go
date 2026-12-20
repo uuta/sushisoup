@@ -8,6 +8,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/pmprotocol"
 	"github.com/uuta/sushisoup/internal/runtimeenv"
 	"github.com/uuta/sushisoup/internal/store"
@@ -47,7 +48,7 @@ func (w *worker) createResidualIssue(run *store.PMRun, job *store.PMStep, head s
 		run.Issue, head, finding.Title, finding.Location, finding.Severity, finding.Description, finding.Evidence, finding.Contract)
 	ctx, cancel := context.WithTimeout(w.d.cliContext(), duration(w.d.PRWriterTimeout, 60*time.Second))
 	defer cancel()
-	cmd := runtimeenv.Command(ctx, w.d.Environment, "gh", "issue", "create", "--repo", run.Repository,
+	cmd := runtimeenv.Command(ctx, w.d.Environment, "gh", "issue", "create", "--repo", gh.ResidualHost+"/"+run.Repository,
 		"--label", "release-blocker", "--title", finding.Title, "--body", body)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
