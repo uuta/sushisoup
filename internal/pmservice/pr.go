@@ -279,8 +279,19 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 	if err != nil {
 		return 0, err
 	}
+	repo := run.Repository
 	section := pmprotocol.ResidualIssueSection(links)
+	result := protocolDocument(job.Result)
+	body := text(result, "body")
+	proof := gh.ResidualPR{Repository: repo, HeadSHA: head,
+		HeadBranch: run.Branch, BaseBranch: run.ParentBranch, Section: section}
 	if section != "" {
+		if existing == nil {
+			body += "\n\n" + section
+			if err := proof.VerifyMarkdown(w.d.GH.Run, body); err != nil {
+				return 0, prePR("residual_pr_body_unverified", err.Error())
+			}
+		}
 		actual, err := gittext.CheckedHeadContext(w.d.cliContext(), w.d.Git, w.d.Environment, wt)
 		if err != nil {
 			return 0, prePR(prLocalHeadVerificationFailed, "could not verify HEAD after filing residual review issues")
@@ -300,8 +311,7 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 		if section == "" {
 			return nil
 		}
-		proof := gh.ResidualPR{Repository: run.Repository, Number: number, HeadSHA: head,
-			HeadBranch: run.Branch, BaseBranch: run.ParentBranch, Section: section}
+		proof.Number = number
 		if err := w.verifyResidualPR(wt, proof); err != nil {
 			return prePR("residual_pr_revalidation_failed", err.Error())
 		}
@@ -310,15 +320,11 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 	if existing != nil {
 		return *existing, recordResidualPR(*existing)
 	}
-	result := protocolDocument(job.Result)
-	body := text(result, "body")
 	if section != "" {
 		if err := w.db.PMRecordResidualPR(run, job, 0, ""); err != nil {
 			return 0, err
 		}
-		body += "\n\n" + section
 	}
-	repo := run.Repository
 	command := runtimeenv.Command(context.Background(), w.d.Environment, "gh", "pr", "create", "--repo", repo, "--base", run.ParentBranch, "--head", strings.SplitN(repo, "/", 2)[0]+":"+run.Branch, "--title", text(result, "title"), "--body", body)
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	var stdout, stderr bytes.Buffer

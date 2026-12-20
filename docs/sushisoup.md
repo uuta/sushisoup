@@ -95,8 +95,9 @@ also reports code findings.
 `sushisoup mark-pr-open` verifies the exact HEAD and the applied clean result
 or revalidates the recorded residual PR against current GitHub state, including
 its open status, repository, branches, reviewed SHA, and visible links to
-every residual issue in the rendered PR body. PR preparation uses the same
-checks before recording the PR as open. `sushisoup run-evidence` lists repair
+every residual issue in the rendered PR body. PR preparation previews the exact
+outgoing Markdown before creating a residual PR and checks the current GitHub
+body before recording it as open. `sushisoup run-evidence` lists repair
 growth, rewrite history, and residual issue URLs under each generation's
 `local_review_events`.
 The command does not send a Slack notification. Ready-to-merge and blocked notifications

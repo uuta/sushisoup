@@ -20,6 +20,9 @@ func TestResidualPRRenderedIssueLinks(t *testing.T) {
 		{"foreign host", first + `<a href="https://example.invalid/o/r/issues/45">#45</a>`, false},
 		{"hidden", first + "<div hidden>" + second + "</div>", false},
 		{"empty anchor", first + `<a href="/o/r/issues/45"> </a>`, false},
+		{"zero-width anchor", first + `<a href="/o/r/issues/45">&#x200B;</a>`, false},
+		{"invisible Unicode anchor", first + `<a href="/o/r/issues/45"> &nbsp;&#x200D;&#xFE0F;&#x3164;&#x2800;</a>`, false},
+		{"visible Unicode anchor", first + `<a href="/o/r/issues/45">&#x200B;修正</a>`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := pr.hasRenderedIssueLinks(tc.body); got != tc.want {

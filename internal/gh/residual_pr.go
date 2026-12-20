@@ -7,6 +7,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // ResidualPR identifies the open pull request and section verified before a
@@ -72,6 +73,26 @@ func (pr ResidualPR) Verify(run func([]string) Result, head func() (string, erro
 	return verifyHead()
 }
 
+// VerifyMarkdown previews the exact outgoing body in the repository context.
+func (pr ResidualPR) VerifyMarkdown(run func([]string) Result, body string) error {
+	result := run([]string{"api", "markdown", "--method", "POST", "-H", "Accept: text/html",
+		"-f", "mode=gfm", "-f", "context=" + pr.Repository, "-f", "text=" + body})
+	if result.Code != 0 {
+		return fmt.Errorf("could not render the outgoing PR body on GitHub")
+	}
+	if !pr.hasRenderedIssueLinks(result.Out) {
+		return fmt.Errorf("the outgoing PR body does not render all required residual issue links")
+	}
+	return nil
+}
+
+func visibleLinkText(r rune) bool {
+	// Format controls, standalone marks, Unicode fillers and the blank Braille
+	// cell cannot provide a visible label on their own.
+	return unicode.IsGraphic(r) && !unicode.IsSpace(r) && !unicode.IsMark(r) &&
+		!unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) && r != '\u2800'
+}
+
 // hasRenderedIssueLinks checks GitHub's rendered anchors against the issue
 // numbers in the runner-owned section. Those numbers were verified when the
 // output of each issue writer was recorded.
@@ -135,7 +156,7 @@ func (pr ResidualPR) hasRenderedIssueLinks(body string) bool {
 			}
 			stack = append(stack, child)
 		case xml.CharData:
-			top.visibleText = top.visibleText || (!top.hidden && !top.closedDetails && strings.TrimSpace(string(token)) != "")
+			top.visibleText = top.visibleText || (!top.hidden && !top.closedDetails && strings.ContainsFunc(string(token), visibleLinkText))
 		case xml.EndElement:
 			if top.visibleText {
 				delete(missing, top.link)

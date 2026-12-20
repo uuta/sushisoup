@@ -268,7 +268,7 @@ func TestMarkPRGate(t *testing.T) {
 	}
 }
 func TestMarkPROpenRevalidatesResidualProof(t *testing.T) {
-	for _, scenario := range []string{"current", "closed", "head-moved", "links-removed", "links-commented-out"} {
+	for _, scenario := range []string{"current", "closed", "head-moved", "links-removed", "links-commented-out", "invisible-link-label"} {
 		t.Run(scenario, func(t *testing.T) {
 			db, d := ownerDB(t, false)
 			github := NewMockGitHub(t)
@@ -297,6 +297,8 @@ func TestMarkPROpenRevalidatesResidualProof(t *testing.T) {
 				body, rendered = "Closing #1", "<p>Closing #1</p>"
 			case "links-commented-out":
 				body, rendered = "<!--\n"+proof.Section+"\n-->", ""
+			case "invisible-link-label":
+				rendered = `<a href="https://github.com/o/r/issues/44">&#x200B;</a>`
 			}
 			response, err := pyjson.EncodeEvidence(pyjson.O("number", 7, "state", state, "body", body, "body_html", rendered,
 				"head", pyjson.O("sha", remoteHead, "ref", "feat/1", "repo", pyjson.O("full_name", "o/r")),
