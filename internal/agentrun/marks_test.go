@@ -268,7 +268,7 @@ func TestMarkPRGate(t *testing.T) {
 	}
 }
 func TestMarkPROpenRevalidatesResidualProof(t *testing.T) {
-	for _, scenario := range []string{"current", "closed", "head-moved", "links-removed"} {
+	for _, scenario := range []string{"current", "closed", "head-moved", "links-removed", "links-commented-out"} {
 		t.Run(scenario, func(t *testing.T) {
 			db, d := ownerDB(t, false)
 			github := NewMockGitHub(t)
@@ -287,19 +287,22 @@ func TestMarkPROpenRevalidatesResidualProof(t *testing.T) {
 			proof := gh.ResidualPR{Repository: "o/r", Number: 7, HeadSHA: head, HeadBranch: "feat/1", BaseBranch: "main",
 				Section: "Residual review findings filed for pre-release triage:\n- #44: Remaining defect"}
 			state, remoteHead, body := "open", head, proof.Section
+			rendered := `<a href="https://github.com/o/r/issues/44">#44</a>`
 			switch scenario {
 			case "closed":
 				state = "closed"
 			case "head-moved":
 				remoteHead = strings.Repeat("b", 40)
 			case "links-removed":
-				body = "Closing #1"
+				body, rendered = "Closing #1", "<p>Closing #1</p>"
+			case "links-commented-out":
+				body, rendered = "<!--\n"+proof.Section+"\n-->", ""
 			}
-			response, err := pyjson.EncodeEvidence(pyjson.O("number", 7, "state", state, "body", body,
+			response, err := pyjson.EncodeEvidence(pyjson.O("number", 7, "state", state, "body", body, "body_html", rendered,
 				"head", pyjson.O("sha", remoteHead, "ref", "feat/1", "repo", pyjson.O("full_name", "o/r")),
 				"base", pyjson.O("ref", "main", "repo", pyjson.O("full_name", "o/r"))), pyjson.Unicode)
 			require.NoError(t, err)
-			github.EXPECT().Run([]string{"api", "repos/o/r/pulls/7"}).Return(gh.Result{Out: string(response)}).Once()
+			github.EXPECT().Run([]string{"api", "repos/o/r/pulls/7", "-H", "Accept: application/vnd.github.html+json"}).Return(gh.Result{Out: string(response)}).Once()
 			db.EXPECT().CommandMarkPROpen("o/r", 1, 7, new("execution"), mock.Anything).
 				RunAndReturn(func(_ string, _, _ int, _ *string, verify ...func(gh.ResidualPR) error) (*store.PMRun, error) {
 					require.Len(t, verify, 1)

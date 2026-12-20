@@ -11,7 +11,6 @@ import (
 	"github.com/uuta/sushisoup/internal/basesync"
 	"github.com/uuta/sushisoup/internal/config"
 	"github.com/uuta/sushisoup/internal/gh"
-	"github.com/uuta/sushisoup/internal/gittext"
 	"github.com/uuta/sushisoup/internal/herdr"
 	"github.com/uuta/sushisoup/internal/pathutil"
 	"github.com/uuta/sushisoup/internal/pmprotocol"
@@ -503,9 +502,7 @@ func (w *worker) apply(cfg config.Repository, run *store.PMRun, job *store.PMSte
 		}
 		var number int
 		if recoveredPR != nil {
-			err := recoveredPR.Verify(w.d.GH.Run, func() (string, error) {
-				return gittext.CheckedHeadContext(w.d.cliContext(), w.d.Git, w.d.Environment, worktree(cfg, run))
-			})
+			err := w.verifyResidualPR(worktree(cfg, run), *recoveredPR)
 			if err != nil {
 				return false, &reviewprotocol.Error{Code: "residual_pr_revalidation_failed", Message: err.Error(), Uncertain: true}
 			}

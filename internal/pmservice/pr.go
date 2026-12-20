@@ -81,7 +81,7 @@ func getDefault(o *pyjson.Object, key string) any {
 	}
 	return v
 }
-func (w *worker) matchingPR(run *store.PMRun, head string, requiredSection ...string) (*int, error) {
+func (w *worker) matchingPR(run *store.PMRun, head string) (*int, error) {
 	repo, branch := run.Repository, run.Branch
 	owner := strings.SplitN(repo, "/", 2)[0]
 	r := w.d.GH.Run([]string{"api", "-X", "GET", "repos/" + repo + "/pulls", "-f", "state=open", "-f", "head=" + owner + ":" + branch, "-f", "per_page=100"})
@@ -147,9 +147,6 @@ func (w *worker) matchingPR(run *store.PMRun, head string, requiredSection ...st
 		return nil, nil
 	}
 	row := owned[0]
-	if len(requiredSection) != 0 && !strings.Contains(text(row, "body"), requiredSection[0]) {
-		return nil, prePR("pr_residual_links_missing", "existing PR is missing the required residual review issue links")
-	}
 	h, _ := falsyObject(row.Get("head"))
 	// Match Python's or-chain: do not inspect base after a head mismatch.
 	mismatch := h.Get("sha") != head
@@ -299,20 +296,19 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 			return 0, prePR(prRemoteHeadVerificationFailed, "could not verify remote HEAD after filing residual review issues")
 		}
 	}
-	if existing != nil {
-		if section != "" {
-			verified, err := w.matchingPR(run, head, section)
-			if err != nil {
-				return 0, err
-			}
-			if verified == nil || *verified != *existing {
-				return 0, prePR(prCoordinatesMismatch, "existing PR changed during residual issue filing")
-			}
-			if err := w.db.PMRecordResidualPR(run, job, *verified, section); err != nil {
-				return 0, err
-			}
+	recordResidualPR := func(number int) error {
+		if section == "" {
+			return nil
 		}
-		return *existing, nil
+		proof := gh.ResidualPR{Repository: run.Repository, Number: number, HeadSHA: head,
+			HeadBranch: run.Branch, BaseBranch: run.ParentBranch, Section: section}
+		if err := w.verifyResidualPR(wt, proof); err != nil {
+			return prePR("residual_pr_revalidation_failed", err.Error())
+		}
+		return w.db.PMRecordResidualPR(run, job, number, section)
+	}
+	if existing != nil {
+		return *existing, recordResidualPR(*existing)
 	}
 	result := protocolDocument(job.Result)
 	body := text(result, "body")
@@ -389,27 +385,27 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 		if processErr != nil {
 			return uncertainPR(prCreateFailed)
 		}
-		var required []string
-		if section != "" {
-			required = append(required, section)
-		}
-		verified, e := w.matchingPR(run, head, required...)
+		verified, e := w.matchingPR(run, head)
 		if e != nil {
 			return e
 		}
 		if verified == nil {
 			return uncertainPR(prCreatedIdentityUnverified)
 		}
-		if section != "" {
-			if err := w.db.PMRecordResidualPR(run, job, *verified, section); err != nil {
-				return err
-			}
+		if err := recordResidualPR(*verified); err != nil {
+			return err
 		}
 		number = *verified
 		return nil
 	})
 	return
 }
+func (w *worker) verifyResidualPR(wt string, proof gh.ResidualPR) error {
+	return proof.Verify(w.d.GH.Run, func() (string, error) {
+		return gittext.CheckedHeadContext(w.d.cliContext(), w.d.Git, w.d.Environment, wt)
+	})
+}
+
 func (w *worker) stopWriter(pid int) error {
 	for _, phase := range []struct {
 		signal syscall.Signal
