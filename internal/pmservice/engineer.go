@@ -10,6 +10,8 @@ import (
 
 	"github.com/uuta/sushisoup/internal/basesync"
 	"github.com/uuta/sushisoup/internal/config"
+	"github.com/uuta/sushisoup/internal/gh"
+	"github.com/uuta/sushisoup/internal/gittext"
 	"github.com/uuta/sushisoup/internal/herdr"
 	"github.com/uuta/sushisoup/internal/pathutil"
 	"github.com/uuta/sushisoup/internal/pmprotocol"
@@ -351,10 +353,16 @@ func rewritePrompt(plan *store.RewritePlan) string {
 	return prompt.String() + "\n" + rewriteInstruction
 }
 
-func (w *worker) prepareRewrite(cfg config.Repository, run *store.PMRun, job *store.PMStep) (*store.PMRun, string, error) {
+func (w *worker) prepareRewrite(cfg config.Repository, run *store.PMRun, job *store.PMStep, recovering bool) (*store.PMRun, string, error) {
 	plan, err := w.db.PMRewritePlan(run, job)
 	if err != nil {
 		return nil, "", err
+	}
+	// The restore reservation precedes Git advancement. The completed rewrite
+	// event precedes opening the replacement, so any later interruption needs
+	// inspection instead of replaying terminal creation or prompt delivery.
+	if recovering && (plan.ReservedRestore.RestoreSHA == "" || plan.RestoreSHA != "" || run.Metadata.Delivery.StepID == job.ID) {
+		return nil, "", runtimeError("rewrite restart cannot prove it stopped before the fresh Engineer handoff")
 	}
 	if plan.RestoreSHA == "" {
 		identity, err := run.Binding.Identity()
@@ -413,9 +421,12 @@ func (w *worker) apply(cfg config.Repository, run *store.PMRun, job *store.PMSte
 		return false, nil
 	}
 	id, kind := job.ID, job.Kind
-	recoveredPR := 0
-	if job.EffectState == "applying" {
-		if kind == "pr_preparation" && text(protocolDocument(job.Input), "review_status") == "residual" {
+	recovering := job.EffectState == "applying"
+	input := protocolDocument(job.Input)
+	rewrite := kind == "fix_handoff" && input.Get("rewrite") == true
+	var recoveredPR *gh.ResidualPR
+	if recovering {
+		if kind == "pr_preparation" && text(input, "review_status") == "residual" {
 			var err error
 			recoveredPR, err = w.db.PMRecoverResidualPR(run, job)
 			if err != nil {
@@ -424,7 +435,7 @@ func (w *worker) apply(cfg config.Repository, run *store.PMRun, job *store.PMSte
 				}
 				return false, err
 			}
-		} else if kind == "planning" || kind == "fix_handoff" || kind == "pr_preparation" {
+		} else if !rewrite && (kind == "planning" || kind == "fix_handoff" || kind == "pr_preparation") {
 			_, err := w.db.PMBlock(id, "External "+kind+" effect may already have started for finite PM step "+id[:12]+"; inspect its durable process identity and external reality before any retry.", kind+"_effect_uncertain", true, nil)
 			return true, err
 		}
@@ -469,8 +480,8 @@ func (w *worker) apply(cfg config.Repository, run *store.PMRun, job *store.PMSte
 	case action == "handoff_engineer":
 		var instructions string
 		var err error
-		if kind == "fix_handoff" && protocolDocument(job.Input).Get("rewrite") == true {
-			run, instructions, err = w.prepareRewrite(cfg, run, job)
+		if rewrite {
+			run, instructions, err = w.prepareRewrite(cfg, run, job, recovering)
 			if err != nil {
 				_, err = w.db.PMBlock(id, "Inspect the base rewrite and Engineer workspace before retrying. "+err.Error(), "local_review_rewrite_incomplete", true, nil)
 				return true, err
@@ -490,8 +501,16 @@ func (w *worker) apply(cfg config.Repository, run *store.PMRun, job *store.PMSte
 		if kind != "pr_preparation" || job.SourceReviewID == "" {
 			return false, runtimeError("open_pr requires an authorized PR-preparation step")
 		}
-		number := recoveredPR
-		if number == 0 {
+		var number int
+		if recoveredPR != nil {
+			err := recoveredPR.Verify(w.d.GH.Run, func() (string, error) {
+				return gittext.CheckedHeadContext(w.d.cliContext(), w.d.Git, w.d.Environment, worktree(cfg, run))
+			})
+			if err != nil {
+				return false, &reviewprotocol.Error{Code: "residual_pr_revalidation_failed", Message: err.Error(), Uncertain: true}
+			}
+			number = recoveredPR.Number
+		} else {
 			var err error
 			number, err = w.preparePR(cfg, run, job)
 			if err != nil {

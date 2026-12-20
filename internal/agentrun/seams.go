@@ -28,7 +28,7 @@ type Store interface {
 	ReadPMRun(string, int) (*store.PMRun, error)
 	CommandResume(string, int, bool, string, string) (*store.ResumeResult, error)
 	CommandMarkBlocked(string, int, string) (*store.PMRun, error)
-	CommandMarkPROpen(string, int, int, *string) (*store.PMRun, error)
+	CommandMarkPROpen(string, int, int, *string, ...func(gh.ResidualPR) error) (*store.PMRun, error)
 	CommandCurrentResult(string, int) (*store.CurrentReviewResult, error)
 	ReadCIFailures(string, int) ([]*store.CIFailure, error)
 	CommandClassifyCI(string, int, string, string, string, []string, string) (*store.CIFailure, error)

@@ -943,8 +943,14 @@ func (_c *MockStore_CommandMarkBlocked_Call) RunAndReturn(run func(s string, n i
 }
 
 // CommandMarkPROpen provides a mock function for the type MockStore
-func (_mock *MockStore) CommandMarkPROpen(s string, n int, n1 int, s1 *string) (*store.PMRun, error) {
-	ret := _mock.Called(s, n, n1, s1)
+func (_mock *MockStore) CommandMarkPROpen(s string, n int, n1 int, s1 *string, fns ...func(gh.ResidualPR) error) (*store.PMRun, error) {
+	var tmpRet mock.Arguments
+	if len(fns) > 0 {
+		tmpRet = _mock.Called(s, n, n1, s1, fns)
+	} else {
+		tmpRet = _mock.Called(s, n, n1, s1)
+	}
+	ret := tmpRet
 
 	if len(ret) == 0 {
 		panic("no return value specified for CommandMarkPROpen")
@@ -952,18 +958,18 @@ func (_mock *MockStore) CommandMarkPROpen(s string, n int, n1 int, s1 *string) (
 
 	var r0 *store.PMRun
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string, int, int, *string) (*store.PMRun, error)); ok {
-		return returnFunc(s, n, n1, s1)
+	if returnFunc, ok := ret.Get(0).(func(string, int, int, *string, ...func(gh.ResidualPR) error) (*store.PMRun, error)); ok {
+		return returnFunc(s, n, n1, s1, fns...)
 	}
-	if returnFunc, ok := ret.Get(0).(func(string, int, int, *string) *store.PMRun); ok {
-		r0 = returnFunc(s, n, n1, s1)
+	if returnFunc, ok := ret.Get(0).(func(string, int, int, *string, ...func(gh.ResidualPR) error) *store.PMRun); ok {
+		r0 = returnFunc(s, n, n1, s1, fns...)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(*store.PMRun)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(string, int, int, *string) error); ok {
-		r1 = returnFunc(s, n, n1, s1)
+	if returnFunc, ok := ret.Get(1).(func(string, int, int, *string, ...func(gh.ResidualPR) error) error); ok {
+		r1 = returnFunc(s, n, n1, s1, fns...)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -980,11 +986,13 @@ type MockStore_CommandMarkPROpen_Call struct {
 //   - n int
 //   - n1 int
 //   - s1 *string
-func (_e *MockStore_Expecter) CommandMarkPROpen(s any, n any, n1 any, s1 any) *MockStore_CommandMarkPROpen_Call {
-	return &MockStore_CommandMarkPROpen_Call{Call: _e.mock.On("CommandMarkPROpen", s, n, n1, s1)}
+//   - fns ...func(gh.ResidualPR) error
+func (_e *MockStore_Expecter) CommandMarkPROpen(s any, n any, n1 any, s1 any, fns ...any) *MockStore_CommandMarkPROpen_Call {
+	return &MockStore_CommandMarkPROpen_Call{Call: _e.mock.On("CommandMarkPROpen",
+		append([]any{s, n, n1, s1}, fns...)...)}
 }
 
-func (_c *MockStore_CommandMarkPROpen_Call) Run(run func(s string, n int, n1 int, s1 *string)) *MockStore_CommandMarkPROpen_Call {
+func (_c *MockStore_CommandMarkPROpen_Call) Run(run func(s string, n int, n1 int, s1 *string, fns ...func(gh.ResidualPR) error)) *MockStore_CommandMarkPROpen_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 string
 		if args[0] != nil {
@@ -1002,11 +1010,18 @@ func (_c *MockStore_CommandMarkPROpen_Call) Run(run func(s string, n int, n1 int
 		if args[3] != nil {
 			arg3 = args[3].(*string)
 		}
+		var arg4 []func(gh.ResidualPR) error
+		var variadicArgs []func(gh.ResidualPR) error
+		if len(args) > 4 {
+			variadicArgs = args[4].([]func(gh.ResidualPR) error)
+		}
+		arg4 = variadicArgs
 		run(
 			arg0,
 			arg1,
 			arg2,
 			arg3,
+			arg4...,
 		)
 	})
 	return _c
@@ -1017,7 +1032,7 @@ func (_c *MockStore_CommandMarkPROpen_Call) Return(pMRun *store.PMRun, err error
 	return _c
 }
 
-func (_c *MockStore_CommandMarkPROpen_Call) RunAndReturn(run func(s string, n int, n1 int, s1 *string) (*store.PMRun, error)) *MockStore_CommandMarkPROpen_Call {
+func (_c *MockStore_CommandMarkPROpen_Call) RunAndReturn(run func(s string, n int, n1 int, s1 *string, fns ...func(gh.ResidualPR) error) (*store.PMRun, error)) *MockStore_CommandMarkPROpen_Call {
 	_c.Call.Return(run)
 	return _c
 }

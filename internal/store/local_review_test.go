@@ -2,12 +2,14 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/uuta/sushisoup/internal/basesync"
+	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/gittext"
 	"github.com/uuta/sushisoup/internal/herdr"
 	"github.com/uuta/sushisoup/internal/pmprotocol"
@@ -262,7 +264,7 @@ func TestRewriteReviewLifecycle(t *testing.T) {
 				require.Equal(t, pr.Generation, effects[0].Generation)
 				recovered, err := s.PMRecoverResidualPR(run, effects[0])
 				require.NoError(t, err)
-				require.Zero(t, recovered)
+				require.Nil(t, recovered)
 				require.Error(t, s.PMFinishPR(pr.ID, 8), "filing alone never authorizes a PR")
 				_, err = s.commandMarkPROpen("o/r", 1, 8, id)
 				require.Error(t, err)
@@ -278,7 +280,8 @@ func TestRewriteReviewLifecycle(t *testing.T) {
 				require.NoError(t, s.PMRecordResidualPR(run, pr, 8, section))
 				recovered, err = s.PMRecoverResidualPR(run, pr)
 				require.NoError(t, err)
-				require.Equal(t, 8, recovered)
+				require.Equal(t, 8, recovered.Number)
+				require.Equal(t, section, recovered.Section)
 
 				raw, err := s.RunEvidence(t.Context(), "o/r", 1)
 				require.NoError(t, err)
@@ -289,6 +292,18 @@ func TestRewriteReviewLifecycle(t *testing.T) {
 				_, err = s.commandMarkPROpen("o/r", 1, 9, id)
 				require.Error(t, err, "only the verified PR number is accepted")
 				_, err = s.commandMarkPROpen("o/r", 1, 8, id)
+				require.Error(t, err, "recorded proof alone does not authorize mark-pr-open")
+				_, err = s.commandMarkPROpen("o/r", 1, 8, id, func(proof gh.ResidualPR) error {
+					require.Equal(t, 8, proof.Number)
+					return fmt.Errorf("remote PR changed")
+				})
+				require.ErrorContains(t, err, "remote PR changed")
+				_, err = s.commandMarkPROpen("o/r", 1, 8, id, func(proof gh.ResidualPR) error {
+					require.Equal(t, "o/r", proof.Repository)
+					require.Equal(t, localReviewHead, proof.HeadSHA)
+					require.NotEmpty(t, proof.Section)
+					return nil
+				})
 				require.NoError(t, err)
 			} else {
 				require.NoError(t, s.PMFinishPR(pr.ID, 8))

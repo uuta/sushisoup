@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/pytext"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
@@ -78,7 +79,7 @@ func (s *Store) commandMarkBlocked(repo string, issue int, reason string) (*pyjs
 
 var commandActive = []string{"claimed", "pm_started", "engineering", "reviewing", "fixing", "pr_open", "pr_watching", "ready_to_merge"}
 
-func (s *Store) commandMarkPROpen(repo string, issue, pr int, expected any) (*pyjson.Object, error) {
+func (s *Store) commandMarkPROpen(repo string, issue, pr int, expected any, verify ...func(gh.ResidualPR) error) (*pyjson.Object, error) {
 	if err := validateCommandCoordinates(repo, issue); err != nil {
 		return nil, err
 	}
@@ -100,7 +101,18 @@ func (s *Store) commandMarkPROpen(repo string, issue, pr int, expected any) (*py
 			return nil, err
 		}
 		if step != nil {
-			if err := s.PMFinishPR(pyjson.Str(step.Get("step_execution_id")), pr); err != nil {
+			id := pyjson.Str(step.Get("step_execution_id"))
+			proof, err := residualPRProof(s.conn, id)
+			if err != nil {
+				return nil, err
+			}
+			if proof == nil || proof.Number != pr || len(verify) != 1 || verify[0] == nil {
+				return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "residual PR requires current GitHub verification of the recorded PR")
+			}
+			if err := verify[0](*proof); err != nil {
+				return nil, err
+			}
+			if err := s.PMFinishPR(id, pr); err != nil {
 				return nil, err
 			}
 			return readReviewRun(reviewOne, s.conn, repo, issue)
@@ -307,12 +319,12 @@ func (s *Store) CommandMarkBlocked(repo string, issue int, reason string) (*PMRu
 	return convertRow[PMRun](s.commandMarkBlocked(repo, issue, reason))
 }
 
-func (s *Store) CommandMarkPROpen(repo string, issue, pr int, expected *string) (*PMRun, error) {
+func (s *Store) CommandMarkPROpen(repo string, issue, pr int, expected *string, verify ...func(gh.ResidualPR) error) (*PMRun, error) {
 	var execution any
 	if expected != nil {
 		execution = *expected
 	}
-	return convertRow[PMRun](s.commandMarkPROpen(repo, issue, pr, execution))
+	return convertRow[PMRun](s.commandMarkPROpen(repo, issue, pr, execution, verify...))
 }
 
 func (tx *ReviewTx) ReviewOptions() (json.RawMessage, error) {

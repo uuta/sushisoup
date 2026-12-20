@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/uuta/sushisoup/internal/config"
+	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/gittext"
 	"github.com/uuta/sushisoup/internal/launcher"
 	"github.com/uuta/sushisoup/internal/pathutil"
@@ -131,6 +132,7 @@ func markPR(db Store, o options, issue, pr int, d Dependencies, errout io.Writer
 		return fail(reviewprotocol.NewError(reviewprotocol.ClassAgentRunNotFound, "agent_runs row was not found"))
 	}
 	var expected *string
+	var verify []func(gh.ResidualPR) error
 	if current.PRNumber == nil {
 		verdict := ""
 		gate := func() error {
@@ -170,6 +172,17 @@ func markPR(db Store, o options, issue, pr int, d Dependencies, errout io.Writer
 				return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "current durable review result does not authorize PR creation")
 			}
 			verdict = applied.Status
+			if verdict == "fix_required" {
+				verify = append(verify, func(proof gh.ResidualPR) error {
+					if d.GH == nil {
+						return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "GitHub reader is required to verify the residual PR")
+					}
+					if err := proof.Verify(d.GH.Run, func() (string, error) { return checked(d, tree) }); err != nil {
+						return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, err.Error())
+					}
+					return nil
+				})
+			}
 			expected = &durable.ExecutionID
 			return nil
 		}
@@ -184,7 +197,7 @@ func markPR(db Store, o options, issue, pr int, d Dependencies, errout io.Writer
 			fmt.Fprintln(errout, "pre-PR gate satisfied: DB-authoritative review status 'clean'")
 		}
 	}
-	run, e := db.CommandMarkPROpen(v["repo"], issue, pr, expected)
+	run, e := db.CommandMarkPROpen(v["repo"], issue, pr, expected, verify...)
 	if e != nil {
 		return fail(e)
 	}

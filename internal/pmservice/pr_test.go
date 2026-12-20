@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/uuta/sushisoup/internal/config"
 	"github.com/uuta/sushisoup/internal/gh"
+	"github.com/uuta/sushisoup/internal/pmprotocol"
 	"github.com/uuta/sushisoup/internal/pyjson"
 )
 
@@ -351,7 +352,7 @@ func TestPMPR(t *testing.T) {
 			db.EXPECT().PMFailures("o/r", 1).Return(nil, nil).Once()
 			if name == "residual-replay" {
 				job.Set("effect_state", "applying")
-				db.EXPECT().PMRecoverResidualPR(mock.Anything, mock.Anything).Return(0, nil).Once()
+				db.EXPECT().PMRecoverResidualPR(mock.Anything, mock.Anything).Return(nil, nil).Once()
 			} else {
 				db.EXPECT().PMBeginEffect(passID).Return(fixtureRow[store.PMStep](t, job), nil).Once()
 			}
@@ -413,6 +414,64 @@ func TestPMPR(t *testing.T) {
 			}
 			if gitCount >= 10 && name != "push-timeout" && name != "push-bad-stderr" && name != "existing" && !strings.HasPrefix(name, "existing-") {
 				require.Equal(t, head, setupGit(bare, "rev-parse", "refs/heads/"+branch))
+			}
+		})
+	}
+}
+
+func TestWorkerRevalidatesResidualPRProof(t *testing.T) {
+	for _, scenario := range []string{"current", "closed", "remote-head-moved", "links-removed", "foreign-head", "base-changed", "local-head-moved"} {
+		t.Run(scenario, func(t *testing.T) {
+			root := t.TempDir()
+			git := filepath.Join(root, "git")
+			head := strings.Repeat("a", 40)
+			localHead := head
+			if scenario == "local-head-moved" {
+				localHead = strings.Repeat("b", 40)
+			}
+			require.NoError(t, os.WriteFile(git, []byte("#!/bin/sh\ncase \"$3\" in\ndiff) exit 0;;\nrev-parse) echo "+localHead+";;\nesac\n"), 0700))
+			db, github := NewMockStore(t), NewMockGitHub(t)
+			cfg := config.Repository{WorkspaceRoot: root}
+			run := fixtureRow[store.PMRun](t, passRun())
+			job := fixtureRow[store.PMStep](t, passJob("pr_preparation", "applying"))
+			job.SourceReviewID = passID
+			job.Input = fixtureJSON(t, pyjson.O("review_status", "residual"))
+			job.Result = fixtureJSON(t, pyjson.O("action", "open_pr"))
+			proof := &gh.ResidualPR{Repository: "o/r", Number: 7, HeadSHA: head, HeadBranch: "feat/1", BaseBranch: "main",
+				Section: pmprotocol.ResidualIssueSection([]pmprotocol.ResidualIssueLink{{Number: 44, Title: "Remaining defect"}})}
+			db.EXPECT().PMRecoverResidualPR(run, job).Return(proof, nil).Once()
+			if scenario != "local-head-moved" {
+				body, state, remoteHead, headRepo, base := proof.Section, "open", head, "o/r", "main"
+				switch scenario {
+				case "closed":
+					state = "closed"
+				case "remote-head-moved":
+					remoteHead = strings.Repeat("b", 40)
+				case "links-removed":
+					body = "Closing #1"
+				case "foreign-head":
+					headRepo = "fork/r"
+				case "base-changed":
+					base = "other"
+				}
+				response := fixtureJSON(t, pyjson.O("number", 7, "state", state, "body", body,
+					"head", pyjson.O("sha", remoteHead, "ref", "feat/1", "repo", pyjson.O("full_name", headRepo)),
+					"base", pyjson.O("ref", base, "repo", pyjson.O("full_name", "o/r"))))
+				github.EXPECT().Run([]string{"api", "repos/o/r/pulls/7"}).Return(gh.Result{Out: string(response)}).Once()
+			}
+			if scenario == "current" {
+				db.EXPECT().PMFinishPR(job.ID, 7).Return(nil).Once()
+				db.EXPECT().ReserveObservation(run.Repository, run.Issue, run.Metadata.Generation).Return(nil, nil).Once()
+			}
+			w := worker{db: db, d: Dependencies{Git: git, GH: github}}
+			applied, err := w.apply(cfg, run, job)
+			if scenario == "current" {
+				require.NoError(t, err)
+				require.True(t, applied)
+			} else {
+				require.Error(t, err)
+				require.Equal(t, "residual_pr_revalidation_failed", errorCode(err))
+				require.False(t, applied)
 			}
 		})
 	}

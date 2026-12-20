@@ -76,7 +76,10 @@ The pre-PR budget allows three repair rounds. The first repair patches the
 current candidate. A follow-up finding that the review manager accepted in
 repair-added lines can trigger one rewrite per claim generation. The runner
 closes the bound Herdr workspace, appends a restore commit with the parent
-base tree, and starts a fresh Engineer with the pinned policy. The initial
+base tree, and starts a fresh Engineer with the pinned policy. An interrupted
+restore can resume from its reserved commit after confirming the old workspace
+is closed or absent. An interruption after rotation requires inspection before
+retrying terminal creation or delivery. The initial
 Confirming Review can spend one remaining round on a patch. When a late
 rewrite uses round three, a Confirming Review that needs changes blocks.
 
@@ -90,8 +93,10 @@ with outstanding verification blocks publication, including a review that
 also reports code findings.
 
 `sushisoup mark-pr-open` verifies the exact HEAD and the applied clean result
-or the recorded GitHub proof for the exact PR and all residual issue links. `sushisoup
-run-evidence` lists repair growth, rewrite history, and residual issue URLs
+or revalidates the recorded residual PR against current GitHub state, including
+its open status, repository, branches, reviewed SHA, and all residual issue
+links. Interrupted PR preparation uses the same checks before recording the
+PR as open. `sushisoup run-evidence` lists repair growth, rewrite history, and residual issue URLs
 under each generation's `local_review_events`.
 The command does not send a Slack notification. Ready-to-merge and blocked notifications
 continue through their existing delivery paths.

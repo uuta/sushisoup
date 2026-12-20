@@ -2624,22 +2624,24 @@ func (_c *MockStore_PMRecover_Call) RunAndReturn(run func() error) *MockStore_PM
 }
 
 // PMRecoverResidualPR provides a mock function for the type MockStore
-func (_mock *MockStore) PMRecoverResidualPR(pMRun *store.PMRun, pMStep *store.PMStep) (int, error) {
+func (_mock *MockStore) PMRecoverResidualPR(pMRun *store.PMRun, pMStep *store.PMStep) (*gh.ResidualPR, error) {
 	ret := _mock.Called(pMRun, pMStep)
 
 	if len(ret) == 0 {
 		panic("no return value specified for PMRecoverResidualPR")
 	}
 
-	var r0 int
+	var r0 *gh.ResidualPR
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(*store.PMRun, *store.PMStep) (int, error)); ok {
+	if returnFunc, ok := ret.Get(0).(func(*store.PMRun, *store.PMStep) (*gh.ResidualPR, error)); ok {
 		return returnFunc(pMRun, pMStep)
 	}
-	if returnFunc, ok := ret.Get(0).(func(*store.PMRun, *store.PMStep) int); ok {
+	if returnFunc, ok := ret.Get(0).(func(*store.PMRun, *store.PMStep) *gh.ResidualPR); ok {
 		r0 = returnFunc(pMRun, pMStep)
 	} else {
-		r0 = ret.Get(0).(int)
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*gh.ResidualPR)
+		}
 	}
 	if returnFunc, ok := ret.Get(1).(func(*store.PMRun, *store.PMStep) error); ok {
 		r1 = returnFunc(pMRun, pMStep)
@@ -2679,12 +2681,12 @@ func (_c *MockStore_PMRecoverResidualPR_Call) Run(run func(pMRun *store.PMRun, p
 	return _c
 }
 
-func (_c *MockStore_PMRecoverResidualPR_Call) Return(n int, err error) *MockStore_PMRecoverResidualPR_Call {
-	_c.Call.Return(n, err)
+func (_c *MockStore_PMRecoverResidualPR_Call) Return(residualPR *gh.ResidualPR, err error) *MockStore_PMRecoverResidualPR_Call {
+	_c.Call.Return(residualPR, err)
 	return _c
 }
 
-func (_c *MockStore_PMRecoverResidualPR_Call) RunAndReturn(run func(pMRun *store.PMRun, pMStep *store.PMStep) (int, error)) *MockStore_PMRecoverResidualPR_Call {
+func (_c *MockStore_PMRecoverResidualPR_Call) RunAndReturn(run func(pMRun *store.PMRun, pMStep *store.PMStep) (*gh.ResidualPR, error)) *MockStore_PMRecoverResidualPR_Call {
 	_c.Call.Return(run)
 	return _c
 }

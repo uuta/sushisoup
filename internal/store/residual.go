@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/pmprotocol"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
@@ -59,17 +60,31 @@ WHERE s.step_execution_id=$1 AND r.run_id=$2 AND s.run_generation=$3 AND e.execu
 	return result, err
 }
 
-const residualPRVerified = `EXISTS (SELECT 1 FROM run_events proof
-  WHERE proof.agent_run_id=r.run_id AND proof.generation=s.run_generation
-    AND proof.kind='local_review_residual_pr_verified' AND proof.payload->>'step_id'=s.step_execution_id::text
-    AND proof.payload->>'review_execution_id'=e.execution_id::text AND proof.payload->>'head_sha'=e.head_sha
-    AND proof.payload->>'head_branch'=r.branch_name AND proof.payload->>'base_branch'=r.parent_branch
-    AND proof.payload->>'pr_number'=$2::text)`
+const residualProofCoordinates = `proof.agent_run_id=r.run_id AND proof.generation=s.run_generation
+  AND proof.kind='local_review_residual_pr_verified' AND proof.payload->>'step_id'=s.step_execution_id::text
+  AND proof.payload->>'review_execution_id'=e.execution_id::text AND proof.payload->>'head_sha'=e.head_sha
+  AND proof.payload->>'head_branch'=r.branch_name AND proof.payload->>'base_branch'=r.parent_branch`
 
-// PMRecoverResidualPR reuses a verified PR or continues the filing phase
+const residualPRVerified = `EXISTS (SELECT 1 FROM run_events proof WHERE ` + residualProofCoordinates + `
+  AND proof.payload->>'pr_number'=$2::text)`
+
+func residualPRProof(db reviewDB, step string) (*gh.ResidualPR, error) {
+	return reviewTyped[gh.ResidualPR](db, `SELECT r.repository_full_name AS repository,e.head_sha,
+  r.branch_name AS head_branch,r.parent_branch AS base_branch,
+  proof.payload->'pr_number' AS pr_number,proof.payload->>'residual_issue_section' AS residual_issue_section
+FROM pm_step_executions s JOIN agent_runs r ON r.run_id=s.agent_run_id
+JOIN review_executions e ON e.execution_id=s.source_review_execution_id
+JOIN run_events proof ON `+residualProofCoordinates+`
+WHERE s.step_execution_id=$1 AND s.effect_state='applying'
+  AND s.run_generation::text=r.metadata->>'orchestration_generation'
+  AND r.metadata->>'review_execution_id'=e.execution_id::text
+ORDER BY proof.event_id DESC LIMIT 1`, step)
+}
+
+// PMRecoverResidualPR identifies the PR to revalidate or continues the filing phase
 // in the same claim. Once the PR writer may have started, only verified
 // identity can advance the step. Reservations never authorize a replay.
-func (s *Store) PMRecoverResidualPR(run *PMRun, job *PMStep) (number int, err error) {
+func (s *Store) PMRecoverResidualPR(run *PMRun, job *PMStep) (proof *gh.ResidualPR, err error) {
 	err = s.finiteLocked(run.Repository, run.Issue, func(tx *ReviewTx, current *pyjson.Object) error {
 		stage, e := tx.residualPreparation(current, job)
 		if e != nil {
@@ -83,9 +98,9 @@ AND kind=ANY($4) ORDER BY event_id`, current.Get("run_id"), job.Generation, job.
 			return e
 		}
 		if len(events) > 0 && events[len(events)-1].Get("kind") == RunEventResidualPRVerified {
-			number = int(reviewInt(reviewObject(events[len(events)-1].Get("payload")).Get("pr_number")))
-			if number > 0 {
-				return nil
+			proof, e = residualPRProof(tx.tx, job.ID)
+			if e != nil || proof != nil {
+				return e
 			}
 		}
 		if len(events) != 1 || events[0].Get("kind") != RunEventResidualPRStarted || stage.Get("effect_process_pid") != nil {

@@ -56,7 +56,7 @@ type Store interface {
 	PMFinishSelection(string, int, *store.PMStep, *store.EngineerSessionObservation) error
 	PMFinishTriage(string, int, string, string, json.RawMessage) error
 	PMFinishPR(string, int) error
-	PMRecoverResidualPR(*store.PMRun, *store.PMStep) (int, error)
+	PMRecoverResidualPR(*store.PMRun, *store.PMStep) (*gh.ResidualPR, error)
 	PMRecordResidualPR(*store.PMRun, *store.PMStep, int, string) error
 	PMResidualIssue(*store.PMRun, *store.PMStep, int, string, string) (*store.ResidualIssue, error)
 	PMRewritePlan(*store.PMRun, *store.PMStep) (*store.RewritePlan, error)

@@ -18,7 +18,7 @@ import (
 )
 
 func TestRewriteClosesBeforeFreshHandoff(t *testing.T) {
-	for _, state := range []string{"closed", "absent", "mismatch", "uncertain"} {
+	for _, state := range []string{"closed", "absent", "mismatch", "uncertain", "restart-reserved", "restart-delivery-uncertain"} {
 		t.Run(state, func(t *testing.T) {
 			git, err := exec.LookPath("git")
 			require.NoError(t, err)
@@ -59,10 +59,40 @@ func TestRewriteClosesBeforeFreshHandoff(t *testing.T) {
 			job.Result = fixtureJSON(t, pyjson.O("action", "handoff_engineer", "instructions", "stale PM repair advice"))
 			claimed := *job
 			claimed.EffectState = "applying"
-			db.EXPECT().PMBeginEffect(job.ID).Return(&claimed, nil).Once()
 			plan := &store.RewritePlan{Title: "Claimed title", URL: "https://github.com/o/r/issues/1", Contract: "Claimed contract",
 				InitialBase: base, HeadSHA: head, Defects: []store.RewriteDefect{{Title: "Defect title", Description: "Defect description"}}}
-			db.EXPECT().PMRewritePlan(run, &claimed).Return(plan, nil).Once()
+			effect := &claimed
+			restarting := strings.HasPrefix(state, "restart-")
+			if restarting {
+				job.EffectState = "applying"
+				effect = job
+				gitRunner := basesync.Runner{Git: git, Environment: env}
+				restore, err := gitRunner.RestoreBaseTree(wt, "main", "origin", "feat/1", "main", base, head, job.ID, basesync.RestoreOutcome{}, func(reserved basesync.RestoreOutcome) error {
+					plan.ReservedRestore = reserved
+					return nil
+				})
+				require.NoError(t, err)
+				require.NotEmpty(t, plan.ReservedRestore.RestoreSHA)
+				require.Equal(t, restore.RestoreSHA, g(wt, "rev-parse", "HEAD"))
+				if state == "restart-delivery-uncertain" {
+					plan.RestoreSHA = restore.RestoreSHA
+				}
+			} else {
+				db.EXPECT().PMBeginEffect(job.ID).Return(&claimed, nil).Once()
+			}
+			db.EXPECT().PMRewritePlan(run, effect).Return(plan, nil).Once()
+			if state == "restart-delivery-uncertain" {
+				w := worker{db: db}
+				db.EXPECT().PMBlock(job.ID, mock.Anything, "local_review_rewrite_incomplete", true, (*store.DeliveryReceipt)(nil)).Return(true, nil).Once()
+				applied, err := w.apply(cfg, run, job)
+				require.NoError(t, err)
+				require.True(t, applied)
+				return
+			}
+			closeState := state
+			if restarting {
+				closeState = "absent"
+			}
 			identity, err := run.Binding.Identity()
 			require.NoError(t, err)
 			snapshot := &herdr.WorkspaceSnapshot{}
@@ -71,7 +101,7 @@ func TestRewriteClosesBeforeFreshHandoff(t *testing.T) {
 			if state == "uncertain" {
 				closeErr = fmt.Errorf("workspace close response lost")
 			}
-			closeCall := old.EXPECT().CloseBoundWorkspace(identity, wt, snapshot).Return(state, "fixture close", closeErr).Once().NotBefore(read)
+			closeCall := old.EXPECT().CloseBoundWorkspace(identity, wt, snapshot).Return(closeState, "fixture close", closeErr).Once().NotBefore(read)
 			policy := run.EngineerPolicy()
 			w := worker{db: db, tipsCheckout: root, d: Dependencies{Git: git, Environment: env, NewHerdr: func(session, engine, _ string) (Herdr, error) {
 				require.Equal(t, "codex", engine)
@@ -92,18 +122,26 @@ func TestRewriteClosesBeforeFreshHandoff(t *testing.T) {
 			rotated.Binding = herdr.Binding{}
 			rotated.Metadata.Assignment = nil
 			rotated.Metadata.Delivery = store.DeliveryReceipt{}
-			reserve := db.EXPECT().PMReserveRestore(run, &claimed, mock.Anything).RunAndReturn(func(_ *store.PMRun, _ *store.PMStep, restore basesync.RestoreOutcome) error {
-				require.Equal(t, head, g(wt, "rev-parse", "HEAD"))
-				require.Equal(t, base, restore.BaseSHA)
-				return nil
-			}).Once().NotBefore(closeCall)
-			record := db.EXPECT().PMRecordRewrite(run, &claimed, state, mock.Anything).RunAndReturn(func(_ *store.PMRun, _ *store.PMStep, _ string, restore basesync.RestoreOutcome) (*store.PMRun, error) {
+			previous := closeCall
+			if !restarting {
+				previous = db.EXPECT().PMReserveRestore(run, effect, mock.Anything).RunAndReturn(func(_ *store.PMRun, _ *store.PMStep, restore basesync.RestoreOutcome) error {
+					require.Equal(t, head, g(wt, "rev-parse", "HEAD"))
+					require.Equal(t, base, restore.BaseSHA)
+					return nil
+				}).Once().NotBefore(closeCall)
+			}
+			record := db.EXPECT().PMRecordRewrite(run, effect, closeState, mock.Anything).RunAndReturn(func(_ *store.PMRun, _ *store.PMStep, _ string, restore basesync.RestoreOutcome) (*store.PMRun, error) {
 				require.Equal(t, base, restore.BaseSHA)
 				require.Equal(t, head, g(wt, "rev-parse", "HEAD^"))
 				require.Empty(t, g(wt, "diff", base, "HEAD"))
+				if restarting {
+					require.Equal(t, plan.ReservedRestore, restore)
+				}
+
 				rotated.Rewrite = &store.ReviewRewrite{StepID: job.ID, RestoreSHA: restore.RestoreSHA}
 				return &rotated, nil
-			}).Once().NotBefore(reserve)
+			}).Once()
+			record.NotBefore(previous)
 			newIdentity := herdr.SessionIdentity{Session: "fresh", WorkspaceID: "fresh-ws", PaneID: "fresh-pane", AgentName: "fresh-agent", TerminalID: "fresh-terminal"}
 			open := fresh.EXPECT().Open(wt, root).Return(herdr.Opened{Identity: newIdentity, Created: true}, nil).Once().NotBefore(record)
 			bind := db.EXPECT().PMRecordTerminal(&rotated, job.ID, &newIdentity, mock.Anything).Return(policy, nil).Once().NotBefore(open)
