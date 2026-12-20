@@ -48,7 +48,8 @@ SELECT w.id,w.run_generation,jsonb_build_object(
         FROM run_events event WHERE event.agent_run_id=w.agent_run_id AND event.generation=w.run_generation
           AND event.kind IN ('local_review_growth','local_review_rewrite_authorized','local_review_rewrite',
               'local_review_post_rewrite_fix','local_review_residual_reserved','local_review_residual_filed',
-              'local_review_residual_not_attempted')),'[]'::jsonb),
+              'local_review_residual_not_attempted','local_review_restore_reserved','local_review_residual_pr_started',
+              'local_review_residual_pr_reserved','local_review_residual_pr_verified')),'[]'::jsonb),
     'review_calls',COALESCE((SELECT jsonb_agg(jsonb_build_object('execution_id',e.execution_id,'head_sha',e.head_sha,'event',v.key,'call',v.value) ORDER BY e.generation,v.key)
         FROM review_executions e JOIN engineer_submissions c ON c.submission_id=e.candidate_submission_id
         CROSS JOIN jsonb_each(e.events) v

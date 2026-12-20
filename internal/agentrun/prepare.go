@@ -219,7 +219,7 @@ func prepareCandidate(db Store, a store.EngineerReport, run *store.PMRun, tree s
 			priorVerification = append(priorVerification, older[:min(4, len(older))]...)
 		}
 		reviewBase = priorHead
-		if priorHead == head {
+		if priorHead == head && rewrite == nil {
 			value, exists := priorRequest.Lookup("reviewed_from_sha")
 			if !exists {
 				value = priorRequest.Get("base_sha")

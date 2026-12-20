@@ -38,8 +38,13 @@ func TestRestoreBaseTree(t *testing.T) {
 				require.NoError(t, os.WriteFile(merge, []byte(f.old+"\n"), 0600))
 			}
 			runner, calls := f.loggingRunner()
+			var reserved RestoreOutcome
 			restore := func() (RestoreOutcome, error) {
-				return runner.RestoreBaseTree(f.wt, "develop", "origin", "feat/145", "main", f.old, head, "test-step")
+				return runner.RestoreBaseTree(f.wt, "develop", "origin", "feat/145", "main", f.old, head, "test-step", reserved, func(out RestoreOutcome) error {
+					require.Equal(t, head, f.git(f.wt, "rev-parse", "HEAD"))
+					reserved = out
+					return nil
+				})
 			}
 			out, err := restore()
 			if scenario != "restore" {
@@ -74,4 +79,20 @@ func TestRestoreBaseTree(t *testing.T) {
 			require.Equal(t, 1, writes)
 		})
 	}
+}
+
+func TestRestoreRejectsUnreservedCommit(t *testing.T) {
+	f := newFixture(t, false)
+	require.Equal(t, "merged", f.integrate().Status)
+	head := f.git(f.wt, "rev-parse", "HEAD")
+	forged := f.git(f.wt, "commit-tree", f.old+"^{tree}", "-p", head,
+		"-m", "Restore base tree for local review rewrite fixture", "-m", "Base: "+f.old)
+	f.git(f.wt, "merge", "--ff-only", forged)
+	_, err := f.r.RestoreBaseTree(f.wt, "develop", "origin", "feat/145", "main", f.old, head, "fixture",
+		RestoreOutcome{}, func(RestoreOutcome) error {
+			t.Fatal("moved HEAD must never reserve a restore")
+			return nil
+		})
+	require.ErrorContains(t, err, "HEAD changed")
+	require.Equal(t, forged, f.git(f.wt, "rev-parse", "HEAD"))
 }

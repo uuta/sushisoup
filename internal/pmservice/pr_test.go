@@ -25,7 +25,7 @@ func prRow(head, branch string) string {
 	return `{"number":7,"head":{"repo":{"full_name":"o/r"},"user":{"login":"o"},"ref":"` + branch + `","sha":"` + head + `"},"base":{"ref":"main","repo":{"full_name":"o/r"}}}`
 }
 func TestPMPR(t *testing.T) {
-	for _, name := range []string{"create", "existing", "ambiguous", "mismatch", "discovery-nonzero", "discovery-malformed", "discovery-object-empty", "discovery-object-keys", "discovery-null-repo", "remote-nonzero", "remote-changed", "local-head-missing", "local-head-changed", "wrong-remote", "two-push-urls", "remote-default", "configured-default", "parent-branch", "branch-dash", "branch-plus", "detached", "moved-head", "push-bad-stderr", "create-nonzero", "create-timeout", "create-missing", "create-bad-stdout", "create-unverified", "percent-branch", "existing-bool-number", "existing-string-number", "ls-remote-nonzero", "ls-remote-malformed", "ls-remote-empty", "push-timeout", "local-dirty", "discovery-short-circuit", "discovery-bad-stderr", "remote-bad-stderr", "writer-record-refused", "after-create-mismatch", "residual", "residual-replay", "residual-nonzero", "residual-timeout", "residual-bad-url", "residual-missing"} {
+	for _, name := range []string{"create", "existing", "ambiguous", "mismatch", "discovery-nonzero", "discovery-malformed", "discovery-object-empty", "discovery-object-keys", "discovery-null-repo", "remote-nonzero", "remote-changed", "local-head-missing", "local-head-changed", "wrong-remote", "two-push-urls", "remote-default", "configured-default", "parent-branch", "branch-dash", "branch-plus", "detached", "moved-head", "push-bad-stderr", "create-nonzero", "create-timeout", "create-missing", "create-bad-stdout", "create-unverified", "percent-branch", "existing-bool-number", "existing-string-number", "ls-remote-nonzero", "ls-remote-malformed", "ls-remote-empty", "push-timeout", "local-dirty", "discovery-short-circuit", "discovery-bad-stderr", "remote-bad-stderr", "writer-record-refused", "after-create-mismatch", "residual", "residual-replay", "residual-remote-moved", "residual-nonzero", "residual-timeout", "residual-bad-url", "residual-missing"} {
 		t.Run("pm-pr-"+name, func(t *testing.T) {
 			git, err := exec.LookPath("git")
 			require.NoError(t, err)
@@ -254,10 +254,17 @@ func TestPMPR(t *testing.T) {
 				section := "Residual review findings filed for pre-release triage:\n- #44: Residual defect"
 				body += "\n\n" + section
 				success := name == "residual" || name == "residual-replay"
-				if success {
+				if name == "residual-remote-moved" {
+					gitArgs = append(gitArgs, gitArgs[10:]...)
+					gitCount = len(gitArgs)
+					writer, completeWriter, ghCount = false, false, 2
+					code = "pr_remote_head_changed"
+				} else if success {
 					gitArgs = append(gitArgs, gitArgs[10:]...)
 					gitCount = len(gitArgs)
 					verified.Out = strings.Replace(verified.Out, `{"number":7,`, "{\"number\":7,\"body\":"+strconv.Quote(body)+",", 1)
+					reservePR := db.EXPECT().PMRecordResidualPR(mock.Anything, mock.Anything, 0, "").Return(nil).Once()
+					db.EXPECT().PMRecordResidualPR(mock.Anything, mock.Anything, 7, section).Return(nil).Once().NotBefore(reservePR)
 				} else {
 					writer, completeWriter, ghCount = false, false, 2
 					code = map[string]string{"residual-nonzero": "residual_issue_create_uncertain", "residual-timeout": "residual_issue_create_uncertain",
@@ -277,7 +284,7 @@ func TestPMPR(t *testing.T) {
 					reservation = &filed
 				}
 				reserve := db.EXPECT().PMResidualIssue(mock.Anything, mock.Anything, 0, "", "").Return(reservation, nil).Once()
-				if name == "residual" {
+				if name == "residual" || name == "residual-remote-moved" {
 					db.EXPECT().PMResidualIssue(mock.Anything, mock.Anything, 0, store.RunEventResidualFiled, address).Return(&filed, nil).Once().NotBefore(reserve)
 				}
 				if name == "residual-missing" {
@@ -301,6 +308,13 @@ func TestPMPR(t *testing.T) {
 						require.True(t, os.IsNotExist(err))
 					}
 				}).Return(remote).Once().NotBefore(previousGH)
+			}
+			if name == "residual" || name == "residual-replay" || name == "residual-remote-moved" {
+				after := remote
+				if name == "residual-remote-moved" {
+					after.Out = strings.Repeat("f", 40)
+				}
+				previousGH = g.EXPECT().Run([]string{"api", "repos/o/r/commits/" + remoteBranch, "--jq", ".sha"}).Return(after).Once().NotBefore(previousGH)
 			}
 			if ghCount > 2 {
 				g.EXPECT().Run(discoverArgs).Return(verified).Once().NotBefore(previousGH)
@@ -335,8 +349,13 @@ func TestPMPR(t *testing.T) {
 			db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, run), nil).Times(2)
 			db.EXPECT().CommandCurrentResult("o/r", 1).Return(nil, nil).Once()
 			db.EXPECT().PMFailures("o/r", 1).Return(nil, nil).Once()
+			if name == "residual-replay" {
+				job.Set("effect_state", "applying")
+				db.EXPECT().PMRecoverResidualPR(mock.Anything, mock.Anything).Return(0, nil).Once()
+			} else {
+				db.EXPECT().PMBeginEffect(passID).Return(fixtureRow[store.PMStep](t, job), nil).Once()
+			}
 			db.EXPECT().PMEffects("o/r", 1).Return(fixtureRows[store.PMStep](t, []*pyjson.Object{job}), nil).Once()
-			db.EXPECT().PMBeginEffect(passID).Return(fixtureRow[store.PMStep](t, job), nil).Once()
 			if code == "" {
 				db.EXPECT().PMFinishPR(passID, number).Return(nil).Once()
 				var reserved *pyjson.Object

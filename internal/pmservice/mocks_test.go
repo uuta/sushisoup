@@ -2350,6 +2350,75 @@ func (_c *MockStore_PMRecordProcess_Call) RunAndReturn(run func(s string, s1 str
 	return _c
 }
 
+// PMRecordResidualPR provides a mock function for the type MockStore
+func (_mock *MockStore) PMRecordResidualPR(pMRun *store.PMRun, pMStep *store.PMStep, n int, s string) error {
+	ret := _mock.Called(pMRun, pMStep, n, s)
+
+	if len(ret) == 0 {
+		panic("no return value specified for PMRecordResidualPR")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(*store.PMRun, *store.PMStep, int, string) error); ok {
+		r0 = returnFunc(pMRun, pMStep, n, s)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockStore_PMRecordResidualPR_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'PMRecordResidualPR'
+type MockStore_PMRecordResidualPR_Call struct {
+	*mock.Call
+}
+
+// PMRecordResidualPR is a helper method to define mock.On call
+//   - pMRun *store.PMRun
+//   - pMStep *store.PMStep
+//   - n int
+//   - s string
+func (_e *MockStore_Expecter) PMRecordResidualPR(pMRun any, pMStep any, n any, s any) *MockStore_PMRecordResidualPR_Call {
+	return &MockStore_PMRecordResidualPR_Call{Call: _e.mock.On("PMRecordResidualPR", pMRun, pMStep, n, s)}
+}
+
+func (_c *MockStore_PMRecordResidualPR_Call) Run(run func(pMRun *store.PMRun, pMStep *store.PMStep, n int, s string)) *MockStore_PMRecordResidualPR_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 *store.PMRun
+		if args[0] != nil {
+			arg0 = args[0].(*store.PMRun)
+		}
+		var arg1 *store.PMStep
+		if args[1] != nil {
+			arg1 = args[1].(*store.PMStep)
+		}
+		var arg2 int
+		if args[2] != nil {
+			arg2 = args[2].(int)
+		}
+		var arg3 string
+		if args[3] != nil {
+			arg3 = args[3].(string)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+		)
+	})
+	return _c
+}
+
+func (_c *MockStore_PMRecordResidualPR_Call) Return(err error) *MockStore_PMRecordResidualPR_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockStore_PMRecordResidualPR_Call) RunAndReturn(run func(pMRun *store.PMRun, pMStep *store.PMStep, n int, s string) error) *MockStore_PMRecordResidualPR_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // PMRecordRewrite provides a mock function for the type MockStore
 func (_mock *MockStore) PMRecordRewrite(pMRun *store.PMRun, pMStep *store.PMStep, s string, restoreOutcome basesync.RestoreOutcome) (*store.PMRun, error) {
 	ret := _mock.Called(pMRun, pMStep, s, restoreOutcome)
@@ -2550,6 +2619,135 @@ func (_c *MockStore_PMRecover_Call) Return(err error) *MockStore_PMRecover_Call 
 }
 
 func (_c *MockStore_PMRecover_Call) RunAndReturn(run func() error) *MockStore_PMRecover_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// PMRecoverResidualPR provides a mock function for the type MockStore
+func (_mock *MockStore) PMRecoverResidualPR(pMRun *store.PMRun, pMStep *store.PMStep) (int, error) {
+	ret := _mock.Called(pMRun, pMStep)
+
+	if len(ret) == 0 {
+		panic("no return value specified for PMRecoverResidualPR")
+	}
+
+	var r0 int
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(*store.PMRun, *store.PMStep) (int, error)); ok {
+		return returnFunc(pMRun, pMStep)
+	}
+	if returnFunc, ok := ret.Get(0).(func(*store.PMRun, *store.PMStep) int); ok {
+		r0 = returnFunc(pMRun, pMStep)
+	} else {
+		r0 = ret.Get(0).(int)
+	}
+	if returnFunc, ok := ret.Get(1).(func(*store.PMRun, *store.PMStep) error); ok {
+		r1 = returnFunc(pMRun, pMStep)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockStore_PMRecoverResidualPR_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'PMRecoverResidualPR'
+type MockStore_PMRecoverResidualPR_Call struct {
+	*mock.Call
+}
+
+// PMRecoverResidualPR is a helper method to define mock.On call
+//   - pMRun *store.PMRun
+//   - pMStep *store.PMStep
+func (_e *MockStore_Expecter) PMRecoverResidualPR(pMRun any, pMStep any) *MockStore_PMRecoverResidualPR_Call {
+	return &MockStore_PMRecoverResidualPR_Call{Call: _e.mock.On("PMRecoverResidualPR", pMRun, pMStep)}
+}
+
+func (_c *MockStore_PMRecoverResidualPR_Call) Run(run func(pMRun *store.PMRun, pMStep *store.PMStep)) *MockStore_PMRecoverResidualPR_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 *store.PMRun
+		if args[0] != nil {
+			arg0 = args[0].(*store.PMRun)
+		}
+		var arg1 *store.PMStep
+		if args[1] != nil {
+			arg1 = args[1].(*store.PMStep)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockStore_PMRecoverResidualPR_Call) Return(n int, err error) *MockStore_PMRecoverResidualPR_Call {
+	_c.Call.Return(n, err)
+	return _c
+}
+
+func (_c *MockStore_PMRecoverResidualPR_Call) RunAndReturn(run func(pMRun *store.PMRun, pMStep *store.PMStep) (int, error)) *MockStore_PMRecoverResidualPR_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// PMReserveRestore provides a mock function for the type MockStore
+func (_mock *MockStore) PMReserveRestore(pMRun *store.PMRun, pMStep *store.PMStep, restoreOutcome basesync.RestoreOutcome) error {
+	ret := _mock.Called(pMRun, pMStep, restoreOutcome)
+
+	if len(ret) == 0 {
+		panic("no return value specified for PMReserveRestore")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(*store.PMRun, *store.PMStep, basesync.RestoreOutcome) error); ok {
+		r0 = returnFunc(pMRun, pMStep, restoreOutcome)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockStore_PMReserveRestore_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'PMReserveRestore'
+type MockStore_PMReserveRestore_Call struct {
+	*mock.Call
+}
+
+// PMReserveRestore is a helper method to define mock.On call
+//   - pMRun *store.PMRun
+//   - pMStep *store.PMStep
+//   - restoreOutcome basesync.RestoreOutcome
+func (_e *MockStore_Expecter) PMReserveRestore(pMRun any, pMStep any, restoreOutcome any) *MockStore_PMReserveRestore_Call {
+	return &MockStore_PMReserveRestore_Call{Call: _e.mock.On("PMReserveRestore", pMRun, pMStep, restoreOutcome)}
+}
+
+func (_c *MockStore_PMReserveRestore_Call) Run(run func(pMRun *store.PMRun, pMStep *store.PMStep, restoreOutcome basesync.RestoreOutcome)) *MockStore_PMReserveRestore_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 *store.PMRun
+		if args[0] != nil {
+			arg0 = args[0].(*store.PMRun)
+		}
+		var arg1 *store.PMStep
+		if args[1] != nil {
+			arg1 = args[1].(*store.PMStep)
+		}
+		var arg2 basesync.RestoreOutcome
+		if args[2] != nil {
+			arg2 = args[2].(basesync.RestoreOutcome)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockStore_PMReserveRestore_Call) Return(err error) *MockStore_PMReserveRestore_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockStore_PMReserveRestore_Call) RunAndReturn(run func(pMRun *store.PMRun, pMStep *store.PMStep, restoreOutcome basesync.RestoreOutcome) error) *MockStore_PMReserveRestore_Call {
 	_c.Call.Return(run)
 	return _c
 }

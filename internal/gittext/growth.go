@@ -40,7 +40,7 @@ var citedRange = regexp.MustCompile(`(?:[\x22\x60]([^\x22\x60\r\n]+?)[\x22\x60]?
 // retain null counts. With zero context, each hunk's new side is all additions.
 func MeasureRepairGrowth(ctx context.Context, program string, env []string, tree, first, head string, locations []string) (RepairGrowth, error) {
 	git := func(options ...string) (string, error) {
-		args := append([]string{"diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color"}, options...)
+		args := append([]string{"diff", "--no-ext-diff", "--no-textconv", "--find-renames", "--no-color"}, options...)
 		return textContext(ctx, program, env, tree, append(args, first, head, "--")...)
 	}
 	out := RepairGrowth{Files: []FileGrowth{}, Findings: []FindingGrowth{}}
@@ -49,15 +49,22 @@ func MeasureRepairGrowth(ctx context.Context, program string, env []string, tree
 		return out, err
 	}
 	index := map[string]int{}
-	for row := range strings.SplitSeq(strings.TrimSuffix(stats, "\x00"), "\x00") {
-		if row == "" {
-			continue
-		}
-		fields := strings.SplitN(row, "\t", 3)
+	rows := strings.Split(strings.TrimSuffix(stats, "\x00"), "\x00")
+	for i := 0; i < len(rows) && rows[i] != ""; i++ {
+		fields := strings.SplitN(rows[i], "\t", 3)
 		if len(fields) != 3 {
 			return out, fmt.Errorf("invalid repair growth numstat entry")
 		}
-		file := FileGrowth{Path: fields[2], AddedLines: []LineRange{}}
+		path := fields[2]
+		if path == "" {
+			// With -z, a rename has an empty path field followed by both names.
+			if i+2 >= len(rows) || rows[i+1] == "" || rows[i+2] == "" {
+				return out, fmt.Errorf("invalid repair growth rename entry")
+			}
+			path = rows[i+2]
+			i += 2
+		}
+		file := FileGrowth{Path: path, AddedLines: []LineRange{}}
 		if fields[0] != "-" || fields[1] != "-" {
 			a, aErr := strconv.Atoi(fields[0])
 			d, dErr := strconv.Atoi(fields[1])
@@ -114,13 +121,18 @@ func MeasureRepairGrowth(ctx context.Context, program string, env []string, tree
 			out.Files[i].AddedLines = append(out.Files[i].AddedLines, LineRange{start, start + count - 1})
 		}
 	}
+	tracked, err := textContext(ctx, program, env, tree, "ls-tree", "-r", "--name-only", "-z", head, "--")
+	if err != nil {
+		return out, err
+	}
+	paths := strings.Split(strings.TrimSuffix(tracked, "\x00"), "\x00")
 	for i, location := range locations {
-		out.Findings = append(out.Findings, FindingGrowth{i, location, inAddedLines(location, out.Files, index)})
+		out.Findings = append(out.Findings, FindingGrowth{i, location, inAddedLines(location, out.Files, index, paths)})
 	}
 	return out, nil
 }
 
-func inAddedLines(location string, files []FileGrowth, index map[string]int) *bool {
+func inAddedLines(location string, files []FileGrowth, index map[string]int, tracked []string) *bool {
 	citation := citedRange.FindStringSubmatch(location)
 	if citation == nil {
 		return nil
@@ -141,16 +153,19 @@ func inAddedLines(location string, files []FileGrowth, index map[string]int) *bo
 		path = citation[2]
 	}
 	cited := strings.TrimPrefix(path, "./")
-	i, exact := index[cited]
-	if !exact {
-		i = -1
-		for j, file := range files {
-			if strings.HasSuffix(cited, "/"+file.Path) && (i < 0 || len(file.Path) > len(files[i].Path)) {
-				i = j
-			}
+	// Resolve against the candidate tree before checking growth. A tracked but
+	// unchanged path may match a shorter suffix belonging to a different file.
+	match := ""
+	for _, path := range tracked {
+		if path == cited {
+			match = path
+			break
+		}
+		if len(path) > len(match) && strings.HasSuffix(cited, "/"+path) {
+			match = path
 		}
 	}
-	if i >= 0 {
+	if i, found := index[match]; found {
 		for _, added := range files[i].AddedLines {
 			if start <= added.End && added.Start <= end {
 				return new(true)

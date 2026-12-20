@@ -92,13 +92,18 @@ func TestRewriteClosesBeforeFreshHandoff(t *testing.T) {
 			rotated.Binding = herdr.Binding{}
 			rotated.Metadata.Assignment = nil
 			rotated.Metadata.Delivery = store.DeliveryReceipt{}
+			reserve := db.EXPECT().PMReserveRestore(run, &claimed, mock.Anything).RunAndReturn(func(_ *store.PMRun, _ *store.PMStep, restore basesync.RestoreOutcome) error {
+				require.Equal(t, head, g(wt, "rev-parse", "HEAD"))
+				require.Equal(t, base, restore.BaseSHA)
+				return nil
+			}).Once().NotBefore(closeCall)
 			record := db.EXPECT().PMRecordRewrite(run, &claimed, state, mock.Anything).RunAndReturn(func(_ *store.PMRun, _ *store.PMStep, _ string, restore basesync.RestoreOutcome) (*store.PMRun, error) {
 				require.Equal(t, base, restore.BaseSHA)
 				require.Equal(t, head, g(wt, "rev-parse", "HEAD^"))
 				require.Empty(t, g(wt, "diff", base, "HEAD"))
 				rotated.Rewrite = &store.ReviewRewrite{StepID: job.ID, RestoreSHA: restore.RestoreSHA}
 				return &rotated, nil
-			}).Once().NotBefore(closeCall)
+			}).Once().NotBefore(reserve)
 			newIdentity := herdr.SessionIdentity{Session: "fresh", WorkspaceID: "fresh-ws", PaneID: "fresh-pane", AgentName: "fresh-agent", TerminalID: "fresh-terminal"}
 			open := fresh.EXPECT().Open(wt, root).Return(herdr.Opened{Identity: newIdentity, Created: true}, nil).Once().NotBefore(record)
 			bind := db.EXPECT().PMRecordTerminal(&rotated, job.ID, &newIdentity, mock.Anything).Return(policy, nil).Once().NotBefore(open)

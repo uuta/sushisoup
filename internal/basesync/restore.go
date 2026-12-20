@@ -19,7 +19,7 @@ var commitID = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 // RestoreBaseTree discards the reviewed implementation with one forward
 // commit. Git's fast-forward updates the branch and tracked worktree together,
 // with its own index and overwrite checks after the snapshot/refusal preflight.
-func (w *Runner) RestoreBaseTree(wt, parent, remote, branch, managed, initial, reviewed, step string) (out RestoreOutcome, err error) {
+func (w *Runner) RestoreBaseTree(wt, parent, remote, branch, managed, initial, reviewed, step string, reserved RestoreOutcome, reserve func(RestoreOutcome) error) (out RestoreOutcome, err error) {
 	if !issueFeature.MatchString(branch) || !commitID.MatchString(initial) || !commitID.MatchString(reviewed) {
 		return out, baseError("base restore requires the issue branch and exact assignment and reviewed commits")
 	}
@@ -41,21 +41,25 @@ func (w *Runner) RestoreBaseTree(wt, parent, remote, branch, managed, initial, r
 		return out, err
 	}
 	message := "Restore base tree for local review rewrite " + step
-	base := ""
-	if head != reviewed {
-		// On retry after a completed advance, use the original base even if
-		// the remote-tracking ref advanced since that attempt.
-		record, e := w.ok(wt, "checking prior restore", "show", "-s", "--format=%P%n%s%n%b", head)
-		if e != nil {
+	base, restore := reserved.BaseSHA, reserved.RestoreSHA
+	if head != reviewed && head != restore {
+		return out, baseError("feature HEAD changed after the review authorized the base restore")
+	}
+	if restore != "" {
+		if !commitID.MatchString(base) || !commitID.MatchString(restore) {
+			return out, baseError("invalid reserved base restore coordinates")
+		}
+		if restore != reviewed {
+			parent, e := w.ok(wt, "verifying reserved restore parent", "show", "-s", "--format=%P", restore)
+			if e != nil {
+				return out, e
+			}
+			if parent != reviewed {
+				return out, baseError("reserved base restore does not descend directly from the reviewed commit")
+			}
+		}
+		if _, e := w.ok(wt, "verifying reserved restore tree", "diff", "--quiet", base, restore, "--"); e != nil {
 			return out, e
-		}
-		lines := strings.Split(record, "\n")
-		if len(lines) != 3 || lines[0] != reviewed || lines[1] != message || !strings.HasPrefix(lines[2], "Base: ") {
-			return out, baseError("feature HEAD changed after the review authorized the base restore")
-		}
-		base = strings.TrimPrefix(lines[2], "Base: ")
-		if !commitID.MatchString(base) {
-			return out, baseError("recorded restore has no valid base commit")
 		}
 	} else {
 		base, err = w.ok(wt, "finding the parent merge base", "merge-base", reviewed, target.FetchedSHA)
@@ -132,12 +136,20 @@ func (w *Runner) RestoreBaseTree(wt, parent, remote, branch, managed, initial, r
 		}
 		return out, baseError(fmt.Sprintf("base restore would affect staged or local paths %q (snapshot %q)", paths, snapshot))
 	}
-	if len(changed) == 0 {
-		return RestoreOutcome{base, head}, nil
+	if restore == "" {
+		restore = reviewed
+		if len(changed) != 0 {
+			restore, err = w.ok(wt, "creating the forward base restore commit", "-c", "user.name=sushisoup", "-c", "user.email=sushisoup@users.noreply.github.com", "commit-tree", base+"^{tree}", "-p", reviewed, "-m", message, "-m", "Base: "+base)
+			if err != nil {
+				return out, err
+			}
+		}
+		if err = reserve(RestoreOutcome{base, restore}); err != nil {
+			return out, err
+		}
 	}
-	restore, err := w.ok(wt, "creating the forward base restore commit", "-c", "user.name=sushisoup", "-c", "user.email=sushisoup@users.noreply.github.com", "commit-tree", base+"^{tree}", "-p", reviewed, "-m", message, "-m", "Base: "+base)
-	if err != nil {
-		return out, err
+	if head == restore {
+		return RestoreOutcome{base, restore}, nil
 	}
 	current, err := w.currentBranch(wt)
 	if err != nil {

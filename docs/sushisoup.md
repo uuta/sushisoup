@@ -83,12 +83,14 @@ rewrite uses round three, a Confirming Review that needs changes blocks.
 A Final Review after that patch can authorize a PR with residual code findings.
 The runner files each finding as a GitHub issue labeled `release-blocker`,
 omits `status:ready`, and includes the issue links in the PR body. A failed or
-uncertain issue write blocks publication. Inspect the issue tracker and the
-generation's filing reservations before resuming. A Final Review blocked on
-verification also blocks publication.
+uncertain issue write blocks publication. On a service restart during filing,
+the same preparation step reuses confirmed issue numbers. An unresolved issue
+or PR writer reservation requires inspection before resuming. A Final Review
+with outstanding verification blocks publication, including a review that
+also reports code findings.
 
 `sushisoup mark-pr-open` verifies the exact HEAD and the applied clean result
-or the fully filed Final Review authorization from the DB. `sushisoup
+or the recorded GitHub proof for the exact PR and all residual issue links. `sushisoup
 run-evidence` lists repair growth, rewrite history, and residual issue URLs
 under each generation's `local_review_events`.
 The command does not send a Slack notification. Ready-to-merge and blocked notifications

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/uuta/sushisoup/internal/pmprotocol"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
 )
@@ -36,11 +37,9 @@ func ResidualIssueNumber(repo, address string) (int, error) {
 	return 0, fmt.Errorf("GitHub issue writer did not return an issue URL in %s", repo)
 }
 
-// PMResidualIssue reserves one finding before process startup, or records its
-// verified issue URL. A reservation without an outcome requires inspection.
-func (s *Store) PMResidualIssue(run *PMRun, job *PMStep, index int, outcome, address string) (finding *ResidualIssue, err error) {
-	err = s.finiteLocked(run.Repository, run.Issue, func(tx *ReviewTx, current *pyjson.Object) error {
-		result, e := reviewOne(tx.tx, `SELECT e.execution_id
+func (tx *ReviewTx) residualPreparation(current *pyjson.Object, job *PMStep) (*pyjson.Object, error) {
+	result, err := reviewOne(tx.tx, `SELECT e.head_sha,r.branch_name,r.parent_branch,s.effect_process_pid,
+  `+residualIssuesFiled+` AS all_filed, s.effect_process_completed_at
 FROM pm_step_executions s JOIN agent_runs r ON r.run_id=s.agent_run_id
 JOIN pm_step_executions parent ON parent.step_execution_id=s.parent_step_execution_id
 JOIN review_executions e ON e.execution_id=s.source_review_execution_id
@@ -54,12 +53,124 @@ WHERE s.step_execution_id=$1 AND r.run_id=$2 AND s.run_generation=$3 AND e.execu
   AND r.metadata->>'review_execution_id'=e.execution_id::text AND e.agent_run_id=r.run_id AND e.state='completed'
   AND e.head_sha=s.input->>'head_sha' AND rr.next_step='open_pr' AND rr.applied_at IS NOT NULL
   AND `+residualReview, job.ID, current.Get("run_id"), job.Generation, job.SourceReviewID)
+	if result == nil && err == nil {
+		err = reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "residual PR preparation authorization changed")
+	}
+	return result, err
+}
+
+const residualPRVerified = `EXISTS (SELECT 1 FROM run_events proof
+  WHERE proof.agent_run_id=r.run_id AND proof.generation=s.run_generation
+    AND proof.kind='local_review_residual_pr_verified' AND proof.payload->>'step_id'=s.step_execution_id::text
+    AND proof.payload->>'review_execution_id'=e.execution_id::text AND proof.payload->>'head_sha'=e.head_sha
+    AND proof.payload->>'head_branch'=r.branch_name AND proof.payload->>'base_branch'=r.parent_branch
+    AND proof.payload->>'pr_number'=$2::text)`
+
+// PMRecoverResidualPR reuses a verified PR or continues the filing phase
+// in the same claim. Once the PR writer may have started, only verified
+// identity can advance the step. Reservations never authorize a replay.
+func (s *Store) PMRecoverResidualPR(run *PMRun, job *PMStep) (number int, err error) {
+	err = s.finiteLocked(run.Repository, run.Issue, func(tx *ReviewTx, current *pyjson.Object) error {
+		stage, e := tx.residualPreparation(current, job)
 		if e != nil {
 			return e
 		}
-		if result == nil {
-			return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "residual finding filing authorization changed")
+		events, e := reviewAll(tx.tx, `SELECT kind,payload FROM run_events
+WHERE agent_run_id=$1 AND generation=$2 AND payload->>'step_id'=$3
+AND kind=ANY($4) ORDER BY event_id`, current.Get("run_id"), job.Generation, job.ID, []string{
+			RunEventResidualPRStarted, RunEventResidualPRReserved, RunEventResidualPRVerified})
+		if e != nil {
+			return e
 		}
+		if len(events) > 0 && events[len(events)-1].Get("kind") == RunEventResidualPRVerified {
+			number = int(reviewInt(reviewObject(events[len(events)-1].Get("payload")).Get("pr_number")))
+			if number > 0 {
+				return nil
+			}
+		}
+		if len(events) != 1 || events[0].Get("kind") != RunEventResidualPRStarted || stage.Get("effect_process_pid") != nil {
+			return &reviewprotocol.Error{Code: "residual_pr_writer_unresolved", Uncertain: true}
+		}
+		pending, e := reviewOne(tx.tx, `SELECT kind FROM (
+  SELECT DISTINCT ON (payload->>'finding_index') kind FROM run_events
+  WHERE agent_run_id=$1 AND generation=$2 AND payload->>'review_execution_id'=$3 AND kind=ANY($4)
+  ORDER BY payload->>'finding_index',event_id DESC
+) outcomes WHERE kind<>$5 ORDER BY (kind=$6) DESC LIMIT 1`, current.Get("run_id"), job.Generation, job.SourceReviewID,
+			[]string{RunEventResidualReserved, RunEventResidualFiled, RunEventResidualNotAttempted},
+			RunEventResidualFiled, RunEventResidualReserved)
+		if e != nil {
+			return e
+		}
+		switch reviewObject(pending).Get("kind") {
+		case RunEventResidualReserved:
+			return &reviewprotocol.Error{Code: "residual_issue_reservation_unresolved", Uncertain: true}
+		case RunEventResidualNotAttempted:
+			return &reviewprotocol.Error{Code: "residual_issue_not_attempted"}
+		}
+		return nil
+	})
+	return
+}
+
+func (s *Store) PMRecordResidualPR(run *PMRun, job *PMStep, number int, section string) error {
+	return s.finiteLocked(run.Repository, run.Issue, func(tx *ReviewTx, current *pyjson.Object) error {
+		stage, err := tx.residualPreparation(current, job)
+		if err != nil {
+			return err
+		}
+		if stage.Get("all_filed") != true {
+			return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "residual PR requires all accepted findings to be filed")
+		}
+		latest, err := reviewOne(tx.tx, `SELECT kind,payload FROM run_events
+WHERE agent_run_id=$1 AND generation=$2 AND payload->>'step_id'=$3 AND kind=ANY($4)
+ORDER BY event_id DESC LIMIT 1`, current.Get("run_id"), job.Generation, job.ID,
+			[]string{RunEventResidualPRStarted, RunEventResidualPRReserved, RunEventResidualPRVerified})
+		if err != nil {
+			return err
+		}
+		kind := reviewObject(latest).Get("kind")
+		payload := pyjson.O("step_id", job.ID, "review_execution_id", job.SourceReviewID, "head_sha", stage.Get("head_sha"),
+			"head_branch", stage.Get("branch_name"), "base_branch", stage.Get("parent_branch"))
+		if number == 0 && kind == RunEventResidualPRStarted && stage.Get("effect_process_pid") == nil {
+			return tx.localReviewEvent(current, RunEventResidualPRReserved, payload)
+		}
+		if number < 1 || !reviewMember(kind, RunEventResidualPRStarted, RunEventResidualPRReserved) ||
+			(kind == RunEventResidualPRReserved && stage.Get("effect_process_completed_at") == nil) {
+			return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "residual PR writer or verification fence changed")
+		}
+		rows, err := reviewAll(tx.tx, `SELECT f.payload->>'issue_number' AS issue_number,d.result_title FROM review_finding_dispositions d
+JOIN run_events f ON f.agent_run_id=$1 AND f.generation=$2 AND f.kind=$3
+ AND f.payload->>'review_execution_id'=d.execution_id::text AND f.payload->>'finding_index'=d.finding_ordinal::text
+WHERE d.execution_id=$4 AND d.disposition='accepted_must_fix' ORDER BY d.finding_ordinal`,
+			current.Get("run_id"), job.Generation, RunEventResidualFiled, job.SourceReviewID)
+		if err != nil {
+			return err
+		}
+		links := make([]pmprotocol.ResidualIssueLink, 0, len(rows))
+		for _, row := range rows {
+			n, err := strconv.Atoi(pyjson.Str(row.Get("issue_number")))
+			if err != nil {
+				return err
+			}
+			links = append(links, pmprotocol.ResidualIssueLink{Number: n, Title: pyjson.Str(row.Get("result_title"))})
+		}
+		if len(links) == 0 || section != pmprotocol.ResidualIssueSection(links) {
+			return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "verified PR residual links do not match the durable filings")
+		}
+		payload.Set("pr_number", number)
+		payload.Set("residual_issue_section", section)
+		return tx.localReviewEvent(current, RunEventResidualPRVerified, payload)
+	})
+}
+
+// PMResidualIssue reserves one finding before process startup, or records its
+// verified issue URL. A reservation without an outcome requires inspection.
+func (s *Store) PMResidualIssue(run *PMRun, job *PMStep, index int, outcome, address string) (finding *ResidualIssue, err error) {
+	err = s.finiteLocked(run.Repository, run.Issue, func(tx *ReviewTx, current *pyjson.Object) error {
+		if _, e := tx.residualPreparation(current, job); e != nil {
+			return e
+		}
+		var e error
 		finding, e = reviewTyped[ResidualIssue](tx.tx, `SELECT result_title AS title,result_location AS location,
   result_severity AS severity,result_description AS description,result_evidence AS evidence,result_contract AS contract
 FROM review_finding_dispositions WHERE execution_id=$1 AND disposition='accepted_must_fix' AND finding_ordinal=$2`, job.SourceReviewID, index)

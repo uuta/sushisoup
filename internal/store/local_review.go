@@ -1,6 +1,8 @@
 package store
 
 import (
+	"slices"
+
 	"github.com/uuta/sushisoup/internal/gittext"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
@@ -72,7 +74,7 @@ const postRewriteCandidate = `EXISTS (
     AND p.payload->>'rewrite_step_id'=w.payload->>'step_id')`
 
 const finalRewriteReview = `EXISTS (SELECT 1 FROM run_events w WHERE ` + rewriteForRun + ` AND ` + postRewriteCandidate + `)`
-const residualReview = `(rr.status='fix_required' AND rr.review_mode='follow_up' AND ` + finalRewriteReview + ` AND EXISTS (
+const residualReview = `(rr.status='fix_required' AND rr.review_mode='follow_up' AND NOT EXISTS (SELECT 1 FROM review_result_verifications v WHERE v.execution_id=e.execution_id AND v.verification='` + reviewprotocol.VerificationFollowup + `') AND ` + finalRewriteReview + ` AND EXISTS (
   SELECT 1 FROM review_finding_dispositions d WHERE d.execution_id=e.execution_id AND d.disposition='accepted_must_fix'))`
 const residualIssuesFiled = `NOT EXISTS (
   SELECT 1 FROM review_finding_dispositions d
@@ -89,7 +91,6 @@ const residualIssuesFiled = `NOT EXISTS (
             AND reserved.payload->>'review_execution_id'=f.payload->>'review_execution_id'
             AND reserved.payload->>'finding_index'=f.payload->>'finding_index'
             AND reserved.payload->>'step_id'=f.payload->>'step_id')))`
-const prReviewAuthorized = `(rr.status='clean' OR (` + residualReview + ` AND ` + residualIssuesFiled + `))`
 
 func (tx *ReviewTx) decideLocalReview(run, result, doc *pyjson.Object, used int64, measure MeasureReviewGrowth) (next, status string, rounds int64, reason any, err error) {
 	id := result.Get("execution_id")
@@ -112,10 +113,11 @@ func (tx *ReviewTx) decideLocalReview(run, result, doc *pyjson.Object, used int6
 	}
 	verdict := result.Get("result_status")
 	repairable := reviewprotocol.RequiresEngineerFollowup(verdict, doc.Get("blocker_kind"))
+	verificationGap := slices.Contains(reviewArray(doc.Get("verification")), any(reviewprotocol.VerificationFollowup))
 	switch {
 	case verdict == "clean":
 		return "open_pr", "reviewing", used, nil, nil
-	case rewrite != nil && rewrite.Get("final") == true && verdict == "fix_required" && result.Get("review_mode") == "follow_up" && len(reviewArray(doc.Get("must_fix"))) > 0:
+	case rewrite != nil && rewrite.Get("final") == true && verdict == "fix_required" && result.Get("review_mode") == "follow_up" && !verificationGap && len(reviewArray(doc.Get("must_fix"))) > 0:
 		return "open_pr", "reviewing", used, nil, nil
 	case rewrite != nil && rewrite.Get("confirming") != true:
 		reason = "local review is blocked after the post-rewrite fix"

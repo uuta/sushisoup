@@ -117,7 +117,7 @@ func (s *Store) commandMarkPROpen(repo string, issue, pr int, expected any) (*py
 	}
 	sql := "UPDATE agent_runs SET pr_number=COALESCE($1,pr_number)," + transitionAssignment("agent_runs.status", "'pr_open'") + ",pr_review_fix_rounds=pr_review_fix_rounds+0,block_reason=NULL,locked_by=locked_by,lease_until=lease_until,metadata=metadata || $2::jsonb WHERE repository_full_name=$3 AND github_issue_number=$4 AND status=ANY($5) AND ($6::text IS NULL OR metadata->>'review_execution_id'=$6)"
 	if expected != nil {
-		sql += ` AND EXISTS(SELECT 1 FROM review_executions e JOIN review_results rr USING(execution_id) JOIN agent_runs r ON r.run_id=e.agent_run_id WHERE e.execution_id=$6::uuid AND e.agent_run_id=agent_runs.run_id AND e.state='completed' AND e.generation=(agent_runs.metadata->>'local_review_generation')::bigint AND ` + prReviewAuthorized + ` AND rr.next_step='open_pr' AND rr.applied_at IS NOT NULL)`
+		sql += ` AND EXISTS(SELECT 1 FROM review_executions e JOIN review_results rr USING(execution_id) JOIN agent_runs r ON r.run_id=e.agent_run_id WHERE e.execution_id=$6::uuid AND e.agent_run_id=agent_runs.run_id AND e.state='completed' AND e.generation=(agent_runs.metadata->>'local_review_generation')::bigint AND rr.status='clean' AND rr.next_step='open_pr' AND rr.applied_at IS NOT NULL)`
 	} else {
 		sql += ` AND pr_number IS NOT NULL`
 	}

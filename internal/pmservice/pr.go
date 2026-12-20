@@ -210,6 +210,21 @@ func quoteBranch(s string) string {
 	}
 	return out.String()
 }
+func (w *worker) verifyPRRemoteHead(run *store.PMRun, head string) error {
+	r := w.d.GH.Run([]string{"api", "repos/" + run.Repository + "/commits/" + quoteBranch(run.Branch), "--jq", ".sha"})
+	raw, e := decodeGH(r)
+	if e != nil {
+		return e
+	}
+	if r.Code != 0 {
+		return prePR(prRemoteHeadUnavailable, "could not verify the published feature branch on GitHub")
+	}
+	if pytext.Strip(raw) != head {
+		return prePR(prRemoteHeadChanged, "remote feature branch does not equal the reviewed HEAD")
+	}
+	return nil
+}
+
 func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.PMStep) (number int, err error) {
 	head := text(protocolDocument(job.Input), "head_sha")
 	if !reviewedSHA.MatchString(head) {
@@ -238,16 +253,8 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 			}
 		}
 		stage = prRemoteHeadVerificationFailed
-		r := w.d.GH.Run([]string{"api", "repos/" + run.Repository + "/commits/" + quoteBranch(run.Branch), "--jq", ".sha"})
-		raw, e := decodeGH(r)
-		if e != nil {
+		if e = w.verifyPRRemoteHead(run, head); e != nil {
 			return e
-		}
-		if r.Code != 0 {
-			return prePR(prRemoteHeadUnavailable, "could not verify the published feature branch on GitHub")
-		}
-		if pytext.Strip(raw) != head {
-			return prePR(prRemoteHeadChanged, "remote feature branch does not equal the reviewed HEAD")
 		}
 		actual, e = gittext.CheckedHeadContext(w.d.cliContext(), w.d.Git, w.d.Environment, wt)
 		if e != nil {
@@ -284,6 +291,13 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 		if actual != head {
 			return 0, prePR(prLocalHeadChanged, "local branch HEAD changed while filing residual review issues")
 		}
+		if err := w.verifyPRRemoteHead(run, head); err != nil {
+			var typed *prNotAttempted
+			if errors.As(err, &typed) {
+				return 0, err
+			}
+			return 0, prePR(prRemoteHeadVerificationFailed, "could not verify remote HEAD after filing residual review issues")
+		}
 	}
 	if existing != nil {
 		if section != "" {
@@ -294,12 +308,18 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 			if verified == nil || *verified != *existing {
 				return 0, prePR(prCoordinatesMismatch, "existing PR changed during residual issue filing")
 			}
+			if err := w.db.PMRecordResidualPR(run, job, *verified, section); err != nil {
+				return 0, err
+			}
 		}
 		return *existing, nil
 	}
 	result := protocolDocument(job.Result)
 	body := text(result, "body")
 	if section != "" {
+		if err := w.db.PMRecordResidualPR(run, job, 0, ""); err != nil {
+			return 0, err
+		}
 		body += "\n\n" + section
 	}
 	repo := run.Repository
@@ -379,6 +399,11 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 		}
 		if verified == nil {
 			return uncertainPR(prCreatedIdentityUnverified)
+		}
+		if section != "" {
+			if err := w.db.PMRecordResidualPR(run, job, *verified, section); err != nil {
+				return err
+			}
 		}
 		number = *verified
 		return nil

@@ -12,6 +12,7 @@ import (
 	"github.com/uuta/sushisoup/internal/herdr"
 	"github.com/uuta/sushisoup/internal/pmprotocol"
 	"github.com/uuta/sushisoup/internal/pyjson"
+	"github.com/uuta/sushisoup/internal/reviewprotocol"
 )
 
 var localReviewHead = strings.Repeat("a", 40)
@@ -140,11 +141,11 @@ func TestOrdinaryLocalReviewCap(t *testing.T) {
 }
 
 func TestRewriteReviewLifecycle(t *testing.T) {
-	for _, scenario := range []string{"clean", "fix_required", "blocked", "mark_pr_open", "verification_after_rewrite"} {
+	for _, scenario := range []string{"clean", "fix_required", "blocked", "mark_pr_open", "verification_after_rewrite", "mixed_final"} {
 		t.Run(scenario, func(t *testing.T) {
 			final := scenario
 			switch scenario {
-			case "mark_pr_open":
+			case "mark_pr_open", "mixed_final":
 				final = "fix_required"
 			case "verification_after_rewrite":
 				final = "clean"
@@ -175,6 +176,12 @@ func TestRewriteReviewLifecycle(t *testing.T) {
 			_, err = s.PMRecordRewrite(run, rewrite, "mismatch", restore)
 			require.Error(t, err)
 			old := run
+			_, err = s.PMRecordRewrite(run, rewrite, "closed", restore)
+			require.Error(t, err, "only a runner-reserved restore can be recorded")
+			require.NoError(t, s.PMReserveRestore(run, rewrite, restore))
+			plan, err = s.PMRewritePlan(run, rewrite)
+			require.NoError(t, err)
+			require.Equal(t, restore, plan.ReservedRestore)
 			run, err = s.PMRecordRewrite(run, rewrite, "closed", restore)
 			require.NoError(t, err)
 			require.False(t, run.Binding.Bound())
@@ -207,11 +214,15 @@ func TestRewriteReviewLifecycle(t *testing.T) {
 				blocker, next = "verification", "blocked"
 			}
 			id = reviewRound(t, s, fix.ID, localReviewHead, final, blocker, "follow_up")
+			if scenario == "mixed_final" {
+				launcherExec(t, s, "INSERT INTO review_result_verifications(execution_id,ordinal,verification) VALUES($1,1,$2)", id, reviewprotocol.VerificationFollowup)
+				next = "blocked"
+			}
 			applyRound(t, s, id, next, hit)
 			require.Equal(t, 2, calls, "only follow-up reviews measure repair growth")
 			run, err = s.ReadPMRun("o/r", 1)
 			require.NoError(t, err)
-			if final == "blocked" {
+			if next == "blocked" {
 				require.Equal(t, "blocked", run.Status)
 				_, err := s.commandMarkPROpen("o/r", 1, 8, id)
 				require.Error(t, err)
@@ -234,6 +245,8 @@ func TestRewriteReviewLifecycle(t *testing.T) {
 				require.Zero(t, finding.Number)
 				_, err = s.PMResidualIssue(run, pr, 0, "", "")
 				require.Error(t, err, "an unresolved reservation must not permit duplicate issue creation")
+				_, err = s.PMRecoverResidualPR(run, pr)
+				require.ErrorContains(t, err, "residual_issue_reservation_unresolved")
 				address := "https://github.com/o/r/issues/44"
 				_, err = s.PMResidualIssue(run, pr, 0, RunEventResidualFiled, address)
 				require.NoError(t, err)
@@ -241,16 +254,40 @@ func TestRewriteReviewLifecycle(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, 44, recorded.Number)
 				require.Equal(t, address, recorded.URL)
+				require.NoError(t, s.PMRecover())
+				effects, err := s.PMEffects("o/r", 1)
+				require.NoError(t, err)
+				require.Len(t, effects, 1)
+				require.Equal(t, pr.ID, effects[0].ID)
+				require.Equal(t, pr.Generation, effects[0].Generation)
+				recovered, err := s.PMRecoverResidualPR(run, effects[0])
+				require.NoError(t, err)
+				require.Zero(t, recovered)
+				require.Error(t, s.PMFinishPR(pr.ID, 8), "filing alone never authorizes a PR")
+				_, err = s.commandMarkPROpen("o/r", 1, 8, id)
+				require.Error(t, err)
+				require.NoError(t, s.PMRecordResidualPR(run, pr, 0, ""))
+				_, err = s.PMRecoverResidualPR(run, pr)
+				require.ErrorContains(t, err, "residual_pr_writer_unresolved")
+				require.NoError(t, s.PMRecordEffectProcess(pr.ID, 123, 123, time.Now().Add(time.Minute)))
+				require.NoError(t, s.PMCompleteEffectProcess(pr.ID))
+				_, err = s.commandMarkPROpen("o/r", 1, 8, id)
+				require.Error(t, err, "completed writer is not verified PR identity")
+				require.Error(t, s.PMRecordResidualPR(run, pr, 8, "missing links"))
+				section := pmprotocol.ResidualIssueSection([]pmprotocol.ResidualIssueLink{{Number: 44, Title: recorded.Title}})
+				require.NoError(t, s.PMRecordResidualPR(run, pr, 8, section))
+				recovered, err = s.PMRecoverResidualPR(run, pr)
+				require.NoError(t, err)
+				require.Equal(t, 8, recovered)
+
 				raw, err := s.RunEvidence(t.Context(), "o/r", 1)
 				require.NoError(t, err)
 				require.True(t, json.Valid(raw))
 				require.Contains(t, string(raw), address)
 			}
 			if scenario == "mark_pr_open" {
-				require.NoError(t, s.PMRecordEffectProcess(pr.ID, 123, 123, time.Now().Add(time.Minute)))
-				_, err = s.commandMarkPROpen("o/r", 1, 8, id)
-				require.ErrorContains(t, err, "authorization changed")
-				require.NoError(t, s.PMCompleteEffectProcess(pr.ID))
+				_, err = s.commandMarkPROpen("o/r", 1, 9, id)
+				require.Error(t, err, "only the verified PR number is accepted")
 				_, err = s.commandMarkPROpen("o/r", 1, 8, id)
 				require.NoError(t, err)
 			} else {

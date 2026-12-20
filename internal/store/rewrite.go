@@ -18,6 +18,7 @@ type RewritePlan struct {
 	InitialBase, HeadSHA string
 	Defects              []RewriteDefect
 	RestoreSHA           string
+	ReservedRestore      basesync.RestoreOutcome
 }
 
 type ReviewRewrite struct {
@@ -68,6 +69,31 @@ WHERE s.step_execution_id=$1 AND s.agent_run_id=$2 AND s.run_generation=$3 AND e
 	return row, err
 }
 
+func reservedRestore(db reviewDB, runID, generation, stepID string) (*basesync.RestoreOutcome, error) {
+	return reviewTyped[basesync.RestoreOutcome](db, `SELECT payload->>'base_sha' AS base_sha,payload->>'restore_sha' AS restore_sha
+FROM run_events WHERE agent_run_id=$1 AND generation=$2 AND kind=$3 AND payload->>'step_id'=$4`,
+		runID, generation, RunEventRestoreReserved, stepID)
+}
+
+func (s *Store) PMReserveRestore(run *PMRun, job *PMStep, restore basesync.RestoreOutcome) error {
+	return s.finiteLocked(run.Repository, run.Issue, func(tx *ReviewTx, current *pyjson.Object) error {
+		step, err := tx.rewriteStep(current, job.ID, job.Generation)
+		if err != nil {
+			return err
+		}
+		old, err := reservedRestore(tx.tx, run.RunID, job.Generation, job.ID)
+		if err != nil {
+			return err
+		}
+		if old != nil || step.Get("restore_sha") != nil {
+			return rewriteFenceError()
+		}
+		return tx.localReviewEvent(current, RunEventRestoreReserved, pyjson.O("step_id", job.ID,
+			"review_execution_id", step.Get("source_review_execution_id"), "head_sha", step.Get("head_sha"),
+			"base_sha", restore.BaseSHA, "restore_sha", restore.RestoreSHA))
+	})
+}
+
 func (s *Store) PMRewritePlan(run *PMRun, job *PMStep) (plan *RewritePlan, err error) {
 	err = s.finiteLocked(run.Repository, run.Issue, func(tx *ReviewTx, current *pyjson.Object) error {
 		step, e := tx.rewriteStep(current, job.ID, job.Generation)
@@ -102,6 +128,13 @@ ORDER BY e.generation,d.finding_ordinal`, current.Get("run_id"), job.Generation,
 			InitialBase: pyjson.Str(row.Get("initial")), HeadSHA: pyjson.Str(step.Get("head_sha")),
 		}
 		plan.RestoreSHA, _ = step.Get("restore_sha").(string)
+		reserved, e := reservedRestore(tx.tx, run.RunID, job.Generation, job.ID)
+		if e != nil {
+			return e
+		}
+		if reserved != nil {
+			plan.ReservedRestore = *reserved
+		}
 		for _, f := range findings {
 			plan.Defects = append(plan.Defects, *f)
 		}
@@ -118,6 +151,13 @@ func (s *Store) PMRecordRewrite(run *PMRun, job *PMStep, closed string, restore 
 		step, e := tx.rewriteStep(current, job.ID, job.Generation)
 		if e != nil {
 			return e
+		}
+		reserved, e := reservedRestore(tx.tx, run.RunID, job.Generation, job.ID)
+		if e != nil {
+			return e
+		}
+		if reserved == nil || *reserved != restore {
+			return rewriteFenceError()
 		}
 		bound, e := convertRow[PMRun](current, nil)
 		if e != nil {

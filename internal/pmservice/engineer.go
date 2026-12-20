@@ -384,7 +384,9 @@ func (w *worker) prepareRewrite(cfg config.Repository, run *store.PMRun, job *st
 			return nil, "", runtimeError("rewrite requires the issue's feature branch")
 		}
 		git := basesync.Runner{Git: w.d.Git, Environment: w.d.Environment}
-		restore, err := git.RestoreBaseTree(wt, run.ParentBranch, "origin", run.Branch, cfg.DefaultBranch, plan.InitialBase, plan.HeadSHA, job.ID)
+		restore, err := git.RestoreBaseTree(wt, run.ParentBranch, "origin", run.Branch, cfg.DefaultBranch, plan.InitialBase, plan.HeadSHA, job.ID, plan.ReservedRestore, func(restore basesync.RestoreOutcome) error {
+			return w.db.PMReserveRestore(run, job, restore)
+		})
 		if err != nil {
 			return nil, "", err
 		}
@@ -411,8 +413,18 @@ func (w *worker) apply(cfg config.Repository, run *store.PMRun, job *store.PMSte
 		return false, nil
 	}
 	id, kind := job.ID, job.Kind
+	recoveredPR := 0
 	if job.EffectState == "applying" {
-		if kind == "planning" || kind == "fix_handoff" || kind == "pr_preparation" {
+		if kind == "pr_preparation" && text(protocolDocument(job.Input), "review_status") == "residual" {
+			var err error
+			recoveredPR, err = w.db.PMRecoverResidualPR(run, job)
+			if err != nil {
+				if errorCode(err) == "residual_issue_not_attempted" {
+					return false, prePR("residual_issue_not_attempted", "the previous gh issue create process did not start")
+				}
+				return false, err
+			}
+		} else if kind == "planning" || kind == "fix_handoff" || kind == "pr_preparation" {
 			_, err := w.db.PMBlock(id, "External "+kind+" effect may already have started for finite PM step "+id[:12]+"; inspect its durable process identity and external reality before any retry.", kind+"_effect_uncertain", true, nil)
 			return true, err
 		}
@@ -478,11 +490,15 @@ func (w *worker) apply(cfg config.Repository, run *store.PMRun, job *store.PMSte
 		if kind != "pr_preparation" || job.SourceReviewID == "" {
 			return false, runtimeError("open_pr requires an authorized PR-preparation step")
 		}
-		number, err := w.preparePR(cfg, run, job)
-		if err != nil {
-			return false, err
+		number := recoveredPR
+		if number == 0 {
+			var err error
+			number, err = w.preparePR(cfg, run, job)
+			if err != nil {
+				return false, err
+			}
 		}
-		if err = w.db.PMFinishPR(id, number); err != nil {
+		if err := w.db.PMFinishPR(id, number); err != nil {
 			return true, err
 		}
 		w.fileObservation(run)

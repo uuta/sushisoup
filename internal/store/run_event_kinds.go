@@ -17,6 +17,10 @@ const (
 	RunEventResidualReserved        = "local_review_residual_reserved"
 	RunEventResidualFiled           = "local_review_residual_filed"
 	RunEventResidualNotAttempted    = "local_review_residual_not_attempted"
+	RunEventRestoreReserved         = "local_review_restore_reserved"
+	RunEventResidualPRStarted       = "local_review_residual_pr_started"
+	RunEventResidualPRReserved      = "local_review_residual_pr_reserved"
+	RunEventResidualPRVerified      = "local_review_residual_pr_verified"
 )
 
 var runEventKinds = map[string]string{
@@ -36,4 +40,8 @@ var runEventKinds = map[string]string{
 	RunEventResidualReserved:        "pm-step-service",
 	RunEventResidualFiled:           "pm-step-service",
 	RunEventResidualNotAttempted:    "pm-step-service",
+	RunEventRestoreReserved:         "pm-step-service",
+	RunEventResidualPRStarted:       "pm-step-service",
+	RunEventResidualPRReserved:      "pm-step-service",
+	RunEventResidualPRVerified:      "pm-step-service",
 }

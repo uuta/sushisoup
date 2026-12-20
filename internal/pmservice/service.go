@@ -56,8 +56,11 @@ type Store interface {
 	PMFinishSelection(string, int, *store.PMStep, *store.EngineerSessionObservation) error
 	PMFinishTriage(string, int, string, string, json.RawMessage) error
 	PMFinishPR(string, int) error
+	PMRecoverResidualPR(*store.PMRun, *store.PMStep) (int, error)
+	PMRecordResidualPR(*store.PMRun, *store.PMStep, int, string) error
 	PMResidualIssue(*store.PMRun, *store.PMStep, int, string, string) (*store.ResidualIssue, error)
 	PMRewritePlan(*store.PMRun, *store.PMStep) (*store.RewritePlan, error)
+	PMReserveRestore(*store.PMRun, *store.PMStep, basesync.RestoreOutcome) error
 	PMRecordRewrite(*store.PMRun, *store.PMStep, string, basesync.RestoreOutcome) (*store.PMRun, error)
 	ReserveObservation(string, int, string) (*store.ReservedObservation, error)
 	PMRecordTerminal(*store.PMRun, string, *herdr.SessionIdentity, *store.DeliveryReceipt) ([]string, error)

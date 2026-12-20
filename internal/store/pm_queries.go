@@ -214,7 +214,7 @@ const pmFinishPrEffect1SQL = `UPDATE pm_step_executions s SET effect_state='appl
                          AND s.run_generation::text=r.metadata->>'orchestration_generation'
                          AND r.status='reviewing' AND r.pr_number IS NULL
                          AND r.metadata->>'review_execution_id'=e.execution_id::text
-                         AND ` + prReviewAuthorized + ` AND rr.next_step='open_pr'
+                         AND (rr.status='clean' OR (` + residualReview + ` AND ` + residualIssuesFiled + ` AND ` + residualPRVerified + `)) AND rr.next_step='open_pr'
                          AND rr.applied_at IS NOT NULL
                        RETURNING r.run_id,e.execution_id`
 
