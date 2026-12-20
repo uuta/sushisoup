@@ -103,7 +103,7 @@ func (s *Store) commandMarkPROpen(repo string, issue, pr int, expected any) (*py
 			if err := s.PMFinishPR(pyjson.Str(step.Get("step_execution_id")), pr); err != nil {
 				return nil, err
 			}
-			return s.reviewRun(repo, issue)
+			return readReviewRun(reviewOne, s.conn, repo, issue)
 		}
 	}
 	allowed := []string{"reviewing", "fixing"}
