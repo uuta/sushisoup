@@ -106,19 +106,54 @@ func validProofRow(row *pyjson.Object) bool {
 		nonemptyText(row.Get("regression_anchor"))
 }
 
-// Require a procedure and an observable assertion. Checking implementation
-// text is insufficient even when the check is wrapped in a named test.
-var sourceInspection = regexp.MustCompile(`(?i)\b(?:source[- ](?:code|text|files?|content|only|inspection)|static (?:inspection|analysis)|git diff|AST|implementation (?:text|code)|file contents?|(?:grep|inspect|read|check|scan) (?:the )?(?:source|code|diff))\b`)
-
 // Recognize Git's global options before the subcommand, including quoted worktree paths.
 const gitGlobalOption = `(?:(?:-[Cc][[:space:]]+|--[[:alnum:]-]+=)(?:"[^"]*"|'[^']*'|[^[:space:]"']+)+|--[[:alnum:]-]+)[[:space:]]+`
+const proofCommandStart = `(?i)^(?:run[[:space:]]+)?\x60?(?:rtk[[:space:]]+)?`
+const proofGitCommand = `git[[:space:]]+(?:` + gitGlobalOption + `)*`
+const proofSourceFile = `[^[:space:]\x60]+\.(?:go|rs|py|js|jsx|ts|tsx|java|swift|kt|c|cpp|sql|rb|php|cs)\b`
 
-var inspectionCommand = regexp.MustCompile(`(?i)^\x60?(?:rtk[[:space:]]+)?(?:rg|grep|cat|sed|awk|inspect|read|search|look|git[[:space:]]+(?:` + gitGlobalOption + `)*(?:show|diff|grep))\b`)
-var sourceFileCheck = regexp.MustCompile(`(?i)\b(?:open|read|scan|check|inspect|assert|verify|match)\b[^;]*?\b[^[:space:]/]+\.(?:go|rs|py|js|jsx|ts|tsx|java|swift|kt|c|cpp|sql|rb|php|cs)\b[^;]*?\b(?:contains?|includes?|matches?|declares?|defines?)\b`)
+var inspectionCommand = regexp.MustCompile(proofCommandStart + `(?:rg|grep|cat|sed|awk|` + proofGitCommand + `(?:show|grep))\b`)
+var diffCommand = regexp.MustCompile(proofCommandStart + proofGitCommand + `diff\b`)
+var exitAssertion = regexp.MustCompile(`(?i)\b(?:exit(?:s|ed)?|return code)\b`)
+var sourceInspection = regexp.MustCompile(`(?i)^(?:(?:assert|verify|check) (?:only )?(?:that )?)?(?:` +
+	`(?:grep|inspect|read|check|scan|search|open) (?:the )?(?:source(?:[- ](?:code|text|files?|content))?|AST|implementation code|(?:implementation|(?:git )?diff) (?:text|contents?)|file contents?)\b|` +
+	`(?:the )?(?:source(?:[- ](?:code|text|files?|content))?|implementation (?:text|code)|file contents?)\b[^;]*?\b(?:contains?|includes?|matches?|declares?|defines?)\b|` +
+	`static (?:inspection|analysis)\b)`)
+var sourceFileRead = regexp.MustCompile(`(?i)^(?:open|read|scan|check|inspect) (?:the file )?\x60?` + proofSourceFile + `\x60?$`)
+var sourceFileCheck = regexp.MustCompile(`(?i)^(?:open|read|scan|check|inspect|assert|verify|match)\b[^;]*?` + proofSourceFile + `[^;]*?\b(?:contains?|includes?|matches?|declares?|defines?)\b`)
 var namedTest = regexp.MustCompile(`^(?:\x60)?(?:[[:alnum:]_./]+[.:])?(?:Test[A-Z_]|test_)[[:alnum:]_]*(?:\x60)?$`)
 
+func sourceOnlyProof(procedure, expected string) bool {
+	if inspectionCommand.MatchString(procedure) || sourceInspection.MatchString(procedure) ||
+		sourceFileRead.MatchString(procedure) || sourceFileCheck.MatchString(procedure) ||
+		sourceInspection.MatchString(expected) || sourceFileCheck.MatchString(expected) {
+		return true
+	}
+	diff := diffCommand.FindStringIndex(procedure)
+	if diff == nil {
+		return false
+	}
+	// The diff can prove tree properties through its status or summary.
+	// A patch or a plain diff still exposes source text.
+	args, _, _ := strings.Cut(procedure[diff[1]:], "`")
+	treeCheck := false
+	for _, arg := range strings.Fields(args) {
+		switch arg {
+		case "--", "&&", "||", ";", "|":
+			return !treeCheck
+		case "-p", "-u", "--patch", "--patch-with-stat", "--patch-with-raw":
+			return true
+		case "--check", "--name-status", "--stat":
+			treeCheck = true
+		case "--exit-code":
+			treeCheck = treeCheck || exitAssertion.MatchString(expected)
+		}
+	}
+	return !treeCheck
+}
+
 func validateProofMatrix(instructions string) error {
-	err := planningError("engineer handoff requires a Proof Matrix: with a concrete behavioral procedure and observable assertion in every row")
+	err := planningError("engineer handoff requires a Proof Matrix: with a concrete behavioral procedure and observable assertion for every surface")
 	_, section, found := strings.Cut("\n"+strings.ReplaceAll(instructions, "\r\n", "\n"), "\nProof Matrix:\n")
 	if !found {
 		return err
@@ -134,14 +169,20 @@ func validateProofMatrix(instructions string) error {
 	if decodeErr != nil || !ok || len(rows) == 0 {
 		return err
 	}
+	proven := make(map[string]bool)
 	for _, value := range rows {
 		row := Object(value)
 		procedure, expected, hasAssertion := strings.Cut(Text(row, "required_behavioral_proof"), " => ")
 		procedure = strings.TrimSpace(procedure)
 		concreteProcedure := len(strings.Fields(procedure)) > 1 || namedTest.MatchString(procedure)
-		proof := Text(row, "required_behavioral_proof")
-		if !validProofRow(row) || !hasAssertion || !concreteProcedure || !nonemptyText(expected) ||
-			inspectionCommand.MatchString(procedure) || sourceInspection.MatchString(proof) || sourceFileCheck.MatchString(proof) {
+		if !validProofRow(row) || !hasAssertion || !concreteProcedure || !nonemptyText(expected) {
+			return err
+		}
+		surface := strings.TrimSpace(Text(row, "surface"))
+		proven[surface] = proven[surface] || !sourceOnlyProof(procedure, strings.TrimSpace(expected))
+	}
+	for _, covered := range proven {
+		if !covered {
 			return err
 		}
 	}

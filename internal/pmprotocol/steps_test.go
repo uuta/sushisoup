@@ -369,6 +369,21 @@ func TestPRPreparationBody(t *testing.T) {
 }
 
 func TestPlanningSynthesisProofMatrix(t *testing.T) {
+	proofRow := func(surface, proof string) *pyjson.Object {
+		return pyjson.O("surface", surface, "required_behavioral_proof", proof, "regression_anchor", "Compare base and worktree")
+	}
+	validate := func(t *testing.T, valid bool, rows ...any) {
+		t.Helper()
+		raw, err := pyjson.Encode(rows, pyjson.Unicode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := result("handoff_engineer")
+		v.Set("instructions", "Implement the narrow change.\n\nProof Matrix:\n```json\n"+string(raw)+"\n```")
+		if _, err := Validate(PlanningSynthesis, v, nil); (err == nil) != valid {
+			t.Fatalf("valid=%v, got %v", valid, err)
+		}
+	}
 	for _, tc := range []struct {
 		name, proof string
 		valid       bool
@@ -376,29 +391,51 @@ func TestPlanningSynthesisProofMatrix(t *testing.T) {
 		{"root route", "http GET / => status is 200", true},
 		{"root route status", "http GET / => 200", true},
 		{"runtime test", "go test ./internal/store -run TestChallenger => completing with missing usage rolls back", true},
+		{"tree changes", "Run `git diff --check` and `git diff --name-status <base> <candidate>` => both exit 0 and the only reported path is canary.txt with status A", true},
+		{"tree summary", "rtk git -C /worktree diff --stat base candidate => one file is added", true},
+		{"tree exit status", "git diff --exit-code base candidate => exit status 1 when the tracked file changes", true},
+		{"review replay", "Apply a follow-up review against a real multi-hunk Git diff with overlapping line ranges, then replay the result => one event records the reviewed head", true},
+		{"run evidence", "Read store and CLI run evidence for an issue with a competed generation => planning_events contains only the competition event", true},
+		{"coverage output", "Read code coverage from the integration test report => the retry branch was exercised", true},
 		{"git source search", "git grep -n challenger_policy -- internal/store/launcher.go => a matching line is printed", false},
 		{"git worktree source search", "git -C '/path with spaces' grep -n challenger_policy -- internal/store/launcher.go => a matching line is printed", false},
 		{"wrapped git source search", "rtk git grep -n challenger_policy -- internal/store/launcher.go => a matching line is printed", false},
 		{"wrapped git worktree source search", "rtk git -C /worktree -c color.ui=false grep -n pattern -- file => a matching line is printed", false},
 		{"git runtime behavior", "git -C /worktree status --short -- grep => no untracked paths are reported", true},
 		{"source only", "rg 'challenger_policy' internal/store/launcher.go => finds the expected field", false},
+		{"grep source", "grep challenger_policy internal/store/launcher.go => a matching line is printed", false},
+		{"print source", "cat internal/store/launcher.go => prints the matching line", false},
+		{"print source range", "sed -n '20,40p' internal/store/launcher.go => prints the matching line", false},
+		{"git show source", "rtk git -C /worktree show HEAD:internal/store/launcher.go => prints the matching line", false},
+		{"git diff source", "Run `rtk git -C /worktree diff base candidate` => output contains the new field", false},
+		{"git diff with patch and summary", "git diff --stat --patch base candidate => output contains the new field", false},
+		{"git diff source with exit option", "git diff --exit-code base candidate => output contains the new field", false},
+		{"git diff with option-like path", "git diff base candidate -- --stat => output contains the new field", false},
 		{"named source test", "go test ./internal/store -run TestChallenger => assert only that the source file contains the field", false},
 		{"named test that checks a source file", "go test -run TestChallenger => assert launcher.go contains the field", false},
+		{"read source file", "Read `internal/store/launcher.go` => it contains the field", false},
 		{"source inspection as behavior", "behavioral_test => inspect source text", false},
 		{"missing assertion", "go test ./internal/store -run TestChallenger", false},
+		{"empty assertion", "go test ./internal/store -run TestChallenger => ", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			v := result("handoff_engineer")
-			raw, err := pyjson.Encode([]any{pyjson.O("surface", "planning", "required_behavioral_proof", tc.proof, "regression_anchor", "Compare base and worktree")}, pyjson.Unicode)
-			if err != nil {
-				t.Fatal(err)
-			}
-			v.Set("instructions", "Implement the narrow change.\n\nProof Matrix:\n```json\n"+string(raw)+"\n```")
-			if _, err := Validate(PlanningSynthesis, v, nil); (err == nil) != tc.valid {
-				t.Fatalf("valid=%v, got %v", tc.valid, err)
-			}
+			validate(t, tc.valid, proofRow("planning", tc.proof))
 		})
 	}
+	behavior := proofRow("planning", "Read CLI run evidence => planning_events contains one competition event")
+	supplement := "git grep -n challenger_policy -- internal/store/launcher.go => a matching line is printed"
+	t.Run("supplemental inspection", func(t *testing.T) {
+		validate(t, true, proofRow("planning", supplement), behavior)
+		validate(t, true, behavior, proofRow("planning", supplement))
+	})
+	t.Run("unproven surface", func(t *testing.T) {
+		validate(t, false, behavior, proofRow("selection", supplement))
+	})
+	t.Run("malformed supplemental row", func(t *testing.T) {
+		validate(t, false, behavior, pyjson.O("surface", "planning", "required_behavioral_proof", supplement))
+		validate(t, false, behavior, proofRow("planning", "git grep pattern"))
+		validate(t, false, behavior, proofRow("planning", "git grep pattern => "))
+	})
 	for _, instructions := range []any{nil, "Proof Matrix:", "Proof Matrix:\n```json\n[]\n```"} {
 		v := result("handoff_engineer")
 		v.Set("instructions", instructions)
