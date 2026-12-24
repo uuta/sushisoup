@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -449,7 +450,6 @@ type verificationCheck struct {
 
 func submittedChecks(input *pyjson.Object) ([]verificationCheck, error) {
 	var checks []verificationCheck
-	input = publicationEvidence(input)
 	evidence := Object(input.Get("submission_evidence"))
 	if pyjson.Truthy(evidence.Get("commands")) {
 		commands, ok := evidence.Get("commands").([]any)
@@ -457,21 +457,29 @@ func submittedChecks(input *pyjson.Object) ([]verificationCheck, error) {
 			return nil, fmt.Errorf("open_pr requires an outcome for each submitted verification command")
 		}
 		outcomes, _ := evidence.Get("outcomes").([]any)
+		named := namedOutcomes(evidence.Get("outcomes"))
 		for i, entry := range commands {
 			var command, outcome string
 			switch entry := entry.(type) {
 			case *pyjson.Object:
-				command, outcome = Text(entry, "command"), Text(entry, "outcome")
+				command, outcome = Text(entry, "command"), recordedOutcome(entry)
 			case string:
 				command = entry
-				if i < len(outcomes) {
-					outcome, _ = outcomes[i].(string)
-				}
 			}
-			command, outcome = strings.TrimSpace(command), strings.TrimSpace(outcome)
+			command = strings.TrimSpace(command)
+			if outcome == "" {
+				associated, found := named[command]
+				if !found && i < len(outcomes) {
+					// Only unnamed strings use positional association.
+					result, _ := outcomes[i].(string)
+					associated = strings.TrimSpace(result)
+				}
+				outcome = associated
+			}
 			if command == "" || outcome == "" {
 				return nil, fmt.Errorf("open_pr requires an outcome for each submitted verification command")
 			}
+			command, outcome = redact.Credentials(command), redact.Credentials(outcome)
 			if onlyArtifact(command) || !concreteOutcome(outcome) {
 				return nil, fmt.Errorf("open_pr submitted verification requires a concrete command and outcome")
 			}
@@ -481,6 +489,7 @@ func submittedChecks(input *pyjson.Object) ([]verificationCheck, error) {
 	reviews, _ := input.Get("verification").([]any)
 	for _, entry := range reviews {
 		statement, _ := entry.(string)
+		statement = redact.Credentials(statement)
 		// Review records are prose and may mix completed and future checks.
 		// Preserve each completed statement, including those in mixed entries.
 		for line := range strings.SplitSeq(reviewClauses.ReplaceAllString(statement, "$1\n$2"), "\n") {
@@ -491,6 +500,53 @@ func submittedChecks(input *pyjson.Object) ([]verificationCheck, error) {
 		}
 	}
 	return checks, nil
+}
+
+func namedOutcomes(value any) map[string]string {
+	named := make(map[string]string)
+	switch value := value.(type) {
+	case *pyjson.Object:
+		if value == nil {
+			return named
+		}
+		for _, field := range value.Fields {
+			named[field.Key] = recordedOutcome(field.Value)
+		}
+	case []any:
+		for _, entry := range value {
+			record, ok := entry.(*pyjson.Object)
+			if !ok {
+				continue
+			}
+			command := strings.TrimSpace(Text(record, "command"))
+			outcome := recordedOutcome(record)
+			if previous, exists := named[command]; exists && previous != outcome {
+				// Conflicting records cannot establish a result for this command.
+				outcome = ""
+			}
+			named[command] = outcome
+		}
+	}
+	return named
+}
+
+func recordedOutcome(value any) string {
+	switch value := value.(type) {
+	case string:
+		return strings.TrimSpace(value)
+	case *pyjson.Object:
+		for _, field := range []string{"outcome", "result"} {
+			if outcome := strings.TrimSpace(Text(value, field)); outcome != "" {
+				return outcome
+			}
+		}
+		for _, field := range []string{"exit_code", "exit"} {
+			if code, err := strconv.Atoi(strings.TrimSpace(pyjson.Str(value.Get(field)))); err == nil {
+				return "exit " + strconv.Itoa(code)
+			}
+		}
+	}
+	return ""
 }
 
 // With a worktree-local reference, require the outcome independently of
@@ -606,6 +662,19 @@ func publicationEvidence(input *pyjson.Object) *pyjson.Object {
 		if value, ok := input.Lookup(field); ok {
 			copy.Set(field, publicationValue(value))
 		}
+	}
+	evidence := Object(copy.Get("submission_evidence"))
+	if outcomes, ok := evidence.Get("outcomes").(*pyjson.Object); ok && outcomes != nil {
+		safe := pyjson.O()
+		for _, field := range outcomes.Fields {
+			command := redact.Credentials(field.Key)
+			value := field.Value
+			if _, exists := safe.Lookup(command); exists {
+				value = nil
+			}
+			safe.Set(command, value)
+		}
+		evidence.Set("outcomes", safe)
 	}
 	return copy
 }

@@ -177,6 +177,37 @@ func TestPRPreparationBody(t *testing.T) {
 			})
 		}
 	})
+	t.Run("recovers exact pairs from stored outcome formats", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			evidence string
+			records  string
+		}{
+			{"inline result", `{"commands":[{"command":"go test ./...","result":"passed"}]}`, "Command: go test ./...\nOutcome: passed"},
+			{"numeric exit code", `{"commands":[{"command":"go test ./...","exit_code":0,"log":"tmp/test.log"}]}`, "Command: go test ./...\nOutcome: exit 0"},
+			{"nonzero exit", `{"commands":[{"command":"go test ./...","exit":1}]}`, "Command: go test ./...\nOutcome: exit 1"},
+			{"outcome keys", `{"commands":["go test ./..."],"outcomes":{"go test ./...":"passed","go test ./... -race":"failed"}}`, "Command: go test ./...\nOutcome: passed"},
+			{"outcome records in reverse order", `{"commands":["go test ./...","go vet ./..."],"outcomes":[{"command":"go vet ./...","outcome":"no diagnostics"},{"command":"go test ./...","outcome":"passed"}]}`,
+				"Command: go test ./...\nOutcome: passed\n```\n\n```\nCommand: go vet ./...\nOutcome: no diagnostics"},
+			{"credential in command key", `{"commands":["TOKEN=fixture-secret go test ./..."],"outcomes":{"TOKEN=fixture-secret go test ./...":"passed","TOKEN=other-secret go test ./...":"failed"}}`, "Command: TOKEN=[REDACTED] go test ./...\nOutcome: passed"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				value, err := pyjson.Decode([]byte(tc.evidence))
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := validate(lead, Object(value))
+				want := lead + "\n\n" + drawer("```\n"+tc.records+"\n```") + "\n\n" + gate
+				if err != nil || got != want {
+					t.Fatalf("body=%q err=%v", got, err)
+				}
+				prompt, err := Prompt("pr_preparation", pyjson.O("submission_evidence", value))
+				if err != nil || strings.Contains(prompt, "fixture-secret") || strings.Contains(prompt, "other-secret") {
+					t.Fatal("prompt retained an unredacted credential or failed to render", err)
+				}
+			})
+		}
+	})
 	t.Run("retains completed checks from mixed reviewer prose", func(t *testing.T) {
 		got, err := validate(lead, nil, "Ran `go test ./...`; all packages passed. Run the live smoke test later.\n`go vet ./...` — passed\nI invoked `go build ./...` and it succeeded.", "CI is pending.")
 		if err != nil {
@@ -269,6 +300,8 @@ func TestPRPreparationBody(t *testing.T) {
 		{"credential split by Markdown", lead + "\n\nDiagnostic TOKEN&#61;fixture-token", nil},
 		{"claim with command in local log", lead + "\n\n" + drawer("I ran the checks and they passed. See tmp/review-result.json for the command."), nil},
 		{"parallel list missing outcome", lead, pyjson.O("commands", []any{"go test ./...", "go vet ./..."}, "outcomes", []any{"passed"})},
+		{"named record for a different invocation", lead, pyjson.O("commands", []any{"go test ./..."}, "outcomes", []any{pyjson.O("command", "go test ./... -race", "outcome", "passed")})},
+		{"conflicting named records", lead, pyjson.O("commands", []any{"go test ./..."}, "outcomes", []any{pyjson.O("command", "go test ./...", "outcome", "passed"), pyjson.O("command", "go test ./...", "outcome", "failed")})},
 		{"bare command with scalar summary", lead, pyjson.O("commands", []any{"go test ./..."}, "outcomes", "pass")},
 		{"inline pointer is not overridden by metadata", lead, pyjson.O("commands", []any{pyjson.O("command", "go test ./...", "outcome", "tmp/review-result.json")}, "outcomes", []any{"passed"})},
 		{"missing submitted outcome", lead, pyjson.O("commands", []any{"go test ./..."})},
