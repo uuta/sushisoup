@@ -117,6 +117,23 @@ Put the goal, requested changes, non-goals, acceptance criteria, and required ve
 
 The issue body is the work contract. Issue comments are not included in that contract. Edit the body to change requirements; do not rely on a comment to update an assignment already in progress.
 
+### Draft vertical slice issues
+
+Preview implementation contracts for a goal in a repository from your
+`repositories.yml`.
+
+```sh
+sushisoup slice --repo owner/name --goal "Add CSV export" --dry-run
+sushisoup slice --repo owner/name --from-issue 42 --parent 15 --create
+```
+
+Use `--goal-file` for a goal stored in a file and `--json` for machine-readable
+output. The planner reads the configured main checkout in an OS sandbox.
+Publishing creates unlabelled issues. Review their contracts and apply
+`status:ready` manually when you want to authorize the runner to claim them.
+
+[All slice flags and publication behavior](docs/sushisoup.md#draft-vertical-slice-issues)
+
 ### Read the labels
 
 | Label | Meaning | What you do |

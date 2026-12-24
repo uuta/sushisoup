@@ -57,6 +57,7 @@ type Options struct {
 	Validate                         func(any) error
 	Grace                            time.Duration
 	MaxOutputBytes                   int64
+	ExternalScratch                  string // Standalone runs keep logs outside the worktree and require OS isolation for every engine.
 }
 
 func executionError(code reviewprotocol.Code) error {
@@ -64,6 +65,8 @@ func executionError(code reviewprotocol.Code) error {
 }
 func sandboxUnavailable(engine string) error {
 	switch engine {
+	case "codex":
+		return executionError(reviewprotocol.CodeCodexReadOnlySandboxUnavailable)
 	case "agy":
 		return executionError(reviewprotocol.CodeAgyReadOnlySandboxUnavailable)
 	case "opencode":
@@ -395,15 +398,15 @@ func reviewSearchPath(path string) []string {
 	return absolute
 }
 
-func openLogDirectory(worktree, directory string) (*os.Root, error) {
-	if !inside(worktree, directory) || filepath.Clean(worktree) == filepath.Clean(directory) {
-		return nil, errors.New("review logs must be inside the worktree")
+func openLogDirectory(rootDir, directory string) (*os.Root, error) {
+	if !inside(rootDir, directory) || filepath.Clean(rootDir) == filepath.Clean(directory) {
+		return nil, errors.New("review logs must be inside the worktree or external scratch")
 	}
-	relative, err := filepath.Rel(worktree, directory)
+	relative, err := filepath.Rel(rootDir, directory)
 	if err != nil {
 		return nil, err
 	}
-	root, err := os.OpenRoot(worktree)
+	root, err := os.OpenRoot(rootDir)
 	if err != nil {
 		return nil, err
 	}
@@ -475,7 +478,16 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	if o.MaxOutputBytes == 0 {
 		o.MaxOutputBytes = 100 * 1024 * 1024
 	}
-	logs, e := openLogDirectory(o.Worktree, o.LogDir)
+	logRoot := o.Worktree
+	if o.ExternalScratch != "" {
+		scratch, err := sandboxMountSource(o.ExternalScratch, true)
+		tree, treeErr := sandboxMountSource(o.Worktree, true)
+		if err != nil || treeErr != nil || scratch != o.ExternalScratch || inside(tree, scratch) || inside(scratch, tree) {
+			return nil, fileError(errors.New("external scratch must be separate from the worktree"))
+		}
+		logRoot = scratch
+	}
+	logs, e := openLogDirectory(logRoot, o.LogDir)
 	if e != nil {
 		return nil, fileError(e)
 	}
@@ -487,7 +499,8 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	path, _ := o.LookupEnv("PATH")
 	search := reviewSearchPath(path)
 	childEnv := []string{runtimeenv.FileKey + "=", "PATH=" + strings.Join(search, string(os.PathListSeparator))}
-	needsSandbox := o.Engine != "codex"
+	isolatedCodex := o.Engine == "codex" && o.ExternalScratch != ""
+	needsSandbox := o.Engine != "codex" || isolatedCodex
 	usesBubblewrap := needsSandbox && platform == "linux"
 	usesAgySandbox := o.Engine == "agy" && !usesBubblewrap
 	for _, name := range environmentNames {
@@ -525,6 +538,19 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 			}
 		}
 		childEnv = append(filtered, "TMPDIR="+scratch)
+	}
+	if isolatedCodex {
+		// The outer sandbox owns isolation. A nested Codex sandbox cannot
+		// create a user namespace inside the Linux sandbox.
+		mode := slices.Index(argv, "-s")
+		if mode < 0 || mode+1 >= len(argv) || argv[mode+1] != "read-only" {
+			return nil, sandboxUnavailable(o.Engine)
+		}
+		argv[mode+1] = "danger-full-access"
+		argv = slices.Insert(argv, mode, "--ignore-rules", "-c", `web_search="disabled"`)
+		if usesBubblewrap {
+			childEnv = append(childEnv, "SUSHISOUP_CODEX_BOOTSTRAP=1")
+		}
 	}
 	switch o.Engine {
 	case "agy":
@@ -577,11 +603,33 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 		}
 		program = argv[0]
 	case needsSandbox:
+		if isolatedCodex {
+			argv = append([]string{"/bin/sh", "-c", codexScratchSetup + "\nexec \"$@\"", "codex-bootstrap"}, argv...)
+		}
 		argv, err = readOnlyArgv(o, argv, scratch, platform)
 		if err != nil {
 			return nil, err
 		}
 		program = argv[0]
+	}
+	if o.ExternalScratch != "" && platform == "darwin" {
+		// Provider-specific profiles grant writes to a few runtime paths.
+		// Always deny the checkout and linked Git directories explicitly.
+		protected, err := linkedGitDirs(o.Worktree)
+		if err != nil {
+			return nil, fileError(err)
+		}
+		for _, dir := range append(protected, o.Worktree) {
+			resolved, err := pathutil.RealPath(dir)
+			if err != nil {
+				return nil, fileError(err)
+			}
+			quoted, err := pyjson.Encode(resolved, pyjson.ASCII)
+			if err != nil {
+				return nil, fileError(err)
+			}
+			argv[2] += "(deny file-write* (subpath " + string(quoted) + "))"
+		}
 	}
 	input := []byte(o.Prompt)
 	if o.Engine == "agy" {
@@ -845,6 +893,21 @@ func bubblewrapLaunchMounts(pipe *os.File, deadline time.Time) (map[string]hostM
 func readOnlyArgv(o Options, argv []string, scratch, platform string) ([]string, error) {
 	info, err := os.Stat("/usr/bin/sandbox-exec")
 	available := err == nil && info.Mode().IsRegular()
+	if o.Engine == "codex" {
+		if platform != "darwin" || !available {
+			return nil, sandboxUnavailable(o.Engine)
+		}
+		resolved, err := pathutil.RealPath(scratch)
+		if err != nil {
+			return nil, fileError(err)
+		}
+		quoted, err := pyjson.Encode(resolved, pyjson.ASCII)
+		if err != nil {
+			return nil, fileError(err)
+		}
+		profile := `(version 1)(allow default)(deny file-write*)(allow file-write* (literal "/dev/null") (subpath ` + string(quoted) + `))`
+		return append([]string{"/usr/bin/sandbox-exec", "-p", profile}, argv...), nil
+	}
 	if o.Engine == "opencode" {
 		home, _ := o.LookupEnv("HOME")
 		return opencodeSandboxArgv(argv, scratch, home, platform, available)
@@ -1531,7 +1594,25 @@ const bubblewrapAccessCheck = `
 	IFS= read -r approval && [ "$approval" = go ] || exit 1
 	check_access "$@"
 	shift "$access_args"
+	if [ "${SUSHISOUP_CODEX_BOOTSTRAP:-}" = 1 ]; then
+		unset SUSHISOUP_CODEX_BOOTSTRAP
+` + codexScratchSetup + `
+	fi
 	printf '\001' && exec "$@"
+`
+
+// Codex needs a writable home even in ephemeral mode. Import only the CLI
+// login after mounting the sandbox, so provider state stays in private scratch.
+const codexScratchSetup = `
+	umask 077
+	codex_login=${CODEX_HOME:-${HOME:-}/.codex}/auth.json
+	CODEX_HOME="$TMPDIR/codex"
+	TMPDIR="$TMPDIR/runtime"
+	export CODEX_HOME TMPDIR
+	/bin/mkdir -m 700 "$CODEX_HOME" "$TMPDIR" || exit 1
+	if [ -f "$codex_login" ]; then
+		/bin/cp "$codex_login" "$CODEX_HOME/auth.json" || exit 1
+	fi
 `
 
 func sandboxConfigPipe() (*os.File, error) {
