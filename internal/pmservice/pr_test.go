@@ -80,7 +80,7 @@ func TestPMPR(t *testing.T) {
 				body = "Before, checks filled the opening summary. After, maintainers can scan the result first.\n\n" +
 					"| Before | After |\n| --- | --- |\n| " + before + " | ![After](" + after + ") |\n\n" +
 					"<details>\n<summary>Verification evidence</summary>\n\n- `go test ./...` — passed\n\n" +
-					"Supervisor/human verifies these items before merge.\n- Supervisor-owned: verify deployment\n\n</details>"
+					"Supervisor/human verifies these items before merge.\n- Supervisor-owned: verify deployment\n\n</details>\n\n    ```"
 			}
 			result := pyjson.O("action", "open_pr", "summary", "Ready", "instructions", nil, "title", "Fixture PR 日本語", "body", body, "human_attention_reason", nil)
 			if name == "residual" {
@@ -88,7 +88,7 @@ func TestPMPR(t *testing.T) {
 				require.NoError(t, err)
 				body = "Before, checks filled the opening summary. After, maintainers can scan the result first.\n\n" +
 					"| Before | After |\n| --- | --- |\n| ![Before](https://assets.example/before.png) | ![After](https://assets.example/after.png?raw=1) |\n\n" +
-					"<details>\n<summary>Verification evidence</summary>\n\n- `go test ./...` — passed\n\n</details>\n\n" +
+					"<details>\n<summary>Verification evidence</summary>\n\n- `go test ./...` — passed\n\n</details>\n\n    ```\n\n" +
 					"Supervisor/human verifies these items before merge.\n- Supervisor-owned: verify deployment"
 				require.Equal(t, body, pmprotocol.Text(validated, "body"))
 				result = validated
@@ -298,6 +298,7 @@ func TestPMPR(t *testing.T) {
 					rendered = `<p>Before, checks filled the opening summary. After, maintainers can scan the result first.</p>
 <table><tr><th>Before</th><th>After</th></tr><tr><td><img src="https://assets.example/before.png"></td><td><img src="https://assets.example/after.png?raw=1"></td></tr></table>
 <details><summary>Verification evidence</summary><ul><li><code>go test ./...</code> — passed</li></ul></details>
+<pre><code>&#96;&#96;&#96;</code></pre>
 <p>Supervisor/human verifies these items before merge.</p><ul><li>Supervisor-owned: verify deployment</li></ul>
 <p>Residual review findings filed for pre-release triage:</p><ul><li><a href="https://github.com/o/r/issues/44">#44</a>: Residual defect</li></ul>`
 				}
