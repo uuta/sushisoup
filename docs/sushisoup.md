@@ -25,6 +25,43 @@ their metadata remain stored for audit, but active runtime refuses to start or
 recover them. Operators must inspect such a row explicitly instead of replaying
 an uncertain writer.
 
+## Draft vertical slices
+
+`sushisoup slice` drafts 1–5 implementation issues from exactly one of `--goal TEXT`,
+`--goal-file PATH`, or `--from-issue N`. A source issue must be open. Pass
+`--repo owner/name` to select a configured repository. The command reads
+`--config PATH` when supplied, then checks the configured
+`SUSHISOUP_SOURCE_CHECKOUT`, then `~/.config/sushisoup/repositories.yml` or
+`repositories.yaml` when looking up an implicit configuration. It resolves
+`main_checkout_path` or `workspace_root/default_branch` from that mapping.
+
+- `--max-slices N` sets the plan limit. The default is 3 and the range is 1–5.
+- `--dry-run` is the default. It prints Markdown in dependency order and makes
+  zero GitHub writes. `--json` emits the validated plan instead, with zero-based
+  dependency indices in the emitted order.
+- `--create` publishes the issues in dependency order and inserts GitHub issue
+  references into downstream contracts. With `--parent N`, it verifies that the
+  parent is open before publication and links each draft as a sub-issue.
+  A source labeled `observation` receives one comment listing the drafts and
+  stays open. The creation summary includes the issue numbers, also available
+  in order as `issue_numbers` with `--json`. If publication stops after creating
+  some issues, the error names those issues. Inspect GitHub before retrying.
+- `--engine E --model M --effort F` overrides the entire PM model setting.
+  Otherwise the command reads the PM override from PostgreSQL when configured
+  and falls back to the built-in PM defaults when there is no override.
+
+Planning uses a tracked-path inventory from the configured checkout and one
+structured model invocation in external temporary scratch. The OS sandbox
+requires Linux `unshare` and `bwrap` or macOS `sandbox-exec`. Codex planning keeps
+its login in isolated provider state and disables model-directed shell and
+file tools, web search, and connected tools. The command validates each
+contract and the full dependency graph before preview or publication.
+Required verification must be obtainable in a worktree. Unordered slices
+must have disjoint target paths.
+
+The command writes no workflow database records and applies no labels.
+Adding `status:ready` manually after reviewing the contract is the authorization to run.
+
 ## Label projection
 
 Lifecycle projection is exactly one of `status:ready`, `status:in-progress`,

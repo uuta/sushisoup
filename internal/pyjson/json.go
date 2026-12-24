@@ -85,10 +85,11 @@ func Decode(raw []byte) (any, error) {
 // DecodeOptions keeps the permissive Engineer evidence decoder separate from
 // the strict review protocol decoder.
 type DecodeOptions struct {
-	Evidence         bool
-	MaxIntegerDigits int
-	MaxValues        int
-	MaxDepth         int
+	Evidence            bool
+	RejectDuplicateKeys bool
+	MaxIntegerDigits    int
+	MaxValues           int
+	MaxDepth            int
 }
 
 func DecodeWithOptions(raw []byte, options DecodeOptions) (any, error) {
@@ -148,6 +149,11 @@ func readOptions(d *json.Decoder, options DecodeOptions, special map[int64]float
 				name, ok := key.(string)
 				if !ok {
 					return nil, errors.New("non-string object key")
+				}
+				if options.RejectDuplicateKeys {
+					if _, found := o.Lookup(name); found {
+						return nil, errors.New("duplicate JSON object key")
+					}
 				}
 				v, err := readOptions(d, options, special, raw, remaining, depth+1)
 				if err != nil {

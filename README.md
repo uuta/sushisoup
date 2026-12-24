@@ -117,6 +117,18 @@ Put the goal, requested changes, non-goals, acceptance criteria, and required ve
 
 The issue body is the work contract. Issue comments are not included in that contract. Edit the body to change requirements; do not rely on a comment to update an assignment already in progress.
 
+### Draft issues from a goal
+
+```sh
+sushisoup slice --repo owner/repo --goal "Show a summary of recent runs"
+sushisoup slice --repo owner/repo --from-issue 42 --parent 30 --create
+```
+
+The default preview runs a read-only planner against the configured base checkout.
+Use `--create` to publish the validated drafts and `--parent` to link them under an
+open issue. Review the contracts and add `status:ready` manually when each issue
+is ready for the runner. See the [slice command guide](docs/sushisoup.md#draft-vertical-slices).
+
 ### Read the labels
 
 | Label | Meaning | What you do |

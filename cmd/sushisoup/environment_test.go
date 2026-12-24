@@ -53,7 +53,7 @@ func TestCLIArgumentsPrecedeEnvironment(t *testing.T) {
 		{[]string{"pr-watcher", "--unexpected"}, 2},
 		{[]string{"review-service", "status", "--repo", "o/r"}, 2},
 	}
-	for _, cmd := range []string{"doctor", "run-evidence", "check-identity", "launcher", "pr-watcher", "issue-label-projector", "workflow-monitor", "escape-observer", "review-service", "pm-step-service", "engineer-result", "mark-pr-open", "record-ci-failure-classification", "record-review-comment-resolution", "base-sync", "mark-blocked", "resume", "model-settings", "provision-labels"} {
+	for _, cmd := range []string{"doctor", "slice", "run-evidence", "check-identity", "launcher", "pr-watcher", "issue-label-projector", "workflow-monitor", "escape-observer", "review-service", "pm-step-service", "engineer-result", "mark-pr-open", "record-ci-failure-classification", "record-review-comment-resolution", "base-sync", "mark-blocked", "resume", "model-settings", "provision-labels"} {
 		tests = append(tests, struct {
 			args []string
 			exit int
