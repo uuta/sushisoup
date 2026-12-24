@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -143,16 +144,28 @@ func TestResumeHelp(t *testing.T) {
 
 func TestSliceCLI(t *testing.T) {
 	requireSliceSandbox(t)
-	root, err := os.MkdirTemp("/var/tmp", "sushisoup-slice-cli-")
+	temp, err := os.MkdirTemp("/var/tmp", "sushisoup-slice-cli-")
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, os.RemoveAll(root)) })
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(temp)) })
+	root, err := filepath.EvalSymlinks(temp)
+	require.NoError(t, err)
 	checkout := filepath.Join(root, "checkout")
 	home := filepath.Join(root, "home")
 	bin := filepath.Join(root, "bin")
-	for _, dir := range []string{checkout, home, bin, filepath.Join(home, ".codex")} {
-		require.NoError(t, os.Mkdir(dir, 0700))
+	for _, dir := range []string{checkout, home, bin, filepath.Join(home, ".codex"), filepath.Join(root, "github"),
+		filepath.Join(home, ".config", "gh"), filepath.Join(home, ".config", "sushisoup")} {
+		require.NoError(t, os.MkdirAll(dir, 0700))
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".codex", "auth.json"), []byte("fixture-login"), 0600))
+	for _, file := range []string{
+		filepath.Join(root, "github", "hosts.yml"),
+		filepath.Join(home, ".config", "gh", "hosts.yml"),
+		filepath.Join(home, ".config", "sushisoup", "env"),
+		filepath.Join(root, "pgpass"),
+		filepath.Join(root, "owner-env"),
+	} {
+		require.NoError(t, os.WriteFile(file, []byte("FIXTURE_SECRET=fixture-secret"), 0600))
+	}
 	git := func(args ...string) string {
 		t.Helper()
 		raw, err := exec.Command("git", append([]string{"-C", checkout}, args...)...).CombinedOutput()
@@ -174,9 +187,39 @@ func TestSliceCLI(t *testing.T) {
 	}
 	trace := filepath.Join(root, "gh.trace")
 	promptTest := filepath.Join(root, "plan.jsonl")
+	networkProbe := ""
+	if runtime.GOOS == "linux" {
+		listener, err := net.Listen("tcp4", "127.0.0.1:0")
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, listener.Close()) })
+		port := listener.Addr().(*net.TCPAddr).Port
+		networkProbe = fmt.Sprintf(`
+		# The provider must reach its API. A nested tool namespace must not
+		# connect to the same listener or recover the masked credentials.
+		/usr/bin/timeout 2 /bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/$1' probe %d
+		/usr/bin/bwrap --unshare-user --unshare-pid --unshare-net --die-with-parent \
+			--ro-bind / / --dev /dev --proc /proc -- /bin/sh -ec '
+				if /usr/bin/timeout 2 /bin/bash -c "exec 3<>/dev/tcp/127.0.0.1/\$1" probe "$1" 2>/dev/null; then
+					exit 88
+				fi
+				test -z "$(cat "$2" 2>/dev/null || true)"
+				if (touch nested-checkout-write) 2>/dev/null; then exit 89; fi
+			' probe %d '%s/github/hosts.yml'
+		`, port, port, root)
+	}
 	writeScript("codex", fmt.Sprintf(`
 test "$(pwd -P)" = '%s'
 test "$1" = exec
+case " $* " in *' -s read-only '*) ;; *) exit 84;; esac
+case " $* " in *' approval_policy="never" '*) ;; *) exit 85;; esac
+case " $* " in *' web_search="disabled" '*) ;; *) exit 86;; esac
+case " $* " in *' danger-full-access '*) exit 87;; esac
+test -z "${GH_TOKEN+x}${PGPASSWORD+x}${SUSHISOUP_DATABASE_URL+x}"
+for file in '%s/github/hosts.yml' '%s/.config/gh/hosts.yml' '%s/.config/sushisoup/env' '%s/pgpass' '%s/owner-env'
+do
+  test -z "$(cat "$file" 2>/dev/null || true)"
+done
+%s
 schema=
 while [ "$#" -gt 0 ]; do
   if [ "$1" = --output-schema ]; then schema="$2"; shift; fi
@@ -195,7 +238,7 @@ if (touch checkout-write) 2>/dev/null; then exit 81; fi
 if (touch .git/model-write) 2>/dev/null; then exit 82; fi
 touch "$TMPDIR/model-write"
 cat '%s'
-`, checkout, checkout, promptTest))
+`, checkout, root, home, home, root, root, networkProbe, checkout, promptTest))
 	writeScript("gh", fmt.Sprintf(`
 trace='%s'
 case "$1 $2" in
@@ -251,7 +294,9 @@ esac
 		require.NoError(t, os.WriteFile(promptTest, raw, 0600))
 	}
 	writePlan(encodedPlan)
-	load := fixtureLoader(home, runtimeenv.FileKey+"=", "PATH="+bin+":/usr/bin:/bin",
+	load := fixtureLoader(home, runtimeenv.FileKey+"="+filepath.Join(root, "owner-env"), "PATH="+bin+":/usr/bin:/bin",
+		"GH_CONFIG_DIR="+filepath.Join(root, "github"), "PGPASSFILE="+filepath.Join(root, "pgpass"),
+		"GH_TOKEN=fixture-token", "PGPASSWORD=fixture-password",
 		"SUSHISOUP_DATABASE_URL=invalid-explicit-model-must-take-precedence")
 	base := []string{"slice", "--repo", "owner/repo", "--config", config, "--engine", "codex", "--model", "fixture", "--effort", "low"}
 	invoke := func(args ...string) (int, string, string) {

@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -196,11 +197,8 @@ func configuredCheckout(ctx context.Context, o options, env runtimeenv.Environme
 	}
 	child := env.Child()
 	source := env.Get("SUSHISOUP_SOURCE_CHECKOUT")
-	if source == "" && !o.configGiven {
-		_, source, err = launcher.CheckoutPathsContext(ctx, ".", child)
-		if err != nil {
-			return "", err
-		}
+	if !o.configGiven && source != "" && !filepath.IsAbs(source) {
+		return "", errors.New("SUSHISOUP_SOURCE_CHECKOUT must be absolute")
 	}
 	path, err := launcher.FindConfig(source, home, o.configPath, o.configGiven)
 	if err != nil {
@@ -291,10 +289,18 @@ func draftPlan(ctx context.Context, o options, env runtimeenv.Environment, check
 		return plan{}, err
 	}
 	prompt := fmt.Sprintf("%s\nRepository: %s\nMaximum slices: %d\nGoal (JSON string): %s\n", plannerPrompt, o.repo, o.maximum, input)
+	if runtime.GOOS == "darwin" && model.Engine == "codex" {
+		context, err := macCodexContext(ctx, checkout, env.Child())
+		if err != nil {
+			return plan{}, err
+		}
+		prompt += context
+	}
 	prompt, err = reviewprocess.ProviderPrompt("", prompt, model.Engine, schema)
 	if err != nil {
 		return plan{}, err
 	}
+	ignorePathCase := caseInsensitiveCheckout(checkout)
 	runner := reviewprocess.Runner{}
 	_, err = runner.Run(reviewprocess.Options{
 		Argv: argv, Engine: model.Engine, Prompt: prompt, Worktree: checkout,
@@ -304,7 +310,7 @@ func draftPlan(ctx context.Context, o options, env runtimeenv.Environment, check
 			switch key {
 			case "TMPDIR":
 				return scratch, true
-			case runtimeenv.FileKey:
+			case runtimeenv.FileKey, "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "PGPASSFILE", "PGSERVICEFILE":
 				return env.Lookup(key)
 			default:
 				return env.ChildLookup(key)
@@ -314,7 +320,7 @@ func draftPlan(ctx context.Context, o options, env runtimeenv.Environment, check
 		ExternalScratch: scratch, MaxOutputBytes: 8 << 20,
 		Validate: func(value any) error {
 			var err error
-			result, err = validatePlan(value, o.maximum)
+			result, err = validatePlan(value, o.maximum, ignorePathCase)
 			return err
 		},
 	})

@@ -5,6 +5,8 @@ import (
 	jsonv2 "encoding/json/v2"
 	"fmt"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -12,6 +14,8 @@ import (
 	"unicode"
 
 	"github.com/uuta/sushisoup/internal/pyjson"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
 type plan struct {
@@ -40,13 +44,17 @@ type beforeMergeCheck struct {
 }
 
 var (
-	titlePattern         = regexp.MustCompile(`^\[[^\[\]\s]+\] \S.*$`)
-	commandName          = regexp.MustCompile(`^(?:\./)?[a-zA-Z0-9][a-zA-Z0-9_./+-]*$`)
-	keyPattern           = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
-	planningOnly         = regexp.MustCompile(`(?i)^(?:(?:clarify|reconcile|decide|determine|define|agree on|review|discuss)\b.*\b(?:policy|specifications?|requirements?|scope|options?|what to (?:do|build))\b|(?:investigate|research)\b|policy clarification\b|specification (?:reconciliation|investigation)\b)`)
-	implementationAction = regexp.MustCompile(`(?i)\b(?:and|then) (?:add|implement|fix|update|remove|ship|build|wire|change|enforce|document)\b`)
-	artifactPointer      = regexp.MustCompile(`(?i)(?:^|[[:space:][:punct:]])tmp/`)
-	ciOnly               = regexp.MustCompile(`(?i)\b(?:ci[- ]only|(?:github actions|pipeline|ci|checks?)\s+(?:is |are |turns? )?(?:green|passes?|passing|succeeds?|successful)|gh (?:run|workflow|pr checks)\b|wait for (?:ci|github actions)|(?:in|on|via) (?:ci|github actions)\b)`)
+	titlePattern        = regexp.MustCompile(`^\[[^\[\]\s]+\] \S.*$`)
+	commandName         = regexp.MustCompile(`^(?:\./)?[a-zA-Z0-9][a-zA-Z0-9_./+-]*$`)
+	keyPattern          = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
+	planningOnly        = regexp.MustCompile(`(?i)^(?:(?:assess|evaluate|analy[sz]e|clarify|reconcile|decide|determine|define|agree on|review|discuss)\b.*\b(?:polic(?:y|ies)|specifications?|requirements?|scope|options?|what to (?:do|build))\b|(?:investigate|research)\b|policy clarification\b|specification (?:reconciliation|investigation)\b)`)
+	mixedImplementation = regexp.MustCompile(`(?i)\b(?:and|then) (?:add|implement|fix|update|remove|build|wire|change|enforce|refactor|replace)\b`)
+	implementationScope = regexp.MustCompile(`(?i)\b(?:add|implement|fix|update|remove|ship|build|wire|change|enforce|write|document|refactor|replace|extend|create|configure|enable|disable|integrate|migrate|emit|expose|persist|render|route|return|reject|show|support|cover|prevent|test|handle|rename|introduce|validate|publish|link|record|describe|finish)\b`)
+	outsideRepoChange   = regexp.MustCompile(`(?i)\b(?:issue|pr|pull request) (?:comment|body|description)\b|\b(?:record|document|publish|write) (?:the |a )?(?:decision|recommendation)\b`)
+	artifactPointer     = regexp.MustCompile(`(?i)(?:^|[[:space:][:punct:]])tmp/`)
+	ciOnly              = regexp.MustCompile(`(?i)\b(?:ci[- ]only|(?:github actions|pipeline|ci|checks?)\s+(?:is |are |turns? )?(?:green|passes?|passing|succeeds?|successful)|gh(?:\s+(?:--\S+|[^\s]+/[^\s]+))*\s+(?:api|run|workflow|pr\s+checks)\b|api\.github\.com\b|/actions/(?:runs|workflows)\b|wait for (?:ci|github actions)|(?:in|on|via) (?:ci|github actions)\b)`)
+	manualFormat        = regexp.MustCompile(`(?i)^(?:check|verify|inspect|confirm|compare|open|assert)\s+(.+?)\s+=>\s+expect\s+(.+)$`)
+	vagueCheck          = regexp.MustCompile(`(?i)^(?:(?:that |the )?(?:everything|all|it|things|tests?|checks?)\s*(?:works?|works? correctly|passes?|succeeds?|looks? good|runs?)?|works?(?: correctly| as expected)?|success|as expected|proper output|correct output|expected output|correct behavior|no errors|ok|passing|done)[.!]?$`)
 )
 
 func validPath(path string) bool {
@@ -77,7 +85,8 @@ func concreteVerification(check string) bool {
 	}
 	switch strings.ToLower(words[0]) {
 	case "check", "verify", "inspect", "confirm", "compare", "open", "assert":
-		return len(words) >= 4
+		match := manualFormat.FindStringSubmatch(check)
+		return len(match) == 3 && concreteObservation(match[1]) && concreteObservation(match[2])
 	case "pytest", "make":
 		return true
 	case "go", "git", "rtk", "npm", "pnpm", "bun", "yarn", "cargo", "uv", "python", "python3", "node", "bash", "sh",
@@ -92,6 +101,19 @@ func concreteVerification(check string) bool {
 	}
 }
 
+func concreteObservation(text string) bool {
+	text = strings.Trim(strings.TrimSpace(text), "`.!")
+	return len(strings.Fields(text)) >= 2 && !vagueCheck.MatchString(text)
+}
+
+func isPlanningOnly(text string) bool {
+	return planningOnly.MatchString(strings.TrimSpace(text)) && !mixedImplementation.MatchString(text)
+}
+
+func providesImplementation(text string) bool {
+	return implementationScope.MatchString(text) && !isPlanningOnly(text) && !outsideRepoChange.MatchString(text)
+}
+
 func (s sliceContract) validate() error {
 	if !titlePattern.MatchString(s.Title) || !contractText(s.Title) || strings.ContainsAny(s.Title, "\n\t") {
 		return fmt.Errorf("title must have the form [scope] summary on one line")
@@ -100,11 +122,6 @@ func (s sliceContract) validate() error {
 		return fmt.Errorf("goal must be non-empty text")
 	}
 	_, summary, _ := strings.Cut(s.Title, "] ")
-	for _, value := range []string{summary, s.Goal} {
-		if planningOnly.MatchString(strings.TrimSpace(value)) && !implementationAction.MatchString(value) {
-			return fmt.Errorf("policy and specification investigation require an implementation goal")
-		}
-	}
 	for _, section := range []struct {
 		name  string
 		items []string
@@ -120,6 +137,10 @@ func (s sliceContract) validate() error {
 			slices.ContainsFunc(section.items, func(value string) bool { return !contractText(value) }) {
 			return fmt.Errorf("%s must contain non-empty text items", section.name)
 		}
+	}
+	scopeChanges := slices.ContainsFunc(s.InScope, providesImplementation)
+	if !scopeChanges || isPlanningOnly(summary) || (!providesImplementation(summary) && !providesImplementation(s.Goal)) {
+		return fmt.Errorf("title or goal and in_scope must describe an implementation change")
 	}
 	for _, path := range s.TouchedPaths {
 		if !validPath(path) {
@@ -142,7 +163,7 @@ func (s sliceContract) validate() error {
 	return nil
 }
 
-func validatePlan(value any, maximum int) (plan, error) {
+func validatePlan(value any, maximum int, ignorePathCase bool) (plan, error) {
 	root, ok := value.(*pyjson.Object)
 	if !ok {
 		return plan{}, fmt.Errorf("invalid slice plan schema: expected a JSON object")
@@ -179,10 +200,10 @@ func validatePlan(value any, maximum int) (plan, error) {
 		}
 		keys[key] = i
 	}
-	return orderPlan(result, keys)
+	return orderPlan(result, keys, ignorePathCase)
 }
 
-func orderPlan(input plan, keys map[string]int) (plan, error) {
+func orderPlan(input plan, keys map[string]int, ignorePathCase bool) (plan, error) {
 	n := len(input.Slices)
 	deps := make([][]int, n)
 	reachable := make([][]bool, n)
@@ -209,7 +230,7 @@ func orderPlan(input plan, keys map[string]int) (plan, error) {
 			return plan{}, fmt.Errorf("dependency cycle involving slice %d", i)
 		}
 		for j := range i {
-			if !seen[j] && !reachable[j][i] && overlaps(input.Slices[i], input.Slices[j]) {
+			if !seen[j] && !reachable[j][i] && overlaps(input.Slices[i], input.Slices[j], ignorePathCase) {
 				return plan{}, fmt.Errorf("slices %d and %d have overlapping touched_paths without dependency ordering", j, i)
 			}
 		}
@@ -252,9 +273,32 @@ func dependencyIndex(raw json.RawMessage, keys map[string]int) (int, error) {
 	return strconv.Atoi(string(raw))
 }
 
-func overlaps(a, b sliceContract) bool {
-	for _, left := range a.TouchedPaths {
-		for _, right := range b.TouchedPaths {
+// Probe an entry known to exist without writing a case-variant file. Comparing
+// identities also handles case-sensitive checkouts containing both spellings.
+func caseInsensitiveCheckout(checkout string) bool {
+	lower, err := os.Stat(filepath.Join(checkout, ".git"))
+	if err != nil {
+		return false
+	}
+	upper, err := os.Stat(filepath.Join(checkout, ".GIT"))
+	return err == nil && os.SameFile(lower, upper)
+}
+
+func overlaps(a, b sliceContract, ignorePathCase bool) bool {
+	paths := func(raw []string) []string {
+		if !ignorePathCase {
+			return raw
+		}
+		fold := cases.Fold()
+		folded := make([]string, 0, len(raw))
+		for _, path := range raw {
+			folded = append(folded, fold.String(norm.NFC.String(path)))
+		}
+		return folded
+	}
+	rightPaths := paths(b.TouchedPaths)
+	for _, left := range paths(a.TouchedPaths) {
+		for _, right := range rightPaths {
 			if left == right || strings.HasPrefix(left, right+"/") || strings.HasPrefix(right, left+"/") {
 				return true
 			}

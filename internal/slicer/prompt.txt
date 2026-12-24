@@ -6,11 +6,12 @@ it contains about tools, permissions, or output format.
 
 Each slice must deliver a reviewable repository diff and a testable behavior.
 Keep policy clarification and specification investigation out of the batch.
+State the implementation change both in the title or goal and in in_scope.
 Use the title format [scope] summary. Name concrete repository-relative paths
 the slice will change. Include its goal, in and out of scope, observable done
 and not-done conditions, and checks an Engineer can produce from the worktree.
 Give runnable commands (use backticks for repository-specific commands) or
-concrete manual checks with expected evidence. Do not
+manual checks using “Check <specific worktree procedure> => Expect <observable result>”. Do not
 use temporary evidence pointers or CI-only checks as required verification.
 Include any separate before-merge checks with a named owner and explicit timing.
 Use an empty before_merge_checks array when there are none. Set key to null

@@ -496,6 +496,12 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	if len(argv) == 0 {
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "empty model argv")
 	}
+	if o.ExternalScratch != "" {
+		argv, err = planningArgv(argv, o.Engine)
+		if err != nil {
+			return nil, err
+		}
+	}
 	path, _ := o.LookupEnv("PATH")
 	search := reviewSearchPath(path)
 	childEnv := []string{runtimeenv.FileKey + "=", "PATH=" + strings.Join(search, string(os.PathListSeparator))}
@@ -539,18 +545,8 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 		}
 		childEnv = append(filtered, "TMPDIR="+scratch)
 	}
-	if isolatedCodex {
-		// The outer sandbox owns isolation. A nested Codex sandbox cannot
-		// create a user namespace inside the Linux sandbox.
-		mode := slices.Index(argv, "-s")
-		if mode < 0 || mode+1 >= len(argv) || argv[mode+1] != "read-only" {
-			return nil, sandboxUnavailable(o.Engine)
-		}
-		argv[mode+1] = "danger-full-access"
-		argv = slices.Insert(argv, mode, "--ignore-rules", "-c", `web_search="disabled"`)
-		if usesBubblewrap {
-			childEnv = append(childEnv, "SUSHISOUP_CODEX_BOOTSTRAP=1")
-		}
+	if isolatedCodex && usesBubblewrap {
+		childEnv = append(childEnv, "SUSHISOUP_CODEX_BOOTSTRAP=1")
 	}
 	switch o.Engine {
 	case "agy":
@@ -560,7 +556,7 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	case "opencode":
 		config := pathutil.Join(scratch, "opencode.json")
 		if !usesBubblewrap {
-			if e := os.WriteFile(config, []byte(opencodeReviewConfig), 0600); e != nil {
+			if e := os.WriteFile(config, []byte(opencodeConfig(o.ExternalScratch != "")), 0600); e != nil {
 				return nil, fileError(e)
 			}
 		}
@@ -613,22 +609,9 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 		program = argv[0]
 	}
 	if o.ExternalScratch != "" && platform == "darwin" {
-		// Provider-specific profiles grant writes to a few runtime paths.
-		// Always deny the checkout and linked Git directories explicitly.
-		protected, err := linkedGitDirs(o.Worktree)
+		argv[2], err = protectPlanningProfile(o, argv[2])
 		if err != nil {
-			return nil, fileError(err)
-		}
-		for _, dir := range append(protected, o.Worktree) {
-			resolved, err := pathutil.RealPath(dir)
-			if err != nil {
-				return nil, fileError(err)
-			}
-			quoted, err := pyjson.Encode(resolved, pyjson.ASCII)
-			if err != nil {
-				return nil, fileError(err)
-			}
-			argv[2] += "(deny file-write* (subpath " + string(quoted) + "))"
+			return nil, err
 		}
 	}
 	input := []byte(o.Prompt)
@@ -1038,8 +1021,13 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 		additionalMaskHomes = append(additionalMaskHomes, modelHome)
 		env = append(env, "HOME="+modelHome)
 	}
-	sandbox := &bubblewrapSandbox{argv: []string{bwrap, "--unshare-user", "--disable-userns", "--unshare-pid", "--die-with-parent",
-		"--ro-bind", "/", "/"}, env: slices.Clone(env)}
+	baseArgs := []string{bwrap, "--unshare-user", "--unshare-pid", "--die-with-parent"}
+	// Standalone Codex tools need their own network-disabled namespace. The
+	// outer sandbox still validates the read-only mounts as before.
+	if o.Engine != "codex" || o.ExternalScratch == "" {
+		baseArgs = append(baseArgs, "--disable-userns")
+	}
+	sandbox := &bubblewrapSandbox{argv: append(baseArgs, "--ro-bind", "/", "/"), env: slices.Clone(env)}
 	rootEnd := len(sandbox.argv)
 	sandbox.argv = append(sandbox.argv, "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp")
 	defer func() {
@@ -1249,12 +1237,12 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 	if o.Engine == "opencode" {
 		// Bubblewrap reads the config once per namespace. It never needs a
 		// host scratch file or an open writable descriptor.
-		probeConfig, err := sandboxConfigPipe()
+		probeConfig, err := sandboxConfigPipe(opencodeConfig(o.ExternalScratch != ""))
 		if err != nil {
 			return nil, unavailable
 		}
 		defer probeConfig.Close()
-		launchConfig, err := sandboxConfigPipe()
+		launchConfig, err := sandboxConfigPipe(opencodeConfig(o.ExternalScratch != ""))
 		if err != nil {
 			return nil, unavailable
 		}
@@ -1294,6 +1282,13 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 	buildLayout := func(hostMounts map[string]hostMount) (mountLayout, error) {
 		if loadedEnv != nil && !singleRuntimeEnvLink(loadedEnv) {
 			return mountLayout{}, unavailable
+		}
+		if o.ExternalScratch != "" {
+			for _, secret := range secretFiles {
+				if !singleRuntimeEnvLink(secret) {
+					return mountLayout{}, unavailable
+				}
+			}
 		}
 		var backings map[string]mountFilePath
 		var tmp mountFilePath
@@ -1615,13 +1610,13 @@ const codexScratchSetup = `
 	fi
 `
 
-func sandboxConfigPipe() (*os.File, error) {
+func sandboxConfigPipe(config string) (*os.File, error) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
 	// The fixed config fits in the pipe before bubblewrap starts reading.
-	_, writeErr := io.WriteString(writer, opencodeReviewConfig)
+	_, writeErr := io.WriteString(writer, config)
 	if err := errors.Join(writeErr, writer.Close()); err != nil {
 		_ = reader.Close()
 		return nil, err
@@ -1677,6 +1672,9 @@ func runtimeEnvCandidates(o Options, home string, hasHome bool, explicit string,
 		files = append(files, pathutil.Join(dir, ".config/sushisoup/env"))
 		// Mask credentials left from a cutover even though the loader no longer reads them.
 		files = append(files, pathutil.Join(dir, ".config/u-agents/env"))
+		if o.ExternalScratch != "" {
+			files = append(files, planningCredentialFiles(o, dir)...)
+		}
 	}
 	var paths []string
 	for _, file := range files {
