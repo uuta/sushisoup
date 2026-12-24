@@ -48,54 +48,6 @@ Run one pass manually:
 mise -C app run issue-label-projector
 ```
 
-## Draft vertical slice issues
-
-Run `sushisoup slice` to draft a dependency-ordered batch of implementation
-issues for a configured repository.
-
-```sh
-sushisoup slice --repo owner/name --goal-file ./goal.md --max-slices 3 --json
-sushisoup slice --repo owner/name --from-issue 42 --parent 15 --create
-```
-
-| Flag | Behavior |
-| --- | --- |
-| `--repo owner/name` | Required. Uses the entry in `repositories.yml` and reads `main_checkout_path`, or `workspace_root/default_branch`. |
-| `--goal text` | Use goal text supplied on the command line. Pick exactly one of `--goal`, `--goal-file`, and `--from-issue`. |
-| `--goal-file path` | Read the goal from a local file. |
-| `--from-issue N` | Read the title and body of an open issue in the target repository. |
-| `--parent N` | With `--create`, verify the parent is open and link each created issue as its sub-issue. |
-| `--max-slices N` | Set the maximum batch size between 1 and 5. Defaults to 3. |
-| `--config path` | Select a specific repositories config. Otherwise searches the explicitly configured absolute `SUSHISOUP_SOURCE_CHECKOUT`, then the home config directory. |
-| `--json` | Emit the validated plan in dependency order, with zero-based dependencies in that order. Successful publication also includes the created issue numbers and URLs. |
-| `--dry-run` | Preview only. This is the default. |
-| `--create` | Publish issues in dependency order, including GitHub issue numbers in downstream contracts. Mutually exclusive with `--dry-run`. |
-| `--engine e --model m --effort ef` | Override the PM model as a complete triple. With PostgreSQL configured, the command reads the effective `pm` role setting. Otherwise it uses the built-in PM defaults. |
-
-The planner makes one structured-output invocation with read-only checkout
-access. Linux requires system `unshare` and `bwrap`, and macOS requires
-`sandbox-exec`. Use a logged-in model CLI supported by the review runner.
-For Codex, use a CLI login stored in its `auth.json`. The planner copies the
-login into its private runtime directory for the invocation.
-On Linux, Codex shell tools use a nested read-only sandbox with network
-access disabled. On macOS the planner supplies a bounded checkout inventory
-and tracked repository guidance so it can plan without nested shell tools.
-The other provider tool policies deny remote operations. The outer sandbox masks common
-GitHub and PostgreSQL credential files, including the loaded runner environment.
-A missing sandbox stops planning. Scratch and logs are temporary and live
-outside the checkout. The command validates all contracts before publishing,
-including required verification, dependency cycles and overlapping paths.
-A dry run performs no GitHub or PostgreSQL writes.
-
-When the source issue carries the `observation` label, successful publication
-adds one comment referencing the new issues and leaves the source issue open.
-If a GitHub write fails after some issues were created, the command reports
-their confirmed numbers. Inspect those issues and their links before retrying
-to avoid creating duplicate drafts.
-
-The publisher creates issues without labels and never queues a run. Review each
-contract and manually apply `status:ready` to authorize the launcher to claim it.
-
 ## Review-to-PR flow
 
 The Engineer commits a clean HEAD and invokes `sushisoup engineer-result` with the

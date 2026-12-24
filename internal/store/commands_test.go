@@ -348,16 +348,3 @@ func TestModelSettingsCancellationWhileWaitingForDatabaseLock(t *testing.T) {
 		})
 	}
 }
-
-func TestReadPMModel(t *testing.T) {
-	s, databaseURL := testStore(t)
-	get := func(string) string { return databaseURL }
-	policy, err := ReadPMModel(t.Context(), get)
-	require.NoError(t, err)
-	require.Equal(t, ReviewModelPolicy{DefaultPMEngine, DefaultPMModel, DefaultPMEffort}, policy)
-	_, err = s.ModelSettings(t.Context(), "set", []string{"pm", "claude", "claude-opus-5-5", "high"})
-	require.NoError(t, err)
-	policy, err = ReadPMModel(t.Context(), get)
-	require.NoError(t, err)
-	require.Equal(t, ReviewModelPolicy{"claude", "claude-opus-5-5", "high"}, policy)
-}

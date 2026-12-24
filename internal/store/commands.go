@@ -243,23 +243,6 @@ func (tx *ReviewTx) reviewOptions() (*pyjson.Object, error) {
 	}
 	return options, nil
 }
-
-// ReadPMModel resolves the standalone planner policy with a single read.
-func ReadPMModel(ctx context.Context, get func(string) string) (ReviewModelPolicy, error) {
-	db, err := openOwner(ctx, get)
-	if err != nil {
-		return ReviewModelPolicy{}, err
-	}
-	defer db.conn.Close(ctx)
-	var model ReviewModelPolicy
-	err = db.conn.QueryRow(ctx, `
-		SELECT COALESCE(s.engine, $1), COALESCE(s.model, $2), COALESCE(s.effort, $3)
-		FROM (VALUES (1)) AS singleton(n)
-		LEFT JOIN model_role_settings s ON s.role = 'pm'
-	`, DefaultPMEngine, DefaultPMModel, DefaultPMEffort).Scan(&model.Engine, &model.Model, &model.Effort)
-	return model, err
-}
-
 func (s *Store) ModelSettings(ctx context.Context, command string, args []string, present ...func(*ModelSettingsSnapshot) error) (result *ModelSettingsSnapshot, err error) {
 	return s.modelSettings(ctx, command, args, false, present...)
 }
