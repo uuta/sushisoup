@@ -84,14 +84,8 @@ and accepted dispositions remain authoritative.
 Apply additive migration 017 with the review/PM/notification workers. The nullable
 review-result column preserves old documents without changing their statuses or
 artifact hashes. The existing candidate-bound review-to-triage-to-child input
-carries the list alongside submission evidence. PR preparation leads with the
-Before/After outcome and includes a comparison table when screenshot evidence
-was submitted. It puts executed verification commands and their outcomes
-directly in the PR body’s `<details><summary>Verification evidence</summary>`
-drawer. A `tmp/` pointer cannot substitute for concrete evidence.
-Every external criterion appears verbatim below the drawer with the consumer
-“Supervisor/human verifies these items before merge.” Residual release-blocker
-links also appear below the drawer when applicable.
+carries the list alongside submission evidence. PR preparation includes every
+criterion with the consumer “Supervisor/human verifies these items before merge.”
 The existing ready-to-merge notification reads the same authoritative review list.
 Required CI pass/fail remains the deterministic PR-watcher gate; non-binary facts
 remain human verification, and automatic merge policy is unchanged.

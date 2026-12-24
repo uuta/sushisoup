@@ -67,33 +67,10 @@ func TestPMPR(t *testing.T) {
 			job.Set("source_review_execution_id", passID)
 			job.Set("input", pyjson.O("head_sha", head))
 			body := "Verified fixture body\n\nCloses #1"
-			switch name {
-			case "residual-fence":
+			if name == "residual-fence" {
 				body += "\n\n" + "```go\nexample()"
-			case "residual":
-				const before = "![Before](https://assets.example/before.png)"
-				const after = "https://assets.example/after.png?raw=1"
-				input := object(job.Get("input"))
-				input.Set("submission_evidence", pyjson.O("commands", []any{"go test ./..."}, "outcomes", []any{"passed"},
-					"before", before, "after", after))
-				input.Set("unverifiable_external", []any{"Supervisor-owned: verify deployment"})
-				body = "Before, checks filled the opening summary. After, maintainers can scan the result first.\n\n" +
-					"| Before | After |\n| --- | --- |\n| " + before + " | ![After](" + after + ") |\n\n" +
-					"<details>\n<summary>Verification evidence</summary>\n\n- `go test ./...` — passed\n\n" +
-					"Supervisor/human verifies these items before merge.\n- Supervisor-owned: verify deployment\n\n</details>\n\n    ```"
 			}
-			result := pyjson.O("action", "open_pr", "summary", "Ready", "instructions", nil, "title", "Fixture PR 日本語", "body", body, "human_attention_reason", nil)
-			if name == "residual" {
-				validated, err := pmprotocol.Validate("pr_preparation", result, object(job.Get("input")))
-				require.NoError(t, err)
-				body = "Before, checks filled the opening summary. After, maintainers can scan the result first.\n\n" +
-					"| Before | After |\n| --- | --- |\n| ![Before](https://assets.example/before.png) | ![After](https://assets.example/after.png?raw=1) |\n\n" +
-					"<details>\n<summary>Verification evidence</summary>\n\n- `go test ./...` — passed\n\n</details>\n\n    ```\n\n" +
-					"Supervisor/human verifies these items before merge.\n- Supervisor-owned: verify deployment"
-				require.Equal(t, body, pmprotocol.Text(validated, "body"))
-				result = validated
-			}
-			job.Set("result", result)
+			job.Set("result", pyjson.O("action", "open_pr", "title", "Fixture PR 日本語", "body", body))
 			command := prCommandConfig{Root: root, Git: git, Bare: bare, Mode: name}
 			shellQuote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 			script := "#!/bin/sh\nexec " + shellQuote(binary) + " -test.run=^TestPRCommandChild$ -- git \"$@\"\n"
@@ -294,14 +271,6 @@ func TestPMPR(t *testing.T) {
 				body += "\n\n" + section
 				success := name == "residual" || name == "residual-replay"
 				rendered := `<p>Closing #1</p><ul><li><a href="https://github.com/o/r/issues/44">#44</a>: Residual defect</li></ul>`
-				if name == "residual" {
-					rendered = `<p>Before, checks filled the opening summary. After, maintainers can scan the result first.</p>
-<table><tr><th>Before</th><th>After</th></tr><tr><td><img src="https://assets.example/before.png"></td><td><img src="https://assets.example/after.png?raw=1"></td></tr></table>
-<details><summary>Verification evidence</summary><ul><li><code>go test ./...</code> — passed</li></ul></details>
-<pre><code>&#96;&#96;&#96;</code></pre>
-<p>Supervisor/human verifies these items before merge.</p><ul><li>Supervisor-owned: verify deployment</li></ul>
-<p>Residual review findings filed for pre-release triage:</p><ul><li><a href="https://github.com/o/r/issues/44">#44</a>: Residual defect</li></ul>`
-				}
 				if success || name == "residual-hidden" || name == "residual-remote-moved" {
 					preview = &gh.Result{Out: rendered}
 				}
