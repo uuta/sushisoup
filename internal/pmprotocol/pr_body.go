@@ -443,8 +443,8 @@ var (
 	pointerCue          = regexp.MustCompile(`(?i)\b(?:see|refer to|inspect|find|open|read|in|at|from)\b`)
 	cleanWorktree       = regexp.MustCompile(`(?i)^(?:clean worktree|(?:the )?worktree (?:is |was )?clean)\b`)
 	recordedTiming      = regexp.MustCompile(`(?i)^median\b[^\n]*:\s*[0-9]+(?:\.[0-9]+)?\s*(?:ns|us|µs|μs|ms|s)(?:[.!])?$`)
-	allCommandsResult   = regexp.MustCompile(`(?i)^all (?:([a-z]+|[0-9]+) )?commands (?:have )?(?:passed|failed|succeeded|exited(?: with)?(?: code| status)? [0-9]+)\b`)
 	pendingCheck        = regexp.MustCompile(`(?i)\b(not (?:yet )?(?:run|executed|tested|verified)|pending|will (?:need to |have to )?run|should run|(?:need|required|left|yet|plan) to run|to be (?:run|verified)|must run)\b|^\s*(?:[-*]\s*)?(?:(?:please|then|still)\s+)?(?:run|rerun|repeat|verify|check|todo|pending|will|should|must|need)\b`)
+	unrecordedOutcome   = regexp.MustCompile(`(?i)^(?:all (?:[a-z0-9]+ )?commands (?:should|will|must)\b|(?:outcome|result) not recorded\b|not (?:run|executed|recorded)\b)`)
 	reviewClauses       = regexp.MustCompile(`(?i)([.!?;])[ \t]+((?:please |then |still )?(?:run|rerun|repeat|verify|check|todo|pending|will|should|must|need|not yet)\b)`)
 )
 
@@ -485,6 +485,7 @@ func pointerOnlyBlock(node *html.Node) bool {
 
 type verificationCheck struct {
 	command, outcome string
+	commandRecord    string
 	prose            string
 }
 
@@ -498,51 +499,46 @@ func submittedChecks(input *pyjson.Object) ([]verificationCheck, error) {
 		}
 		outcomes, _ := evidence.Get("outcomes").([]any)
 		named := namedOutcomes(evidence.Get("outcomes"))
-		batch := submittedBatchOutcome(named, outcomes, len(commands))
-		paired := 0
+		group := false
 		for i, entry := range commands {
-			var command, outcome string
-			var argv []any
-			switch entry := entry.(type) {
-			case *pyjson.Object:
-				command, outcome = recordedCommand(entry.Get("command")), recordedOutcome(entry)
-				argv, _ = entry.Get("command").([]any)
-			case string:
-				command = entry
-			}
-			command = strings.TrimSpace(command)
-			if outcome == "" {
-				associated, found := named[command]
-				if !found && i < len(outcomes) && (batch == "" || len(outcomes) >= len(commands)) {
-					// Only unnamed strings use positional association.
-					result, _ := outcomes[i].(string)
-					associated = strings.TrimSpace(result)
-				}
-				outcome = associated
+			record := Object(entry)
+			command := recordedCommand(entry)
+			if _, ok := entry.(*pyjson.Object); ok {
+				command = recordedCommand(record.Get("command"))
 			}
 			if command == "" {
-				return nil, fmt.Errorf("open_pr requires an outcome for each submitted verification command")
+				alternate, err := alternateCommand(record)
+				if err != nil {
+					return nil, err
+				}
+				checks = append(checks, alternate)
+				group = true
+				continue
 			}
-			if outcome != "" {
-				paired++
+			outcome := recordedOutcome(record)
+			if outcome == "" {
+				var found bool
+				outcome, found = named[command]
+				if !found && len(outcomes) >= len(commands) {
+					result, _ := outcomes[i].(string)
+					outcome = strings.TrimSpace(result)
+				}
 			}
-			command, outcome = redact.Credentials(command), redact.Credentials(outcome)
-			if argv != nil {
-				command = recordedCommand(publicationArgv(argv))
+			safeCommand := redact.Credentials(command)
+			if argv, ok := record.Get("command").([]any); ok {
+				safeCommand = recordedCommand(publicationArgv(argv))
 			}
-			if onlyArtifact(command) || outcome != "" && !concreteOutcome(outcome) {
-				return nil, fmt.Errorf("open_pr submitted verification requires a concrete command and outcome")
+			if onlyArtifact(safeCommand) {
+				return nil, fmt.Errorf("open_pr submitted verification requires a concrete command")
 			}
-			checks = append(checks, verificationCheck{command: command, outcome: outcome})
+			outcome = redact.Credentials(outcome)
+			group = group || !concreteOutcome(outcome)
+			checks = append(checks, verificationCheck{command: safeCommand, outcome: outcome})
 		}
-		switch {
-		case paired == len(commands):
-		case paired == 0 && batch != "":
-			for i := range checks {
-				checks[i].outcome = batch
+		if group {
+			if err := groupSubmittedChecks(checks, commands, evidence.Get("outcomes")); err != nil {
+				return nil, err
 			}
-		default:
-			return nil, fmt.Errorf("open_pr requires an outcome for each submitted verification command")
 		}
 	}
 	reviews, _ := input.Get("verification").([]any)
@@ -620,39 +616,118 @@ func redactArgValue(prefix, value, fallback string) string {
 	return fallback
 }
 
-// A shared outcome must explicitly cover the batch. Short positional lists
-// and topic labels alone cannot establish which commands a result describes.
-func submittedBatchOutcome(named map[string]string, outcomes []any, count int) string {
-	candidates := make(map[string]struct{})
-	for _, outcome := range named {
-		candidates[outcome] = struct{}{}
-	}
-	if len(outcomes) == 1 {
-		if outcome, ok := outcomes[0].(string); ok {
-			candidates[strings.TrimSpace(outcome)] = struct{}{}
-		}
-	}
-	var batch string
-	for outcome := range candidates {
-		match := allCommandsResult.FindStringSubmatch(outcome)
-		if match == nil || !concreteOutcome(outcome) {
+// The command record supplied by the Engineer remains literal when its
+// fields do not establish a canonical command/result pair.
+func alternateCommand(record *pyjson.Object) (verificationCheck, error) {
+	fields := pyjson.O()
+	var check verificationCheck
+	var candidate string
+	candidates := 0
+	for _, field := range record.Fields {
+		switch field.Key {
+		case "command", "outcome", "result", "exit", "exit_code":
 			continue
 		}
-		label := strings.ToLower(match[1])
-		words := []string{"", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"}
-		declared, err := strconv.Atoi(label)
+		fields.Set(field.Key, field.Value)
+		switch field.Key {
+		case "log", "log_path", "path", "artifact", "description", "name":
+			continue
+		}
+		command := recordedCommand(field.Value)
+		if command == "" || onlyArtifact(command) {
+			continue
+		}
+		candidate = command
+		candidates++
+		if field.Key == "cmd" || field.Key == "argv" || field.Key == "invocation" || commandPrefix.MatchString(command) {
+			check.command = redact.Credentials(command)
+		}
+	}
+	if check.command == "" && candidates == 1 {
+		check.command = redact.Credentials(candidate)
+	}
+	if check.command == "" {
+		return check, fmt.Errorf("open_pr submitted verification requires a concrete command")
+	}
+	encoded, err := pyjson.EncodeEvidence(publicationValue(fields), pyjson.Unicode)
+	check.commandRecord = string(encoded)
+	return check, err
+}
+
+func groupSubmittedChecks(checks []verificationCheck, commands []any, outcomes any) error {
+	var group strings.Builder
+	group.WriteString("Commands:")
+	for i := range checks {
+		command := checks[i].command
+		if checks[i].commandRecord != "" {
+			command = checks[i].commandRecord
+		}
+		group.WriteString("\n" + command)
+		checks[i].outcome = ""
+	}
+	group.WriteString("\n\nRecorded outcomes:")
+	concrete := false
+	for i, entry := range commands {
+		record := Object(entry)
+		fields := pyjson.O()
+		for _, field := range record.Fields {
+			switch field.Key {
+			case "outcome", "result", "exit", "exit_code":
+				fields.Set(field.Key, field.Value)
+			}
+		}
+		if len(fields.Fields) == 0 {
+			continue
+		}
+		safe := publicationValue(fields)
+		encoded, err := pyjson.EncodeEvidence(safe, pyjson.Unicode)
 		if err != nil {
-			declared = slices.Index(words, label)
+			return err
 		}
-		if label != "" && declared != count {
-			continue
-		}
-		if batch != "" {
-			return ""
-		}
-		batch = outcome
+		fmt.Fprintf(&group, "\nCommand record %d: %s", i+1, encoded)
+		concrete = concrete || concreteRecordedOutcome(safe)
 	}
-	return redact.Credentials(batch)
+	if pyjson.Truthy(outcomes) || concreteRecordedOutcome(outcomes) {
+		safe := publicationValue(outcomes)
+		encoded, err := pyjson.EncodeEvidence(safe, pyjson.Unicode)
+		if err != nil {
+			return err
+		}
+		group.WriteString("\n" + string(encoded))
+		concrete = concrete || concreteRecordedOutcome(safe)
+	}
+	if !concrete {
+		return fmt.Errorf("open_pr submitted verification requires a concrete outcome")
+	}
+	checks[0].prose = group.String()
+	return nil
+}
+
+func concreteRecordedOutcome(value any) bool {
+	switch value := value.(type) {
+	case string:
+		return !pendingCheck.MatchString(value) && !unrecordedOutcome.MatchString(strings.TrimSpace(value)) && concreteOutcome(value)
+	case bool:
+		return true
+	case []any:
+		return slices.ContainsFunc(value, concreteRecordedOutcome)
+	case *pyjson.Object:
+		if value != nil {
+			for _, field := range value.Fields {
+				switch field.Key {
+				case "command", "cmd", "argv", "invocation", "log", "log_path", "path", "artifact":
+					continue
+				}
+				if concreteRecordedOutcome(field.Value) {
+					return true
+				}
+			}
+		}
+		return false
+	default:
+		_, err := strconv.ParseFloat(pyjson.Str(value), 64)
+		return err == nil
+	}
 }
 
 func namedOutcomes(value any) map[string]string {
@@ -743,6 +818,9 @@ func verificationDrawer(checks []verificationCheck) string {
 	drawer.WriteString("<details>\n<summary>" + verificationSummary + "</summary>\n\n")
 	for _, check := range checks {
 		record := check.prose
+		if record == "" && check.outcome == "" {
+			continue
+		}
 		if record == "" {
 			record = "Command: " + check.command + "\nOutcome: " + check.outcome
 		}
@@ -844,13 +922,24 @@ func publicationValue(value any) any {
 		return copy
 	case *pyjson.Object:
 		if v != nil {
-			copy := v.Copy()
+			copy := pyjson.O()
 			for _, field := range v.Fields {
-				if argv, ok := field.Value.([]any); field.Key == "command" && ok {
-					copy.Set(field.Key, publicationArgv(argv))
-					continue
+				var safe any
+				switch value := field.Value.(type) {
+				case string:
+					prefix := field.Key + "="
+					safe = strings.TrimPrefix(redactArgValue(prefix, value, prefix+redact.Credentials(value)), prefix)
+				case []any:
+					switch field.Key {
+					case "command", "cmd", "argv", "invocation":
+						safe = publicationArgv(value)
+					default:
+						safe = publicationValue(value)
+					}
+				default:
+					safe = publicationValue(value)
 				}
-				copy.Set(field.Key, publicationValue(field.Value))
+				copy.Fields = append(copy.Fields, pyjson.Field{Key: redact.Credentials(field.Key), Value: safe})
 			}
 			return copy
 		}
