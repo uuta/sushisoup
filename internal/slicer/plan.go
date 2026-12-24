@@ -60,6 +60,10 @@ var policyWork = regexp.MustCompile(`(?i)\b(?:investigat\w*|clarif\w*|decid\w*|d
 var readOnlyWork = regexp.MustCompile(`(?i)^(?:only\s+)?(?:read|inspect|review|study|audit|investigate|research|analy[sz]e|discuss|decide|recommend|determine|clarify|assess|survey|collect|summarize)\b`)
 var noRepoChange = regexp.MustCompile(`(?i)\b(?:no (?:code|source|repo(?:sitory)?|file|worktree) (?:changes?|edits?|diff)|without (?:any )?(?:code|source|repo(?:sitory)?|file) (?:changes?|edits?)|(?:checkout|worktree|repository|code|source) (?:stays?|remains?) unchanged)\b`)
 var coordinationOutcome = regexp.MustCompile(`(?i)\b(?:stakeholders?|consensus|agreement|agree(?:s|d)?|sign[ -]?off|approval decision|meeting|slack|recommendation|written decision|decision (?:is|has been) (?:recorded|made))\b`)
+
+// A standalone grep invocation may search for a URL as data. Exclude shell
+// substitutions, operators, and redirects outside literal arguments.
+var literalURLSearch = regexp.MustCompile(`^grep(?:[ \t]+(?:'[^'\r\n]*'|"[^"\\$` + "`" + `\r\n]*"|[^\s'";|&<>()$` + "`" + `\\]+)+)+$`)
 var remoteAddress = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s` + "`" + `<>"']+`)
 var networkClient = regexp.MustCompile(`(?i)(?:^|[;|&` + "`" + `])\s*(?:[\w./-]+/)?(?:curl|wget|httpie|http|https|fetch|nc|ncat|ssh|scp|sftp)(?:$|[\s;|&])`)
 var ciVariable = regexp.MustCompile(`(?i)\$\{?(?:[A-Z0-9_]*CI(?:_|[A-Z0-9_]*(?:URL|HOST|TOKEN))|[A-Z0-9_]*(?:PIPELINE|WORKFLOW|BUILD)_(?:URL|HOST|TOKEN))`)
@@ -86,6 +90,12 @@ func validVerification(text string) bool {
 	if hostedCheck.MatchString(text) || tmpEvidence.MatchString(text) || vagueTarget.MatchString(text) || ciVariable.MatchString(text) {
 		return false
 	}
+	command := text
+	if localCommand.MatchString(text) {
+		command = strings.Split(text, "`")[1]
+	}
+	concrete := concreteCommand(command)
+	localSearch := concrete && literalURLSearch.MatchString(command)
 	localAddress := false
 	for _, address := range remoteAddress.FindAllString(text, -1) {
 		target, err := url.Parse(address)
@@ -93,19 +103,16 @@ func validVerification(text string) bool {
 			return false
 		}
 		host := target.Hostname()
-		if !strings.EqualFold(host, "localhost") && !net.ParseIP(host).IsLoopback() {
+		loopback := strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
+		if !loopback && !localSearch {
 			return false
 		}
-		localAddress = true
+		localAddress = localAddress || loopback
 	}
 	if networkClient.MatchString(text) && (!localAddress || strings.Contains(text, "$")) {
 		return false
 	}
-	command := text
-	if localCommand.MatchString(text) {
-		command = strings.Split(text, "`")[1]
-	}
-	if concreteCommand(command) {
+	if concrete {
 		return true
 	}
 	// Manual checks need both an identifiable local target and an expected observation.

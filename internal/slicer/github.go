@@ -174,13 +174,14 @@ func render(c contract, dependency func(int) string) string {
 // Model fields are text. Keep Markdown block markers inside the field and
 // preserve inline command formatting. Only the renderer emits headings and links.
 var markdownBlock = regexp.MustCompile(`^(?:[#>+=~-]|\x60{3,}|\*|[0-9]{1,9}[.)][ \t])`)
+var markdownTicks = regexp.MustCompile("`+")
 var markdownHTML = strings.NewReplacer("\\", "\\\\", "<", "\\<", ">", "\\>", "&", "\\&")
 
 func markdownText(text string) string {
 	lines := strings.Split(strings.TrimSpace(text), "\n")
 	for i, raw := range lines {
 		line := strings.TrimSpace(raw)
-		escaped := markdownHTML.Replace(line)
+		escaped := escapeMarkdownLine(line)
 		if marker := markdownBlock.FindStringIndex(line); marker != nil && !strings.HasPrefix(line, ">") {
 			// Put the escape at the punctuation after a numeric list marker.
 			at := strings.IndexAny(line[:marker[1]], "#>+=~-*`.)")
@@ -189,4 +190,30 @@ func markdownText(text string) string {
 		lines[i] = escaped
 	}
 	return strings.Join(lines, "\n")
+}
+
+// Markdown backslash escapes are literal inside a code span. Escape only
+// the prose between spans, and leave potential opening fences to markdownText.
+func escapeMarkdownLine(line string) string {
+	ticks := markdownTicks.FindAllStringIndex(line, -1)
+	var out strings.Builder
+	end := 0
+	for i := 0; i < len(ticks); i++ {
+		start, width := ticks[i][0], ticks[i][1]-ticks[i][0]
+		if start == 0 && width >= 3 {
+			continue
+		}
+		for j := i + 1; j < len(ticks); j++ {
+			if ticks[j][1]-ticks[j][0] != width {
+				continue
+			}
+			out.WriteString(markdownHTML.Replace(line[end:start]))
+			end = ticks[j][1]
+			out.WriteString(line[start:end])
+			i = j
+			break
+		}
+	}
+	out.WriteString(markdownHTML.Replace(line[end:]))
+	return out.String()
 }

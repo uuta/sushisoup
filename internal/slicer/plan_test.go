@@ -52,6 +52,18 @@ func TestContractValidation(t *testing.T) {
 		{"CI URL variable", func(c *contract) { c.RequiredVerification = []string{"`curl -fsS \"$CI_URL\"`"} }, "required_verification"},
 		{"implicit remote fetch", func(c *contract) { c.RequiredVerification = []string{"wget -q \"$BUILD_SERVER\""} }, "required_verification"},
 		{"local file predicate", func(c *contract) { c.RequiredVerification = []string{"test -f cmd/run.go"} }, ""},
+		{"local grep with literal URL", func(c *contract) {
+			c.RequiredVerification = []string{"grep -F 'https://example.com/help' README.md"}
+		}, ""},
+		{"formatted local grep with literal URL", func(c *contract) {
+			c.RequiredVerification = []string{"`grep -F \"https://example.com/help\" README.md`"}
+		}, ""},
+		{"remote fetch chained to local grep", func(c *contract) {
+			c.RequiredVerification = []string{"grep -F 'https://example.com/help' README.md && curl -fsS https://ci.example.com/builds/latest"}
+		}, "required_verification"},
+		{"remote substitution in grep arguments", func(c *contract) {
+			c.RequiredVerification = []string{"grep -F 'https://example.com/help' \"$(curl -fsS https://ci.example.com/builds/latest)\""}
+		}, "required_verification"},
 		{"local server", func(c *contract) { c.RequiredVerification = []string{"curl -fsS http://127.0.0.1:3000/health"} }, ""},
 		{"hosted CI manual", func(c *contract) { c.RequiredVerification = []string{"Verify `review.yml` passes in GitHub Actions"} }, "required_verification"},
 		{"temporary evidence", func(c *contract) { c.RequiredVerification = []string{"cat tmp/evidence.txt"} }, "required_verification"},
@@ -176,12 +188,21 @@ func TestMarkdownSectionBoundaries(t *testing.T) {
 	c := fixtureContract()
 	c.Goal = "Present the result\n```lang\n## Fake heading\n<!-- hidden"
 	c.InScope = []string{"Details\n~~~bad\n## Fake scope"}
-	c.RequiredVerification = []string{"`test -f cmd/run.go`"}
+	c.RequiredVerification = []string{
+		"`test -f cmd/run.go`",
+		"`go test ./... && go vet ./...`",
+		"`grep -E 'a\\.b' README.md`",
+		"Compare <input> & <output> with ``echo 'a`b' && true`` and `test -f cmd/run.go`.",
+	}
 	c.DependsOn = []int{0}
 	body := render(c, func(int) string { return "#101" })
 	require.Contains(t, body, "\\```lang\n\\## Fake heading\n\\<!-- hidden")
 	require.Contains(t, body, "\\~~~bad\n  \\## Fake scope")
 	require.Contains(t, body, "\n## Required verification\n\n- `test -f cmd/run.go`")
+	for _, command := range c.RequiredVerification[1:3] {
+		require.Contains(t, body, "- "+command+"\n")
+	}
+	require.Contains(t, body, "Compare \\<input\\> \\& \\<output\\> with ``echo 'a`b' && true`` and `test -f cmd/run.go`.")
 	require.True(t, strings.HasSuffix(body, "\n## Dependencies\n\n- #101\n\n"), "%s", body)
 }
 
