@@ -86,6 +86,10 @@ review-result column preserves old documents without changing their statuses or
 artifact hashes. The existing candidate-bound review-to-triage-to-child input
 carries the list alongside submission evidence. PR preparation includes every
 criterion with the consumer “Supervisor/human verifies these items before merge.”
+The PR body records executed commands and paired outcomes directly inside
+`<details><summary>Verification evidence</summary>…</details>`. A `tmp/` pointer
+by itself does not record verification. The Supervisor criteria and residual
+review issue links follow the drawer at top level.
 The existing ready-to-merge notification reads the same authoritative review list.
 Required CI pass/fail remains the deterministic PR-watcher gate; non-binary facts
 remain human verification, and automatic merge policy is unchanged.

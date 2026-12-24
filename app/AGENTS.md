@@ -97,8 +97,10 @@ terminal target from either.
 - Never commit review results, comments or execution records, including
   `tmp/review-result.json`, `tmp/review-executions/` and
   `tmp/pm-step-executions/`. PostgreSQL holds their authoritative records.
-- Write verification commands and outcomes directly in the PR body; a pointer
-  to a `tmp/` file alone is insufficient.
+- Write executed verification commands and their outcomes directly in the PR
+  body inside `<details><summary>Verification evidence</summary>…</details>`.
+  A pointer to a `tmp/` file alone is insufficient. Keep the Supervisor and
+  residual review sections outside the drawer.
 - `basesync` decides nothing semantic. The PM resolves conflicts when the issue
   contract determines the result, and otherwise escalates with the exact
   decision needed. After a resolution, re-run local verification and re-review

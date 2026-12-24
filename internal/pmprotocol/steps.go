@@ -67,22 +67,12 @@ func Validate(kind string, value any, input *pyjson.Object) (*pyjson.Object, err
 		}
 	}
 	result = result.Copy()
-	if kind == "pr_preparation" && action == "open_pr" && pyjson.Truthy(input.Get("unverifiable_external")) {
-		values, ok := input.Get("unverifiable_external").([]any)
-		if !ok {
-			return nil, reviewprotocol.NewError(reviewprotocol.ClassTypeError, "external requirements must be iterable")
+	if kind == "pr_preparation" && action == "open_pr" {
+		body, err := normalizePRBody(Text(result, "body"), input)
+		if err != nil {
+			return nil, err
 		}
-		section := "Supervisor/human verifies these items before merge."
-		for _, v := range values {
-			s, ok := v.(string)
-			if !ok {
-				return nil, reviewprotocol.NewError(reviewprotocol.ClassTypeError, "external requirement must be a string")
-			}
-			section += "\n- " + s
-		}
-		if !strings.Contains(Text(result, "body"), section) {
-			result.Set("body", Text(result, "body")+"\n\n"+section)
-		}
+		result.Set("body", body)
 	}
 	if action == "select_review" {
 		if result.Get("workflow_identifier") != "noninteractive" {
