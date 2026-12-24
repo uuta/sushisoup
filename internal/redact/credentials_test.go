@@ -12,6 +12,8 @@ func TestCredentials(t *testing.T) {
 		{`'Authorization: Basic bm90LWEtY3JlZGVudGlhbA=='`, `'Authorization: Basic [REDACTED]'`},
 		{`'Authorization: Bearer fixture-access'`, `'Authorization: Bearer [REDACTED]'`},
 		{`[preview](https://fixture:credential@example.test/screenshot?sig=credential&view=mobile)`, `[preview](https://[REDACTED]@example.test/screenshot?sig=[REDACTED]&view=mobile)`},
+		{`![preview](https://example.test/screenshot?key=desktop&token=fixture-access&api_key=fixture-api-key)`, `![preview](https://example.test/screenshot?key=desktop&token=[REDACTED]&api_key=[REDACTED])`},
+		{`https://example.test/screenshot?key=ghp_111111111111111111111111`, `https://example.test/screenshot?key=[REDACTED]`},
 		{`reported ghp_111111111111111111111111`, `reported [REDACTED]`},
 	} {
 		if got := Credentials(tc.source); got != tc.want {

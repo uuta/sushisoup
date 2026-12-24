@@ -67,13 +67,16 @@ func TestPromptAndTriage(t *testing.T) {
 
 func TestPRPreparationBody(t *testing.T) {
 	const lead = "Before, reviewers scanned raw logs. Now they can read the outcome first."
-	const visuals = "\n\n| Before | After |\n| --- | --- |\n| ![old](https://example.test/old.png) | ![new](https://example.test/new.png) |"
+	const before = "![old](https://example.test/old.png?key=desktop)"
+	const after = "![new](https://example.test/new.png?key=mobile)"
+	const visuals = "\n\n| Before | After |\n| --- | --- |\n| " + before + " | " + after + " |"
 	const gate = "Supervisor/human verifies these items before merge.\n- Check production rollout."
 	drawer := func(evidence string) string {
 		return "<details>\n<summary>Verification evidence</summary>\n\n" + evidence + "\n\n</details>"
 	}
 	const records = "- `go test ./...` — passed\n- `go vet ./...` — no diagnostics"
-	submission := pyjson.O("commands", []any{"go test ./...", "go vet ./..."}, "outcomes", []any{"passed", "no diagnostics"})
+	submission := pyjson.O("commands", []any{"go test ./...", "go vet ./..."}, "outcomes", []any{"passed", "no diagnostics"},
+		"before", before, "after", after)
 	validate := func(body string, evidence *pyjson.Object, review ...any) (string, error) {
 		value := result("open_pr")
 		value.Set("title", "PR")
@@ -85,6 +88,10 @@ func TestPRPreparationBody(t *testing.T) {
 		return Text(v, "body"), err
 	}
 	t.Run("preserves visuals and canonical audit section", func(t *testing.T) {
+		prompt, err := Prompt("pr_preparation", pyjson.O("submission_evidence", submission))
+		if err != nil || !strings.Contains(prompt, before) || !strings.Contains(prompt, after) {
+			t.Fatalf("submitted visual links changed in the prompt: %v", err)
+		}
 		base := lead + visuals + "\n\n" + drawer(records)
 		for _, body := range []string{base, base + "\n\n" + gate} {
 			got, err := validate(body, submission)
