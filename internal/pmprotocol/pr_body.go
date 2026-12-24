@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/uuta/sushisoup/internal/pyjson"
+	"github.com/uuta/sushisoup/internal/pyshlex"
 	"github.com/uuta/sushisoup/internal/redact"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
 	"github.com/yuin/goldmark"
@@ -107,7 +108,43 @@ func supervisorSection(value any) (string, error) {
 		}
 		section += "\n- " + s
 	}
-	return section, nil
+	return literalAuditHTML(section), nil
+}
+
+// Escape raw HTML while leaving Markdown links and code spans intact.
+func literalAuditHTML(section string) string {
+	source := []byte(section)
+	var escaped strings.Builder
+	start := 0
+	write := func(segment text.Segment) {
+		escaped.Write(source[start:segment.Start])
+		escaped.WriteString(strings.ReplaceAll(string(source[segment.Start:segment.Stop]), "<", "&lt;"))
+		start = segment.Stop
+	}
+	doc := prMarkdown.Parser().Parse(text.NewReader(source))
+	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		var segments *text.Segments
+		switch n := n.(type) {
+		case *ast.RawHTML:
+			segments = n.Segments
+		case *ast.HTMLBlock:
+			segments = n.Lines()
+		default:
+			return ast.WalkContinue, nil
+		}
+		for i := range segments.Len() {
+			write(segments.At(i))
+		}
+		if block, ok := n.(*ast.HTMLBlock); ok && block.HasClosure() {
+			write(block.ClosureLine)
+		}
+		return ast.WalkContinue, nil
+	})
+	escaped.Write(source[start:])
+	return escaped.String()
 }
 
 type prBodyLayout struct {
@@ -404,6 +441,9 @@ var (
 	proseSeparator      = regexp.MustCompile(`(?i)(?:\s+and(?:\s+(?:it|they))?|\s+with|\s+(?:it|they))$`)
 	artifactReference   = regexp.MustCompile(`(?:^|[^\w/])(?:\.{1,2}/)*/?tmp/[^\s<>()]+`)
 	pointerCue          = regexp.MustCompile(`(?i)\b(?:see|refer to|inspect|find|open|read|in|at|from)\b`)
+	cleanWorktree       = regexp.MustCompile(`(?i)^(?:clean worktree|(?:the )?worktree (?:is |was )?clean)\b`)
+	recordedTiming      = regexp.MustCompile(`(?i)^median\b[^\n]*:\s*[0-9]+(?:\.[0-9]+)?\s*(?:ns|us|µs|μs|ms|s)(?:[.!])?$`)
+	allCommandsResult   = regexp.MustCompile(`(?i)^all (?:([a-z]+|[0-9]+) )?commands (?:have )?(?:passed|failed|succeeded|exited(?: with)?(?: code| status)? [0-9]+)\b`)
 	pendingCheck        = regexp.MustCompile(`(?i)\b(not (?:yet )?(?:run|executed|tested|verified)|pending|will (?:need to |have to )?run|should run|(?:need|required|left|yet|plan) to run|to be (?:run|verified)|must run)\b|^\s*(?:[-*]\s*)?(?:(?:please|then|still)\s+)?(?:run|rerun|repeat|verify|check|todo|pending|will|should|must|need)\b`)
 	reviewClauses       = regexp.MustCompile(`(?i)([.!?;])[ \t]+((?:please |then |still )?(?:run|rerun|repeat|verify|check|todo|pending|will|should|must|need|not yet)\b)`)
 )
@@ -458,32 +498,51 @@ func submittedChecks(input *pyjson.Object) ([]verificationCheck, error) {
 		}
 		outcomes, _ := evidence.Get("outcomes").([]any)
 		named := namedOutcomes(evidence.Get("outcomes"))
+		batch := submittedBatchOutcome(named, outcomes, len(commands))
+		paired := 0
 		for i, entry := range commands {
 			var command, outcome string
+			var argv []any
 			switch entry := entry.(type) {
 			case *pyjson.Object:
-				command, outcome = Text(entry, "command"), recordedOutcome(entry)
+				command, outcome = recordedCommand(entry.Get("command")), recordedOutcome(entry)
+				argv, _ = entry.Get("command").([]any)
 			case string:
 				command = entry
 			}
 			command = strings.TrimSpace(command)
 			if outcome == "" {
 				associated, found := named[command]
-				if !found && i < len(outcomes) {
+				if !found && i < len(outcomes) && (batch == "" || len(outcomes) >= len(commands)) {
 					// Only unnamed strings use positional association.
 					result, _ := outcomes[i].(string)
 					associated = strings.TrimSpace(result)
 				}
 				outcome = associated
 			}
-			if command == "" || outcome == "" {
+			if command == "" {
 				return nil, fmt.Errorf("open_pr requires an outcome for each submitted verification command")
 			}
+			if outcome != "" {
+				paired++
+			}
 			command, outcome = redact.Credentials(command), redact.Credentials(outcome)
-			if onlyArtifact(command) || !concreteOutcome(outcome) {
+			if argv != nil {
+				command = recordedCommand(publicationArgv(argv))
+			}
+			if onlyArtifact(command) || outcome != "" && !concreteOutcome(outcome) {
 				return nil, fmt.Errorf("open_pr submitted verification requires a concrete command and outcome")
 			}
 			checks = append(checks, verificationCheck{command: command, outcome: outcome})
+		}
+		switch {
+		case paired == len(commands):
+		case paired == 0 && batch != "":
+			for i := range checks {
+				checks[i].outcome = batch
+			}
+		default:
+			return nil, fmt.Errorf("open_pr requires an outcome for each submitted verification command")
 		}
 	}
 	reviews, _ := input.Get("verification").([]any)
@@ -502,6 +561,100 @@ func submittedChecks(input *pyjson.Object) ([]verificationCheck, error) {
 	return checks, nil
 }
 
+func recordedCommand(value any) string {
+	switch value := value.(type) {
+	case string:
+		return strings.TrimSpace(value)
+	case []any:
+		args := make([]string, 0, len(value))
+		for _, arg := range value {
+			s, ok := arg.(string)
+			if !ok {
+				return ""
+			}
+			args = append(args, s)
+		}
+		if len(args) > 0 && args[0] != "" {
+			return pyshlex.Join(args)
+		}
+	}
+	return ""
+}
+
+// Mask whole argument values before shell quoting can split them into pieces.
+func publicationArgv(args []any) []any {
+	safe := make([]any, len(args))
+	var previous string
+	for i, arg := range args {
+		value, ok := arg.(string)
+		if !ok {
+			safe[i] = publicationValue(arg)
+			previous = ""
+			continue
+		}
+		redacted := redact.Credentials(value)
+		if key, assigned, ok := strings.Cut(value, "="); ok {
+			redacted = redactArgValue(key+"=", assigned, redacted)
+		}
+		if strings.HasPrefix(previous, "--") {
+			redacted = redactArgValue(previous+" ", value, redacted)
+		}
+		safe[i] = redacted
+		previous = value
+	}
+	return safe
+}
+
+func redactArgValue(prefix, value, fallback string) string {
+	quoted := prefix + strconv.Quote(value)
+	if safe := redact.Credentials(quoted); safe != quoted {
+		if suffix, ok := strings.CutPrefix(safe, prefix); ok {
+			if unquoted, err := strconv.Unquote(suffix); err == nil {
+				if strings.HasSuffix(prefix, "=") {
+					return prefix + unquoted
+				}
+				return unquoted
+			}
+		}
+	}
+	return fallback
+}
+
+// A shared outcome must explicitly cover the batch. Short positional lists
+// and topic labels alone cannot establish which commands a result describes.
+func submittedBatchOutcome(named map[string]string, outcomes []any, count int) string {
+	candidates := make(map[string]struct{})
+	for _, outcome := range named {
+		candidates[outcome] = struct{}{}
+	}
+	if len(outcomes) == 1 {
+		if outcome, ok := outcomes[0].(string); ok {
+			candidates[strings.TrimSpace(outcome)] = struct{}{}
+		}
+	}
+	var batch string
+	for outcome := range candidates {
+		match := allCommandsResult.FindStringSubmatch(outcome)
+		if match == nil || !concreteOutcome(outcome) {
+			continue
+		}
+		label := strings.ToLower(match[1])
+		words := []string{"", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"}
+		declared, err := strconv.Atoi(label)
+		if err != nil {
+			declared = slices.Index(words, label)
+		}
+		if label != "" && declared != count {
+			continue
+		}
+		if batch != "" {
+			return ""
+		}
+		batch = outcome
+	}
+	return redact.Credentials(batch)
+}
+
 func namedOutcomes(value any) map[string]string {
 	named := make(map[string]string)
 	switch value := value.(type) {
@@ -518,7 +671,7 @@ func namedOutcomes(value any) map[string]string {
 			if !ok {
 				continue
 			}
-			command := strings.TrimSpace(Text(record, "command"))
+			command := recordedCommand(record.Get("command"))
 			outcome := recordedOutcome(record)
 			if previous, exists := named[command]; exists && previous != outcome {
 				// Conflicting records cannot establish a result for this command.
@@ -561,7 +714,7 @@ func concreteOutcome(outcome string) bool {
 		if cue := pointerCue.FindStringIndex(report); cue != nil {
 			report = report[:cue[0]]
 		}
-		return commandResult.MatchString(report)
+		return commandResult.MatchString(report) || cleanWorktree.MatchString(report) || recordedTiming.MatchString(outcome)
 	}
 	return true
 }
@@ -693,6 +846,10 @@ func publicationValue(value any) any {
 		if v != nil {
 			copy := v.Copy()
 			for _, field := range v.Fields {
+				if argv, ok := field.Value.([]any); field.Key == "command" && ok {
+					copy.Set(field.Key, publicationArgv(argv))
+					continue
+				}
 				copy.Set(field.Key, publicationValue(field.Value))
 			}
 			return copy

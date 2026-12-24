@@ -186,6 +186,12 @@ func TestPRPreparationBody(t *testing.T) {
 			{"inline result", `{"commands":[{"command":"go test ./...","result":"passed"}]}`, "Command: go test ./...\nOutcome: passed"},
 			{"numeric exit code", `{"commands":[{"command":"go test ./...","exit_code":0,"log":"tmp/test.log"}]}`, "Command: go test ./...\nOutcome: exit 0"},
 			{"nonzero exit", `{"commands":[{"command":"go test ./...","exit":1}]}`, "Command: go test ./...\nOutcome: exit 1"},
+			{"argv with shell quoting", `{"commands":[{"command":["go","vet","./pkg with spaces"],"exit_code":0}]}`, "Command: go vet './pkg with spaces'\nOutcome: exit 0"},
+			{"argv masks credential before quoting", `{"commands":[{"command":["example","--token","fixture-secret 'other-secret"],"exit_code":0}]}`, "Command: example --token '[REDACTED]'\nOutcome: exit 0"},
+			{"measured outcome after path", `{"commands":["go test -bench ."],"outcomes":["Median over five runs on tmp/bench.log: 12.195 µs"]}`, "Command: go test -bench .\nOutcome: Median over five runs on tmp/bench.log: 12.195 µs"},
+			{"worktree state with path", `{"commands":["git status --short"],"outcomes":["Clean worktree after commit; evidence remains ignored under tmp/502"]}`, "Command: git status --short\nOutcome: Clean worktree after commit; evidence remains ignored under tmp/502"},
+			{"explicit batch outcome", `{"commands":["go build ./...","go test ./...","go vet ./..."],"outcomes":{"build_and_vet":"All three commands exited 0.","lint":"Passed."}}`,
+				"Command: go build ./...\nOutcome: All three commands exited 0.\n```\n\n```\nCommand: go test ./...\nOutcome: All three commands exited 0.\n```\n\n```\nCommand: go vet ./...\nOutcome: All three commands exited 0."},
 			{"outcome keys", `{"commands":["go test ./..."],"outcomes":{"go test ./...":"passed","go test ./... -race":"failed"}}`, "Command: go test ./...\nOutcome: passed"},
 			{"outcome records in reverse order", `{"commands":["go test ./...","go vet ./..."],"outcomes":[{"command":"go vet ./...","outcome":"no diagnostics"},{"command":"go test ./...","outcome":"passed"}]}`,
 				"Command: go test ./...\nOutcome: passed\n```\n\n```\nCommand: go vet ./...\nOutcome: no diagnostics"},
@@ -198,7 +204,7 @@ func TestPRPreparationBody(t *testing.T) {
 				}
 				got, err := validate(lead, Object(value))
 				want := lead + "\n\n" + drawer("```\n"+tc.records+"\n```") + "\n\n" + gate
-				if err != nil || got != want {
+				if err != nil || got != want || strings.Contains(got, "fixture-secret") || strings.Contains(got, "other-secret") {
 					t.Fatalf("body=%q err=%v", got, err)
 				}
 				prompt, err := Prompt("pr_preparation", pyjson.O("submission_evidence", value))
@@ -206,6 +212,18 @@ func TestPRPreparationBody(t *testing.T) {
 					t.Fatal("prompt retained an unredacted credential or failed to render", err)
 				}
 			})
+		}
+	})
+	t.Run("renders Supervisor placeholders as text outside the drawer", func(t *testing.T) {
+		criterion := "Deploy <package> from <https://example.test> and check `claim:<generation>:retry`."
+		value := result("open_pr")
+		value.Set("title", "PR")
+		value.Set("body", lead)
+		input := pyjson.O("submission_evidence", submission, "unverifiable_external", []any{criterion})
+		got, err := Validate("pr_preparation", value, input)
+		want := lead + "\n\n" + canonicalDrawer + "\n\n" + supervisorHeading + "\n- " + strings.Replace(criterion, "<package>", "&lt;package>", 1)
+		if err != nil || Text(got, "body") != want {
+			t.Fatalf("body=%q err=%v", Text(got, "body"), err)
 		}
 	})
 	t.Run("retains completed checks from mixed reviewer prose", func(t *testing.T) {
@@ -300,12 +318,16 @@ func TestPRPreparationBody(t *testing.T) {
 		{"credential split by Markdown", lead + "\n\nDiagnostic TOKEN&#61;fixture-token", nil},
 		{"claim with command in local log", lead + "\n\n" + drawer("I ran the checks and they passed. See tmp/review-result.json for the command."), nil},
 		{"parallel list missing outcome", lead, pyjson.O("commands", []any{"go test ./...", "go vet ./..."}, "outcomes", []any{"passed"})},
+		{"batch outcome names the wrong count", lead, pyjson.O("commands", []any{"go test ./...", "go vet ./..."}, "outcomes", pyjson.O("checks", "All three commands exited 0."))},
+		{"batch outcome without a result", lead, pyjson.O("commands", []any{"go test ./...", "go vet ./..."}, "outcomes", pyjson.O("checks", "All commands: see tmp/result.log."))},
+		{"batch outcome is a future task", lead, pyjson.O("commands", []any{"go test ./...", "go vet ./..."}, "outcomes", pyjson.O("checks", "All commands should pass."))},
 		{"named record for a different invocation", lead, pyjson.O("commands", []any{"go test ./..."}, "outcomes", []any{pyjson.O("command", "go test ./... -race", "outcome", "passed")})},
 		{"conflicting named records", lead, pyjson.O("commands", []any{"go test ./..."}, "outcomes", []any{pyjson.O("command", "go test ./...", "outcome", "passed"), pyjson.O("command", "go test ./...", "outcome", "failed")})},
 		{"bare command with scalar summary", lead, pyjson.O("commands", []any{"go test ./..."}, "outcomes", "pass")},
 		{"inline pointer is not overridden by metadata", lead, pyjson.O("commands", []any{pyjson.O("command", "go test ./...", "outcome", "tmp/review-result.json")}, "outcomes", []any{"passed"})},
 		{"missing submitted outcome", lead, pyjson.O("commands", []any{"go test ./..."})},
 		{"submitted outcome points to a report", lead, pyjson.O("commands", []any{"go test ./..."}, "outcomes", []any{"For the full result, see tmp/review-result.json."})},
+		{"worktree outcome only names a report", lead, pyjson.O("commands", []any{"git status --short"}, "outcomes", []any{"For clean worktree status see tmp/status.log."})},
 		{"code plus pointer only", lead + "\n\n" + drawer("```sh\ngo test ./...\n```\n\n[passed](tmp/review-executions/result.json)"), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
