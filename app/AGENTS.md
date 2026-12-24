@@ -145,14 +145,6 @@ terminal target from either.
   populate `$HOME/.sakana/models.json`. Discovery and execution use
   `$HOME/.sakana`. Custom `SAKANA_HOME` is unsupported. Sakana efforts are
   `high` and `xhigh`.
-- Finite planning snapshots `pm` and `pm.challenger` in the enqueue
-  transaction. Both roles display the pinned PM default. An explicit challenger
-  override with a distinct engine or model activates competition. Both
-  candidates receive the same issue input under the OS sandbox. Synthesis
-  requires a behavioral Proof Matrix for Engineer handoff.
-  Preserve the first recorded process identity and recheck ownership before
-  later provider calls. Completion requires all three usage rows and appends
-  the audit event in the completion transaction.
 - Resolve settings once, into a persisted generation/HEAD-bound snapshot.
   Retries, re-armed startup, assignments and watcher handoffs use the recorded
   policy; never reread live settings for a prepared candidate, and never

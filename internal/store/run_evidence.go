@@ -43,10 +43,6 @@ SELECT w.id,w.run_generation,jsonb_build_object(
         JOIN review_finding_dispositions d ON d.execution_id=e.execution_id CROSS JOIN unnest(d.source_lenses) lens
         WHERE e.agent_run_id=w.agent_run_id AND c.run_generation=w.run_generation GROUP BY lens
     ) f),'{}'::jsonb),
-    'planning_events',COALESCE((SELECT jsonb_agg(jsonb_build_object(
-        'kind',event.kind,'recorded_at',event.recorded_at,'payload',event.payload) ORDER BY event.event_id)
-        FROM run_events event WHERE event.agent_run_id=w.agent_run_id AND event.generation=w.run_generation
-          AND event.kind='` + RunEventPlanningCompetition + `'),'[]'::jsonb),
     'local_review_events',COALESCE((SELECT jsonb_agg(jsonb_build_object(
         'kind',event.kind,'recorded_at',event.recorded_at,'payload',event.payload) ORDER BY event.event_id)
         FROM run_events event WHERE event.agent_run_id=w.agent_run_id AND event.generation=w.run_generation
@@ -96,6 +92,6 @@ SELECT jsonb_build_object('repository',$1::text,'issue_number',$2::integer,
  'generations',COALESCE(
     (SELECT jsonb_agg(document ORDER BY id,run_generation) FROM documents),
     jsonb_build_array(jsonb_build_object('work_record_id',NULL,'run_generation',NULL,'issue_snapshot',NULL,'issue_snapshot_hash',NULL,
-    'base_sha',NULL,'submitted_head_sha',NULL,'merged_head_sha',NULL,'merge_record',NULL,'findings_by_lens','{}'::jsonb,'review_calls','[]'::jsonb,'local_review_events','[]'::jsonb,'planning_events','[]'::jsonb,
+    'base_sha',NULL,'submitted_head_sha',NULL,'merged_head_sha',NULL,'merge_record',NULL,'findings_by_lens','{}'::jsonb,'review_calls','[]'::jsonb,'local_review_events','[]'::jsonb,
     'watcher_findings','[]'::jsonb,'watcher_reconciliation','{}'::jsonb,'pm_watcher_disagreements','[]'::jsonb,'token_totals',jsonb_build_object('by_source','[]'::jsonb,'by_engine_model','[]'::jsonb),
     'escape_observations','[]'::jsonb,'follow_up','[]'::jsonb,'window_closed',false))))`

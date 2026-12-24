@@ -116,8 +116,7 @@ func TestInteractiveModelSettingsCommand(t *testing.T) {
 				}).Once()
 				d.SelectModelSetting = func(prompt ModelSettingsPrompt) (int, error) {
 					require.True(t, returned)
-					require.Len(t, prompt.Options, 16)
-					require.Contains(t, prompt.Options[2], "pm.challenger")
+					require.Len(t, prompt.Options, 15)
 					return 0, errModelSettingsBack
 				}
 			}
@@ -138,7 +137,7 @@ func TestEditModelSettingsSaveResetAndFailure(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			db, d := ownerDB(t, true)
 			before := modelSnapshot("", nil)
-			after := modelSnapshot("pm.challenger", []any{"codex", "gpt-6.2-sol", "medium"})
+			after := modelSnapshot("pm", []any{"codex", "gpt-6.2-sol", "medium"})
 			if scenario == "reset" {
 				before, after = after, before
 			}
@@ -147,7 +146,7 @@ func TestEditModelSettingsSaveResetAndFailure(t *testing.T) {
 			}
 			db.EXPECT().ModelSettings(mock.Anything, "show", []string(nil)).Return(fixtureModelSettings(t, before), nil).Once()
 			if scenario == "reset" {
-				db.EXPECT().ModelSettings(mock.Anything, "reset", []string{"pm.challenger"}).Return(nil, nil).Once()
+				db.EXPECT().ModelSettings(mock.Anything, "reset", []string{"pm"}).Return(nil, nil).Once()
 			} else {
 				db.EXPECT().ModelSettings(mock.Anything, "show", []string(nil)).Return(fixtureModelSettings(t, before), nil).Once()
 				if scenario != "validation-failure" {
@@ -155,7 +154,7 @@ func TestEditModelSettingsSaveResetAndFailure(t *testing.T) {
 					if scenario == "failure" {
 						saveErr = errors.New("write rejected")
 					}
-					db.EXPECT().SetVerifiedModel(mock.Anything, "pm.challenger", "codex", "gpt-6.2-sol", "medium").Return(saveErr).Once()
+					db.EXPECT().SetVerifiedModel(mock.Anything, "pm", "codex", "gpt-6.2-sol", "medium").Return(saveErr).Once()
 				}
 			}
 			db.EXPECT().ModelSettings(mock.Anything, "show", []string(nil)).Return(fixtureModelSettings(t, after), nil).Once()
@@ -177,7 +176,7 @@ func TestEditModelSettingsSaveResetAndFailure(t *testing.T) {
 				step++
 				switch step {
 				case 1:
-					return 2, nil
+					return 1, nil
 				case 2:
 					if scenario == "reset" {
 						return 0, nil
@@ -191,10 +190,10 @@ func TestEditModelSettingsSaveResetAndFailure(t *testing.T) {
 					}
 				}
 				expected := rolePrompt(modelRoleRows(fixtureModelSettings(t, after)), prompt.Description)
-				expected.Selected = 2
+				expected.Selected = 1
 				require.Equal(t, expected, prompt)
 				picker := newModelSettingsPicker(prompt, t.Context())
-				assertPickerCursor(t, picker, "pm.challenger")
+				assertPickerCursor(t, picker, "pm")
 				if scenario == "failure" {
 					require.Equal(t, "Could not save: write rejected", prompt.Description)
 				}
@@ -261,7 +260,7 @@ func assertPickerCursor(t *testing.T, picker *modelSettingsPicker, option string
 
 func TestModelSettingsPickerRoleViewport(t *testing.T) {
 	rows := modelRoleRows(fixtureModelSettings(t, modelSnapshot("", nil)))
-	require.Len(t, rows, 16)
+	require.Len(t, rows, 15)
 	prompt := rolePrompt(rows, "")
 	for _, height := range []int{40, 10} {
 		t.Run(fmt.Sprint(height), func(t *testing.T) {

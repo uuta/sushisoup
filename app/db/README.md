@@ -602,8 +602,8 @@ Migration 024 has a paired down migration and does not backfill history.
 attempt. PM and review calls persist their actual engine/model/effort, including
 failed attempts and review retries. Generation comes from the immutable PM step
 or candidate submission, never the current claim. Missing historical work
-records are not backfilled. Ordinary PM and review usage writes are best effort.
-Finite planning competition requires all three usage records before completion.
+records are not backfilled. Usage writes are best effort and cannot change the
+call outcome; a call without usage produces neither a row nor a new warning.
 
 Codex fresh input subtracts cached input; Claude fresh input already excludes
 cache reads and writes. Only these normalized buckets are summed. Nullable
@@ -749,18 +749,3 @@ Sakana PM and review calls run only on Linux, with zero writable host mounts.
 Discovery and execution use `$HOME/.sakana`. Custom `SAKANA_HOME` is
 unsupported. See the [Supervisor checks](../../docs/sushisoup.md#sakana-code-for-pm-and-reviews)
 before applying this migration to the live database.
-
-
-## Finite planning challenger (migration 038)
-
-The embedded migrations make `sushisoup doctor` expect schema version 38.
-Migration 038 adds `pm.challenger` to the role check and seeds zero catalog
-rows or overrides. Its down migration refuses to roll back while a challenger
-override exists. Reset `pm.challenger` before rolling back.
-
-Finite planning stores the optional `challenger_policy` triple in the hashed
-step input when a configured challenger differs from the primary engine or
-model. Pre-start retry copies that input and the primary policy. Completion
-requires three completed usage rows and appends one `planning_competition`
-event in the same transaction. `run-evidence` shows it in the matching generation's
-`planning_events` array, which is empty for single-model and historical runs.

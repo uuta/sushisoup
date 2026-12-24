@@ -328,10 +328,8 @@ unused choice cannot invalidate past executions. `catalog-remove` accepts an
 optional effort list; without one it removes every effort for that model.
 Each command is transactional and reports sanitized errors without credentials.
 
-PM insertion snapshots engine/model/effort, including candidate-created
-review_selection. Finite planning resolves both PM roles in its enqueue
-transaction and includes the challenger triple in its input when a challenger
-override specifies a different engine or model. Engineer terminal binding atomically
+PM insertion snapshots engine/model/effort in its single INSERT, including
+candidate-created review_selection. Engineer terminal binding atomically
 snapshots engineer_engine/engineer_model/engineer_effort before start. Startup
 re-arming and all later assignment/PR watcher deliveries reuse that binding.
 Historical NULL columns always mean Codex and the pinned code default for the
@@ -369,38 +367,6 @@ and enter through code review. Headless Codex remains read-only. Claude receives
 the requested schema and Read/Grep/Glob plus Bash allowances only for git show,
 git diff, git log and git status under permission-mode dontAsk. These argument
 patterns complement kernel-enforced filesystem confinement.
-
-### Finite planning competition
-
-Competition runs the primary candidate, challenger candidate, and primary
-synthesis sequentially in the same read-only worktree and within one planning
-deadline. The two candidates receive the same issue input with the policy
-field stripped. Both validated plans are passed to synthesis only. Provider
-output is processed in memory. Codex and opencode receive private writable
-provider state seeded only with their login document. All three calls require
-OS filesystem confinement, including Codex, which uses the outer sandbox.
-Codex sees its staged login and the read-only worktree. The sandbox masks the
-host provider state paths, including configured alternatives.
-Ordinary planning and the other finite PM steps retain their existing invocation
-paths.
-
-Synthesis reconciles the candidates to the smallest change that fulfills the
-issue contract. A concrete product or permission decision uses
-`human_attention`. A handoff ends its instructions with a `Proof Matrix:`
-section. Each row names a proof type (`behavioral_test` or
-`base_vs_worktree`), affected surface, executable test or runtime procedure,
-observable assertion and regression anchor, separated by pipes. A procedure
-names an automated test (`test TestName`), an HTTP method and route, or a UI
-action and target. Base-vs-worktree rows specify separate, distinct outcomes
-for the same procedure. The validator requires at least one complete row.
-
-The first started model process is recorded on the step. Later calls recheck
-ownership before startup and before prompt delivery. Competition requires
-completed usage rows for `planning_primary`, `planning_challenger`, and
-`planning_synthesis`. Missing usage or a failed usage write stops the
-competition. Step completion commits the
-`planning_competition` audit with both policies, candidate summaries and
-touched paths, and the final action.
 
 ### Headless filesystem sandbox
 

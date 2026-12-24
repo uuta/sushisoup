@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/uuta/sushisoup/internal/pathutil"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/runtimeenv"
 )
@@ -177,24 +176,6 @@ func planningSandboxArgv(o Options, argv []string, scratch, platform, sandbox st
 			return nil, sandboxUnavailable(o.Engine)
 		}
 		secrets = append(secrets, identity.Path)
-	}
-	privateDirs, privateFiles, err := codexCompetitionPrivatePaths(o)
-	if err != nil {
-		return nil, sandboxUnavailable(o.Engine)
-	}
-	for _, dir := range privateDirs {
-		quoted, err := pyjson.Encode(dir, pyjson.ASCII)
-		if err != nil {
-			return nil, err
-		}
-		profile += fmt.Sprintf("(deny file-read* (subpath %s))", quoted)
-	}
-	for _, file := range privateFiles {
-		resolved, err := pathutil.RealPath(file)
-		if err != nil {
-			return nil, sandboxUnavailable(o.Engine)
-		}
-		secrets = append(secrets, file, resolved)
 	}
 	for _, secret := range secrets {
 		quoted, err := pyjson.Encode(secret, pyjson.ASCII)

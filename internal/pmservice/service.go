@@ -47,9 +47,7 @@ type Store interface {
 	PMRetryBeforeStart(string) (bool, error)
 	PMFail(string, string, string, string, bool) error
 	PMComplete(string, string, string, json.RawMessage) (*store.PMStep, error)
-	PMCompletePlanning(string, string, string, json.RawMessage, store.PlanningCompetition) (*store.PMStep, error)
 	PMRecordProcess(string, string, string, int, int) error
-	PMCheckPlanningOwner(string, string, string) error
 	PMBeginEffect(string) (*store.PMStep, error)
 	PMDefer(string, string) error
 	PMBlock(string, string, string, bool, *store.DeliveryReceipt) (bool, error)
@@ -569,11 +567,6 @@ func (w *worker) execute(job *store.PMStep, wt string) (err error) {
 	}
 	err = guarded(func() error {
 		input := protocolDocument(job.Input)
-		if kind == "planning" {
-			if challenger := pmprotocol.ChallengerPolicy(input, job.Policy()); challenger != nil {
-				return w.runPlanningCompetition(job, wt, input, challenger, time.Now().Add(remaining))
-			}
-		}
 		var value any
 		var e error
 		if kind == "triage" {
@@ -592,7 +585,10 @@ func (w *worker) execute(job *store.PMStep, wt string) (err error) {
 		if e != nil {
 			return e
 		}
-		return requirePMCompletion(completed)
+		if completed == nil {
+			return &reviewprotocol.Error{Code: string(reviewprotocol.CodeExecutionOwnershipChanged), Uncertain: true}
+		}
+		return nil
 	})
 	if err != nil {
 		var execution *reviewprotocol.Error
@@ -608,30 +604,12 @@ func (w *worker) execute(job *store.PMStep, wt string) (err error) {
 	}
 	return err
 }
-func requirePMCompletion(completed *store.PMStep) error {
-	if completed == nil {
-		return &reviewprotocol.Error{Code: string(reviewprotocol.CodeExecutionOwnershipChanged), Uncertain: true}
-	}
-	return nil
-}
-
-func (w *worker) runModel(job *store.PMStep, wt string, remaining time.Duration) (any, error) {
+func (w *worker) runModel(job *store.PMStep, wt string, remaining time.Duration) (result any, err error) {
+	id, generation, kind := job.ID, job.Generation, job.Kind
 	input := protocolDocument(job.Input)
-	return w.modelCall(job, wt, time.Now().Add(remaining), job.Kind, job.Kind, job.Policy(), input,
-		func(value any) error { _, err := pmprotocol.Validate(job.Kind, value, input); return err },
-		func(pid, pgid int) error { return w.db.PMRecordProcess(job.ID, w.owner, job.Generation, pid, pgid) })
-}
-
-func (w *worker) modelCall(job *store.PMStep, wt string, deadline time.Time, kind, callName string, policy []string, input *pyjson.Object,
-	validate func(any) error, onStarted func(int, int) error) (result any, err error) {
-	id := job.ID
-	competition := callName != job.Kind
-	artifactName := id
-	if competition {
-		artifactName += "." + callName
-	}
+	policy := job.Policy()
 	root := pathutil.Join(wt, "tmp", "pm-step-executions")
-	schemaPath := pathutil.Join(root, artifactName+".schema.json")
+	schemaPath := pathutil.Join(root, id+".schema.json")
 	if e := os.MkdirAll(root, 0755); e != nil {
 		return nil, e
 	}
@@ -662,9 +640,6 @@ func (w *worker) modelCall(job *store.PMStep, wt string, deadline time.Time, kin
 	observed := time.Time{}
 	defer func() {
 		if usage == nil {
-			if competition && err == nil {
-				err = &reviewprotocol.Error{Code: string(reviewprotocol.CodePlanningUsageMissing)}
-			}
 			return
 		}
 		outcome := "completed"
@@ -675,20 +650,11 @@ func (w *worker) modelCall(job *store.PMStep, wt string, deadline time.Time, kin
 		if strings.HasSuffix(job.DedupeKey, ":retry") {
 			attempt = 2
 		}
-		if saveErr := w.db.RecordModelCallUsage(store.ModelCallUsage{Source: "pm", ExecutionID: id, CallName: callName, Attempt: attempt, Engine: policy[0], Model: policy[1], Effort: policy[2], Outcome: outcome, ObservedAt: observed, Usage: *usage}); saveErr != nil {
-			if competition && err == nil {
-				err = &reviewprotocol.Error{Code: string(reviewprotocol.CodePlanningUsageSaveFailed)}
-				return
-			}
+		if saveErr := w.db.RecordModelCallUsage(store.ModelCallUsage{Source: "pm", ExecutionID: id, CallName: kind, Attempt: attempt, Engine: policy[0], Model: policy[1], Effort: policy[2], Outcome: outcome, ObservedAt: observed, Usage: *usage}); saveErr != nil {
 			fmt.Fprintf(w.errout, "WARN: model usage save: %T\n", saveErr)
 		}
 	}()
-	return w.d.Model.Run(reviewprocess.Options{
-		Argv: argv, Prompt: prompt, Engine: policy[0], Worktree: wt, LogDir: pathutil.Join(root, artifactName),
-		ServiceDir: w.serviceCwd, Deadline: deadline, LookupEnv: w.d.Lookup, SakanaHome: w.d.sakanaHome,
-		RuntimeEnvFile: w.d.runtimeEnvFile, Validate: validate, OnStarted: onStarted, PlanningCompetition: competition,
-		OnUsage: func(u reviewprocess.Usage) { usage = &u; observed = time.Now() },
-	})
+	return w.d.Model.Run(reviewprocess.Options{Argv: argv, Prompt: prompt, Engine: policy[0], OnUsage: func(u reviewprocess.Usage) { usage = &u; observed = time.Now() }, Worktree: wt, LogDir: pathutil.Join(root, id), ServiceDir: w.serviceCwd, Deadline: time.Now().Add(remaining), LookupEnv: w.d.Lookup, SakanaHome: w.d.sakanaHome, RuntimeEnvFile: w.d.runtimeEnvFile, Validate: func(value any) error { _, e := pmprotocol.Validate(kind, value, input); return e }, OnStarted: func(pid, pgid int) error { return w.db.PMRecordProcess(id, w.owner, generation, pid, pgid) }})
 }
 
 func (w *worker) notify(run *store.PMRun, reason string) {
