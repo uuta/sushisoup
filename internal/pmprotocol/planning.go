@@ -109,7 +109,11 @@ func validProofRow(row *pyjson.Object) bool {
 // Require a procedure and an observable assertion. Checking implementation
 // text is insufficient even when the check is wrapped in a named test.
 var sourceInspection = regexp.MustCompile(`(?i)\b(?:source[- ](?:code|text|files?|content|only|inspection)|static (?:inspection|analysis)|git diff|AST|implementation (?:text|code)|file contents?|(?:grep|inspect|read|check|scan) (?:the )?(?:source|code|diff))\b`)
-var inspectionCommand = regexp.MustCompile(`(?i)^(?:\x60)?(?:rg|grep|cat|sed|awk|git (?:show|diff|grep)|inspect|read|search|look)\b`)
+
+// Recognize Git's global options before the subcommand, including quoted worktree paths.
+const gitGlobalOption = `(?:(?:-[Cc][[:space:]]+|--[[:alnum:]-]+=)(?:"[^"]*"|'[^']*'|[^[:space:]"']+)+|--[[:alnum:]-]+)[[:space:]]+`
+
+var inspectionCommand = regexp.MustCompile(`(?i)^\x60?(?:rtk[[:space:]]+)?(?:rg|grep|cat|sed|awk|inspect|read|search|look|git[[:space:]]+(?:` + gitGlobalOption + `)*(?:show|diff|grep))\b`)
 var sourceFileCheck = regexp.MustCompile(`(?i)\b(?:open|read|scan|check|inspect|assert|verify|match)\b[^;]*?\b[^[:space:]/]+\.(?:go|rs|py|js|jsx|ts|tsx|java|swift|kt|c|cpp|sql|rb|php|cs)\b[^;]*?\b(?:contains?|includes?|matches?|declares?|defines?)\b`)
 var namedTest = regexp.MustCompile(`^(?:\x60)?(?:[[:alnum:]_./]+[.:])?(?:Test[A-Z_]|test_)[[:alnum:]_]*(?:\x60)?$`)
 
