@@ -145,9 +145,11 @@ func TestPRPreparationBody(t *testing.T) {
 		}
 	})
 	t.Run("retains plain reviewer results", func(t *testing.T) {
-		got, err := validate(lead, nil, "go test ./... passed.")
-		if err != nil || !strings.Contains(got, drawer("```\ngo test ./... passed.\n```")) {
-			t.Fatalf("body=%q err=%v", got, err)
+		for _, check := range []string{"go test ./... passed.", "I ran `go test ./...` and it was green."} {
+			got, err := validate(lead, nil, check)
+			if err != nil || !strings.Contains(got, drawer("```\n"+check+"\n```")) {
+				t.Fatalf("reviewer check=%q body=%q err=%v", check, got, err)
+			}
 		}
 	})
 	t.Run("accepts concise Before and After bullets", func(t *testing.T) {
