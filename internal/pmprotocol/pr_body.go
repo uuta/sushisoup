@@ -44,7 +44,7 @@ func normalizePRBody(body string, input *pyjson.Object) (string, error) {
 	if err != nil {
 		return badBody(err.Error())
 	}
-	layout, err := readPRBody(body)
+	layout, err := readPRBody(body, checks...)
 	if err != nil {
 		return badBody(err.Error())
 	}
@@ -73,7 +73,7 @@ func normalizePRBody(body string, input *pyjson.Object) (string, error) {
 		body += "\n\n" + section
 	}
 	if buildDrawer || section != "" {
-		layout, err = readPRBody(body)
+		layout, err = readPRBody(body, checks...)
 		if err != nil {
 			return badBody(err.Error())
 		}
@@ -122,7 +122,7 @@ var prMarkdown = goldmark.New(
 
 // Render before checking structure so comments, fences, reference definitions,
 // and inline code have the same role here as they do in the published Markdown.
-func readPRBody(body string) (prBodyLayout, error) {
+func readPRBody(body string, checks ...verificationCheck) (prBodyLayout, error) {
 	marker := "pm-body-end"
 	for strings.Contains(body, marker) {
 		marker += "-"
@@ -180,7 +180,7 @@ func readPRBody(body string) (prBodyLayout, error) {
 		if pointerOnlyBlock(node) {
 			return prBodyLayout{}, fmt.Errorf("open_pr verification must report commands and outcomes in the drawer instead of local artifact pointers")
 		}
-		if isVerificationHeading(node, visible) || looseVerification(node) {
+		if isVerificationHeading(node, visible) || looseVerification(node, checks) {
 			return prBodyLayout{}, fmt.Errorf("open_pr verification evidence must be inside the drawer")
 		}
 		if layout.drawer == nil && hasLeadProse(node) {
@@ -563,7 +563,7 @@ func verifyDrawerShape(drawer *html.Node) error {
 
 // Distinguish explicit check records from ordinary behavioral prose. A
 // sentence such as "Go tests now fail fast" does not identify an invocation.
-func looseVerification(node *html.Node) bool {
+func looseVerification(node *html.Node, checks []verificationCheck) bool {
 	if hiddenHTML(node) {
 		return false
 	}
@@ -573,8 +573,16 @@ func looseVerification(node *html.Node) bool {
 			node.FirstChild.DataAtom == atom.Code && checkResult.MatchString(value) {
 		return true
 	}
+	for _, check := range checks {
+		if outcome, ok := strings.CutPrefix(value, check.command); ok && strings.HasPrefix(outcome, " ") {
+			status := strings.TrimSuffix(strings.TrimSpace(outcome), ".")
+			if status != "" && commandResult.FindString(status) == status {
+				return true
+			}
+		}
+	}
 	for child := range node.ChildNodes() {
-		if child.Type == html.ElementNode && looseVerification(child) {
+		if child.Type == html.ElementNode && looseVerification(child, checks) {
 			return true
 		}
 	}
