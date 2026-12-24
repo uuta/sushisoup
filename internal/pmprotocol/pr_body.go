@@ -452,20 +452,30 @@ func submittedChecks(input *pyjson.Object) ([]verificationCheck, error) {
 	input = publicationEvidence(input)
 	evidence := Object(input.Get("submission_evidence"))
 	if pyjson.Truthy(evidence.Get("commands")) {
-		if !reviewprotocol.HasCommandEvidence(evidence) {
+		commands, ok := evidence.Get("commands").([]any)
+		if !ok {
 			return nil, fmt.Errorf("open_pr requires an outcome for each submitted verification command")
 		}
-		commands := evidence.Get("commands").([]any)
 		outcomes, _ := evidence.Get("outcomes").([]any)
 		for i, entry := range commands {
-			command, outcome := Text(Object(entry), "command"), Text(Object(entry), "outcome")
-			if outcomes != nil {
-				command, outcome = entry.(string), outcomes[i].(string)
+			var command, outcome string
+			switch entry := entry.(type) {
+			case *pyjson.Object:
+				command, outcome = Text(entry, "command"), Text(entry, "outcome")
+			case string:
+				command = entry
+				if i < len(outcomes) {
+					outcome, _ = outcomes[i].(string)
+				}
+			}
+			command, outcome = strings.TrimSpace(command), strings.TrimSpace(outcome)
+			if command == "" || outcome == "" {
+				return nil, fmt.Errorf("open_pr requires an outcome for each submitted verification command")
 			}
 			if onlyArtifact(command) || !concreteOutcome(outcome) {
 				return nil, fmt.Errorf("open_pr submitted verification requires a concrete command and outcome")
 			}
-			checks = append(checks, verificationCheck{command: strings.TrimSpace(command), outcome: strings.TrimSpace(outcome)})
+			checks = append(checks, verificationCheck{command: command, outcome: outcome})
 		}
 	}
 	reviews, _ := input.Get("verification").([]any)

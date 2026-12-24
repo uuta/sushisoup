@@ -154,6 +154,29 @@ func TestPRPreparationBody(t *testing.T) {
 			t.Fatalf("literal drawer did not render: %v, %s", err, got)
 		}
 	})
+	t.Run("recovers recorded pairs despite extra metadata", func(t *testing.T) {
+		const command = "go test ./..."
+		const outcome = "passed"
+		records := []any{pyjson.O("command", command, "outcome", outcome)}
+		for _, tc := range []struct {
+			name     string
+			commands []any
+			outcomes any
+		}{
+			{"inline result with scalar summary", records, "pass"},
+			{"inline result with conflicting secondary metadata", records, []any{"failed"}},
+			{"parallel pair with extra result", []any{command}, []any{outcome, "unpaired result"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				evidence := pyjson.O("commands", tc.commands, "outcomes", tc.outcomes)
+				got, err := validate(lead, evidence)
+				want := lead + "\n\n" + drawer("```\nCommand: "+command+"\nOutcome: "+outcome+"\n```") + "\n\n" + gate
+				if err != nil || got != want {
+					t.Fatalf("body=%q err=%v", got, err)
+				}
+			})
+		}
+	})
 	t.Run("retains completed checks from mixed reviewer prose", func(t *testing.T) {
 		got, err := validate(lead, nil, "Ran `go test ./...`; all packages passed. Run the live smoke test later.\n`go vet ./...` — passed\nI invoked `go build ./...` and it succeeded.", "CI is pending.")
 		if err != nil {
@@ -245,6 +268,9 @@ func TestPRPreparationBody(t *testing.T) {
 		{"pointer only under other heading", lead + "\n\n### Diagnostics\n\nSee tmp/pm-step-executions/fixture.json", submission},
 		{"credential split by Markdown", lead + "\n\nDiagnostic TOKEN&#61;fixture-token", nil},
 		{"claim with command in local log", lead + "\n\n" + drawer("I ran the checks and they passed. See tmp/review-result.json for the command."), nil},
+		{"parallel list missing outcome", lead, pyjson.O("commands", []any{"go test ./...", "go vet ./..."}, "outcomes", []any{"passed"})},
+		{"bare command with scalar summary", lead, pyjson.O("commands", []any{"go test ./..."}, "outcomes", "pass")},
+		{"inline pointer is not overridden by metadata", lead, pyjson.O("commands", []any{pyjson.O("command", "go test ./...", "outcome", "tmp/review-result.json")}, "outcomes", []any{"passed"})},
 		{"missing submitted outcome", lead, pyjson.O("commands", []any{"go test ./..."})},
 		{"submitted outcome points to a report", lead, pyjson.O("commands", []any{"go test ./..."}, "outcomes", []any{"For the full result, see tmp/review-result.json."})},
 		{"code plus pointer only", lead + "\n\n" + drawer("```sh\ngo test ./...\n```\n\n[passed](tmp/review-executions/result.json)"), nil},
