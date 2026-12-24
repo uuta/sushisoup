@@ -368,6 +368,32 @@ the requested schema and Read/Grep/Glob plus Bash allowances only for git show,
 git diff, git log and git status under permission-mode dontAsk. These argument
 patterns complement kernel-enforced filesystem confinement.
 
+### Finite planning competition
+
+Finite `planning` uses one PM call until the owner sets `pm.challenger` to a
+different engine or model. An effort-only difference keeps planning single-call.
+The launcher snapshots that opt-in with the issue contract at enqueue time.
+Each planner receives the same contract and read-only worktree independently.
+The primary then synthesizes the smallest correct plan from both candidates.
+Concrete unresolved product or permission decisions produce `human_attention`.
+
+An Engineer handoff includes a `Proof Matrix:` with a fenced JSON array of
+changed surfaces, behavioral procedures and assertions, and regression anchors.
+For example, `http GET / => status is 200` exercises the root route. Each
+regression anchor identifies an existing check or a base-versus-worktree
+comparison. A test that only inspects source text supplies no behavioral proof.
+
+Every competition call runs in the OS filesystem sandbox, which masks other
+providers' state directories and supported credential symlink targets. Codex
+keeps its native read-only sandbox for local commands, with command networking
+disabled and provider transport available. On Linux, the outer sandbox allows
+Codex to create the nested user namespace required by the command sandbox.
+Codex and Opencode stage their own logins in invocation scratch. Opencode
+writes its session state there. Candidate transcripts stay out of the worktree.
+The runner preserves the first PID and process group and rechecks ownership
+before sending later prompts. Completion requires all three token-usage records and commits the
+synthesis result and the `planning_competition` run event together.
+
 ### Headless filesystem sandbox
 
 On macOS, `/usr/bin/sandbox-exec` confines the provider and its descendants.

@@ -48,6 +48,10 @@ func (s *Store) PMRecordProcess(id, owner, generation string, pid, pgid int) err
 	return err
 }
 func (s *Store) pmComplete(id, owner, generation string, value any) (*pyjson.Object, error) {
+	return s.completePM(id, owner, generation, value, nil)
+}
+
+func (s *Store) completePM(id, owner, generation string, value any, candidates *PlanningCandidates) (*pyjson.Object, error) {
 	job, err := s.engineerStep(id)
 	if err != nil {
 		return nil, err
@@ -55,7 +59,17 @@ func (s *Store) pmComplete(id, owner, generation string, value any) (*pyjson.Obj
 	if job == nil {
 		return nil, &reviewprotocol.Error{Code: string(reviewprotocol.CodeExecutionNotFound), Uncertain: true}
 	}
-	result, err := pmprotocol.Validate(pyjson.Str(job.Get("step_kind")), value, reviewObject(job.Get("input")))
+	kind := pyjson.Str(job.Get("step_kind"))
+	input := reviewObject(job.Get("input"))
+	var primary []string
+	challenger := pmprotocol.ChallengerPolicy(kind, input, func() []string {
+		primary = RecordedPolicy(job, "pm", "")
+		return primary
+	})
+	if challenger != nil {
+		kind = pmprotocol.PlanningSynthesis
+	}
+	result, err := pmprotocol.Validate(kind, value, input)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +81,13 @@ func (s *Store) pmComplete(id, owner, generation string, value any) (*pyjson.Obj
 	if err != nil {
 		return nil, err
 	}
-	return reviewOne(s.conn, pmComplete1SQL, raw, hash, id, owner, generation)
+	if challenger == nil && candidates == nil {
+		return reviewOne(s.conn, pmComplete1SQL, raw, hash, id, owner, generation)
+	}
+	if challenger == nil || candidates == nil {
+		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "planning competition completion requires candidates and a distinct policy")
+	}
+	return s.completePlanningCompetition(id, owner, generation, raw, hash, primary, challenger, result, *candidates)
 }
 func (s *Store) PMFail(id, owner, generation, code string, uncertain bool) error {
 	state := "failed"

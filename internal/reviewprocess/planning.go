@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/uuta/sushisoup/internal/pathutil"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/runtimeenv"
 )
@@ -26,6 +28,7 @@ type PlanOptions struct {
 type planningInvocation struct {
 	directory string
 	inputs    []string
+	worktree  bool
 }
 
 func (r *Runner) Plan(p PlanOptions) (any, error) {
@@ -95,15 +98,8 @@ func (r *Runner) Plan(p PlanOptions) (any, error) {
 		if !filepath.IsAbs(codexHome) {
 			return nil, errors.New("slice planner requires an absolute CODEX_HOME")
 		}
-		auth, err := ReadArtifact(filepath.Join(codexHome, "auth.json"))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := planning.stageAuth(filepath.Join(codexHome, "auth.json"), "codex/auth.json"); err != nil {
 			return nil, errors.New("read Codex login for the isolated planner")
-		}
-		if err == nil {
-			if err := os.WriteFile(filepath.Join(scratch, "codex", "auth.json"), auth, 0600); err != nil {
-				return nil, err
-			}
-			planning.inputs = append(planning.inputs, "codex/auth.json")
 		}
 	case "claude":
 		argv = []string{"claude", "-p", "--model", p.Model, "--effort", p.Effort, "--output-format", "stream-json",
@@ -123,19 +119,8 @@ func (r *Runner) Plan(p PlanOptions) (any, error) {
 		if !filepath.IsAbs(dataHome) {
 			return nil, errors.New("slice planner requires an absolute XDG_DATA_HOME")
 		}
-		input := "data/opencode/auth.json"
-		auth, err := ReadArtifact(filepath.Join(dataHome, "opencode", "auth.json"))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := planning.stageAuth(filepath.Join(dataHome, "opencode", "auth.json"), "data/opencode/auth.json"); err != nil {
 			return nil, errors.New("read opencode login for the isolated planner")
-		}
-		if err == nil {
-			if err := os.MkdirAll(filepath.Dir(filepath.Join(scratch, input)), 0700); err != nil {
-				return nil, err
-			}
-			if err := os.WriteFile(filepath.Join(scratch, input), auth, 0600); err != nil {
-				return nil, err
-			}
-			planning.inputs = append(planning.inputs, input)
 		}
 		p.Prompt += "\n\nReturn only JSON matching this schema:\n" + string(p.Schema)
 	}
@@ -153,38 +138,121 @@ func (r *Runner) Plan(p PlanOptions) (any, error) {
 	})
 }
 
+func (p *planningInvocation) stageAuth(source, target string) error {
+	auth, err := ReadArtifact(source)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	dest := filepath.Join(p.directory, target)
+	if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(dest, auth, 0600); err != nil {
+		return err
+	}
+	p.inputs = append(p.inputs, target)
+	return nil
+}
+
+func (o Options) slicePlanning() bool { return o.planning != nil && !o.planning.worktree }
+
+func (o Options) competitionScratch() (*planningInvocation, error) {
+	dir, err := os.MkdirTemp("/tmp", "sushisoup-competition-")
+	if err != nil {
+		return nil, err
+	}
+	p := &planningInvocation{directory: dir, worktree: true}
+	home, _ := o.LookupEnv("HOME")
+	home = pathutil.Join(o.Worktree, home)
+	switch o.Engine {
+	case "codex":
+		codexHome, _ := o.LookupEnv("CODEX_HOME")
+		if codexHome == "" {
+			codexHome = filepath.Join(home, ".codex")
+		}
+		err = os.Mkdir(filepath.Join(dir, "codex"), 0700)
+		if err == nil {
+			err = p.stageAuth(pathutil.Join(o.Worktree, codexHome, "auth.json"), "codex/auth.json")
+		}
+	case "opencode":
+		// Headless opencode uses the runner's default data directory. Give
+		// this call its own writable history with just the login staged.
+		err = p.stageAuth(filepath.Join(home, ".local/share/opencode/auth.json"), "data/opencode/auth.json")
+	}
+	if err != nil {
+		os.RemoveAll(dir)
+		return nil, err
+	}
+	return p, nil
+}
+
+// Keep the native read-only command sandbox, including its network policy.
+func competitionCodexArgs(argv []string) []string {
+	return slices.Insert(argv, 1, "-a", "never",
+		"-c", "mcp_servers={}", "-c", "features.apps=false", "-c", "features.plugins=false",
+		"-c", `web_search="disabled"`)
+}
+
 func planningSandboxArgv(o Options, argv []string, scratch, platform, sandbox string) ([]string, error) {
 	if platform != "darwin" || sandbox == "" {
 		return nil, sandboxUnavailable(o.Engine)
+	}
+	scratch, err := pathutil.RealPath(scratch)
+	if err != nil {
+		return nil, sandboxUnavailable(o.Engine)
+	}
+	if o.PlanningCompetition {
+		worktree, err := pathutil.RealPath(o.Worktree)
+		if err != nil || inside(worktree, scratch) {
+			return nil, sandboxUnavailable(o.Engine)
+		}
 	}
 	quoted, err := pyjson.Encode(scratch, pyjson.ASCII)
 	if err != nil {
 		return nil, err
 	}
 	profile := `(version 1)(allow default)(deny file-write*)(allow file-write* (literal "/dev/null") (subpath ` + string(quoted) + `))`
+	if o.Engine == "claude" && o.PlanningCompetition {
+		profile += `(allow file-write* (subpath "/private/tmp/claude-` + strconv.Itoa(os.Getuid()) + `")(regex #"^/private/tmp/claude-[0-9a-f]+-cwd$"))`
+	}
 	if o.Engine == "agy" {
 		profile += `(allow file-write* (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))`
 	}
-	home, _ := o.LookupEnv("HOME")
-	explicit, _ := o.LookupEnv(runtimeenv.FileKey)
-	secrets, err := runtimeEnvCandidates(o, home, true, explicit)
+	profile, err = o.maskPlanningSecrets(profile)
 	if err != nil {
-		return nil, sandboxUnavailable(o.Engine)
+		return nil, err
+	}
+	return append([]string{sandbox, "-p", profile}, argv...), nil
+}
+
+func (o Options) maskPlanningSecrets(profile string) (string, error) {
+	home, hasHome := o.LookupEnv("HOME")
+	explicit, _ := o.LookupEnv(runtimeenv.FileKey)
+	secrets, err := runtimeEnvCandidates(o, home, hasHome, explicit)
+	if err != nil {
+		return "", sandboxUnavailable(o.Engine)
 	}
 	if identity := o.RuntimeEnvFile; identity != nil {
 		if identity.Path == "" {
-			return nil, sandboxUnavailable(o.Engine)
+			return "", sandboxUnavailable(o.Engine)
 		}
 		secrets = append(secrets, identity.Path)
 	}
 	for _, secret := range secrets {
 		quoted, err := pyjson.Encode(secret, pyjson.ASCII)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 		profile += fmt.Sprintf("(deny file-read* (literal %s))", quoted)
 	}
-	return append([]string{sandbox, "-p", profile}, argv...), nil
+	profile, err = o.maskCompetitionCredentials(profile)
+	if err != nil {
+		return "", sandboxUnavailable(o.Engine)
+	}
+	return profile, nil
 }
 
 const opencodePlanningConfig = `{"update":"disable","agents":{"sushisoup-review":{"mode":"primary","permissions":[{"action":"*","resource":"*","effect":"deny"}]}}}`

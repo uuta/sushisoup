@@ -71,6 +71,36 @@ func TestAgySandboxArgv(t *testing.T) {
 	require.Equal(t, []string{"/usr/bin/sandbox-exec", "-p", profile, "/bin/sh", "-c", agySandboxLaunch, "agy-sandbox", "agy"}, wrapped)
 }
 
+func TestAgyCompetitionDarwinMasksRuntimeEnv(t *testing.T) {
+	o := modelOptions(t, "agy")
+	home := t.TempDir()
+	explicit := filepath.Join(home, "explicit.env")
+	loaded := filepath.Join(home, "loaded.env")
+	require.NoError(t, os.WriteFile(loaded, []byte("PLACEHOLDER=fixture\n"), 0600))
+	info, err := os.Stat(loaded)
+	require.NoError(t, err)
+	o.Engine = "agy"
+	o.PlanningCompetition = true
+	o.RuntimeEnvFile = &runtimeenv.FileIdentity{Path: loaded, Info: info}
+	env := map[string]string{"HOME": home, runtimeenv.FileKey: explicit}
+	o.LookupEnv = func(key string) (string, bool) {
+		value, present := env[key]
+		return value, present
+	}
+	argv, err := agySandboxArgv(o, []string{"agy"}, t.TempDir(), "darwin", "/usr/bin/sandbox-exec")
+	require.NoError(t, err)
+	for _, path := range []string{filepath.Join(home, ".config/sushisoup/env"), explicit, loaded} {
+		resolved, err := pathutil.RealPath(path)
+		require.NoError(t, err)
+		quoted, err := pyjson.Encode(resolved, pyjson.ASCII)
+		require.NoError(t, err)
+		require.Contains(t, argv[2], "(deny file-read* (literal "+string(quoted)+"))")
+	}
+	o.RuntimeEnvFile = &runtimeenv.FileIdentity{}
+	_, err = agySandboxArgv(o, []string{"agy"}, t.TempDir(), "darwin", "/usr/bin/sandbox-exec")
+	require.Equal(t, "agy_read_only_sandbox_unavailable", codeOf(err))
+}
+
 func TestAgyRunnerFailsClosed(t *testing.T) {
 	for _, tc := range []struct{ name, platform, sandbox string }{
 		{"unsupported", "unsupported", ""},
@@ -200,7 +230,8 @@ func TestAgyRunner(t *testing.T) {
 			require.NoError(t, os.Mkdir(filepath.Join(home, ".gemini"), 0700))
 			require.NoError(t, os.WriteFile(filepath.Join(home, "public.txt"), []byte("fixture\n"), 0600))
 			maskProbe := ""
-			if runtime.GOOS == "linux" {
+			o.PlanningCompetition = runtime.GOOS == "darwin" && tc.name == "pm"
+			if runtime.GOOS == "linux" || o.PlanningCompetition {
 				config := filepath.Join(home, ".config", "sushisoup")
 				require.NoError(t, os.MkdirAll(config, 0700))
 				require.NoError(t, os.WriteFile(filepath.Join(config, "env"), []byte("fixture\n"), 0600))

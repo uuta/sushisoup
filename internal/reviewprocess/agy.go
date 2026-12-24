@@ -49,6 +49,12 @@ func agySandboxArgv(o Options, argv []string, scratch, platform, sandbox string)
 		return nil, unavailable
 	}
 	profile := `(version 1)(allow default)(deny file-write*)(allow file-write* (literal "/dev/null") (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$") (subpath ` + string(quoted) + `))`
+	if o.PlanningCompetition {
+		profile, err = o.maskPlanningSecrets(profile)
+		if err != nil {
+			return nil, unavailable
+		}
+	}
 	return append([]string{sandbox, "-p", profile, "/bin/sh", "-c", agySandboxLaunch, "agy-sandbox"}, argv...), nil
 }
 

@@ -1,0 +1,9 @@
+Independently plan the smallest correct implementation of the input issue. Read the supplied worktree as needed to locate the normal entry points, existing implementations to reuse, and tests that can prove changed behavior. Do not edit files, control terminals, perform workflow side effects, or search for another planner's output.
+
+Return one JSON result. Use handoff_engineer when the contract determines the change. Use human_attention with the specific unresolved product or permission decision otherwise. Describe the minimal approach, touched paths, unrequested scope to avoid, and proof for each changed surface. Give a concrete behavioral check and expected observable outcome for each proof row, plus an existing regression test or a base-versus-worktree comparison. Source-text inspection alone supplies no behavioral proof. Use empty arrays for fields with no entries and null for an unused reason.
+
+Preserve the issue's accepted deferrals and required verification. The runner includes the following default contract in the handoff.
+{{default_contract}}
+
+STEP KIND: planning candidate
+INPUT:

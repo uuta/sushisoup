@@ -57,6 +57,7 @@ type Options struct {
 	Validate                         func(any) error
 	Grace                            time.Duration
 	MaxOutputBytes                   int64
+	PlanningCompetition              bool // Private provider writes and no candidate logs in the worktree.
 	planning                         *planningInvocation
 }
 
@@ -65,6 +66,8 @@ func executionError(code reviewprotocol.Code) error {
 }
 func sandboxUnavailable(engine string) error {
 	switch engine {
+	case "codex":
+		return executionError(reviewprotocol.CodeCodexReadOnlySandboxUnavailable)
 	case "agy":
 		return executionError(reviewprotocol.CodeAgyReadOnlySandboxUnavailable)
 	case "opencode":
@@ -477,23 +480,36 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	if o.MaxOutputBytes == 0 {
 		o.MaxOutputBytes = 100 * 1024 * 1024
 	}
-	logRoot := o.Worktree
-	if o.planning != nil {
-		logRoot = o.planning.directory
+	if o.PlanningCompetition && (o.Engine == "codex" || o.Engine == "opencode") {
+		o.planning, err = o.competitionScratch()
+		if err != nil {
+			return nil, sandboxUnavailable(o.Engine)
+		}
+		defer os.RemoveAll(o.planning.directory)
 	}
-	logs, e := openLogDirectory(logRoot, o.LogDir)
-	if e != nil {
-		return nil, fileError(e)
+	var logs *os.Root
+	if !o.PlanningCompetition {
+		logRoot := o.Worktree
+		if o.planning != nil {
+			logRoot = o.planning.directory
+		}
+		logs, err = openLogDirectory(logRoot, o.LogDir)
+		if err != nil {
+			return nil, fileError(err)
+		}
+		defer logs.Close()
 	}
-	defer logs.Close()
 	argv := append([]string{}, o.Argv...)
 	if len(argv) == 0 {
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "empty model argv")
 	}
+	if o.PlanningCompetition && o.Engine == "codex" {
+		argv = competitionCodexArgs(argv)
+	}
 	path, _ := o.LookupEnv("PATH")
 	search := reviewSearchPath(path)
 	childEnv := []string{runtimeenv.FileKey + "=", "PATH=" + strings.Join(search, string(os.PathListSeparator))}
-	needsSandbox := o.Engine != "codex" || o.planning != nil
+	needsSandbox := o.Engine != "codex" || o.planning != nil || o.PlanningCompetition
 	usesBubblewrap := needsSandbox && platform == "linux"
 	usesAgySandbox := o.Engine == "agy" && !usesBubblewrap && o.planning == nil
 	for _, name := range environmentNames {
@@ -513,7 +529,10 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 				return nil, sandboxUnavailable(o.Engine)
 			}
 		} else if o.planning != nil {
-			scratch = o.planning.directory
+			scratch, err = pathutil.RealPath(o.planning.directory)
+			if err != nil {
+				return nil, fileError(err)
+			}
 		} else {
 			serviceDir := o.ServiceDir
 			if serviceDir == "" {
@@ -564,17 +583,21 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 		}
 		childEnv = append(childEnv, "OPENCODE_CONFIG="+config, "OPENCODE_DISABLE_PROJECT_CONFIG=1")
 	}
-	const logFlags = os.O_WRONLY | os.O_CREATE | os.O_EXCL | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
-	stdout, e := logs.OpenFile("stdout.jsonl", logFlags, 0600)
-	if e != nil {
-		return nil, fileError(e)
+	var stdout, stderr io.Writer = io.Discard, io.Discard
+	if logs != nil {
+		const logFlags = os.O_WRONLY | os.O_CREATE | os.O_EXCL | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+		out, e := logs.OpenFile("stdout.jsonl", logFlags, 0600)
+		if e != nil {
+			return nil, fileError(e)
+		}
+		defer out.Close()
+		diag, e := logs.OpenFile("stderr.log", logFlags, 0600)
+		if e != nil {
+			return nil, fileError(e)
+		}
+		defer diag.Close()
+		stdout, stderr = out, diag
 	}
-	defer stdout.Close()
-	stderr, e := logs.OpenFile("stderr.log", logFlags, 0600)
-	if e != nil {
-		return nil, fileError(e)
-	}
-	defer stderr.Close()
 	program, e := lookupProgram(argv[0], search)
 	if e != nil {
 		return nil, fileError(e)
@@ -600,7 +623,7 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 			return nil, err
 		}
 		program = argv[0]
-	case o.planning != nil:
+	case o.planning != nil || o.PlanningCompetition && o.Engine == "claude":
 		argv, err = planningSandboxArgv(o, argv, scratch, platform, findSandbox())
 		if err != nil {
 			return nil, err
@@ -640,13 +663,13 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	defer errR.Close()
 	defer errW.Close()
 	directory := o.Worktree
-	if o.planning != nil {
+	if o.slicePlanning() {
 		directory = o.planning.directory
 	}
 	cmd := &exec.Cmd{Path: program, Args: argv, Dir: directory, Env: childEnv, Stdin: inR, Stdout: outW, Stderr: errW, ExtraFiles: mountFiles, SysProcAttr: &syscall.SysProcAttr{Setsid: true}}
 	startErr := cmd.Start()
 	switch {
-	case startErr != nil && (usesBubblewrap || usesAgySandbox || o.planning != nil):
+	case startErr != nil && needsSandbox && (usesBubblewrap || usesAgySandbox || o.planning != nil || o.PlanningCompetition):
 		return nil, sandboxUnavailable(o.Engine)
 	case startErr != nil:
 		return nil, fileError(startErr)
@@ -966,7 +989,7 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 		return nil, unavailable
 	}
 	var gitDirs []string
-	if o.planning == nil {
+	if !o.slicePlanning() {
 		gitDirs, err = linkedGitDirs(worktree)
 		if err != nil {
 			return nil, unavailable
@@ -1021,8 +1044,13 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 		additionalMaskHomes = append(additionalMaskHomes, modelHome)
 		env = append(env, "HOME="+modelHome)
 	}
-	sandbox := &bubblewrapSandbox{argv: []string{bwrap, "--unshare-user", "--disable-userns", "--unshare-pid", "--die-with-parent",
-		"--ro-bind", "/", "/"}, env: slices.Clone(env)}
+	sandbox := &bubblewrapSandbox{argv: []string{bwrap, "--unshare-user"}, env: slices.Clone(env)}
+	// Codex creates a nested namespace for its native read-only command
+	// sandbox. The outer sandbox still verifies its own mounts and masks.
+	if !o.PlanningCompetition || o.Engine != "codex" {
+		sandbox.argv = append(sandbox.argv, "--disable-userns")
+	}
+	sandbox.argv = append(sandbox.argv, "--unshare-pid", "--die-with-parent", "--ro-bind", "/", "/")
 	rootEnd := len(sandbox.argv)
 	sandbox.argv = append(sandbox.argv, "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp")
 	defer func() {
@@ -1044,7 +1072,7 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 		reviewPaths[resolved] = resolved
 		reviewPaths[filepath.Clean(path)] = resolved
 	}
-	if o.planning == nil {
+	if !o.slicePlanning() {
 		addReviewPath(o.Worktree, worktree)
 	}
 	addReviewPath(argv[0], program)
@@ -1087,7 +1115,7 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 	}
 
 	requiredIdentityPaths := append(slices.Clone(writable), declaredHome, configuredPath)
-	if o.planning == nil {
+	if !o.slicePlanning() {
 		requiredIdentityPaths = append(requiredIdentityPaths, ".")
 	}
 	for path := range reviewPaths {
@@ -1257,6 +1285,16 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 	if err != nil {
 		return nil, unavailable
 	}
+	privateDirs, privateFiles, err := o.competitionCredentialPaths()
+	if err != nil {
+		return nil, unavailable
+	}
+	credentialDirs, err := pinCredentialDirectories(privateDirs)
+	sandbox.sources = append(sandbox.sources, credentialDirs...)
+	if err != nil {
+		return nil, unavailable
+	}
+	rawCandidates = append(rawCandidates, privateFiles...)
 	secretFiles, candidates, err := runtimeMaskInputs(rawCandidates, mounts)
 	sandbox.sources = append(sandbox.sources, secretFiles...)
 	if err != nil {
@@ -1329,7 +1367,23 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 			return mountLayout{}, err
 		}
 		dirMasks, err := projectTmpAliases(append(dirViews, inaccessible...), mounts)
-		return mountLayout{masks: masks, aliases: dirMasks, backings: backings, tmp: tmp, tmpTrees: tmpTrees}, err
+		if err != nil {
+			return mountLayout{}, err
+		}
+		if len(credentialDirs) != 0 {
+			views, err := credentialDirectoryMasks(credentialDirs, hostMounts)
+			if err != nil {
+				return mountLayout{}, err
+			}
+			projections, err := projectMountPaths(views, mounts)
+			if err != nil {
+				return mountLayout{}, err
+			}
+			for layer, paths := range projections {
+				dirMasks[layer] = mergeDirectoryMasks(dirMasks[layer], paths)
+			}
+		}
+		return mountLayout{masks: masks, aliases: dirMasks, backings: backings, tmp: tmp, tmpTrees: tmpTrees}, nil
 	}
 	mountArgs := func(masks, aliases map[string][]string, launchInputs bool) ([]string, sandboxMountPlan, error) {
 		plan := sandboxMountPlan{
@@ -1377,8 +1431,10 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 		}
 		args = append(args, sandbox.argv[end:]...)
 		cwd := worktree
-		if o.planning != nil {
+		if o.slicePlanning() {
 			cwd = scratch
+		}
+		if o.planning != nil {
 			if o.Engine == "codex" {
 				args = append(args, "--perms", "0700", "--dir", filepath.Join(scratch, "codex"))
 			}
@@ -1483,9 +1539,10 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 			!maps.EqualFunc(currentLayout.aliases, launch.aliases, slices.Equal) || !maps.Equal(currentLayout.backings, launch.backings) {
 			return false
 		}
+		hidden := append(slices.Clone(secretFiles), credentialDirs...)
 		if currentLayout.tmp != launch.tmp || !maps.Equal(currentLayout.tmpTrees, launch.tmpTrees) ||
 			!sandboxMountReportSafe(effectiveMounts, hostMounts, expectedMounts, plan, launch.backings, writeTrees,
-				launch.tmp, launch.tmpTrees, secretFiles) {
+				launch.tmp, launch.tmpTrees, hidden) {
 			return false
 		}
 		if !sandboxPathIdentitiesClear(worktree, &tmpInfo, requiredIdentityPaths, search) {
@@ -1512,6 +1569,13 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 		}
 		current, err := runtimeEnvCandidates(o, home, hasHome, explicitEnv, additionalMaskHomes...)
 		if err != nil {
+			return false
+		}
+		dirs, files, err := o.competitionCredentialPaths()
+		if err != nil || !slices.Equal(dirs, privateDirs) || !slices.Equal(files, privateFiles) {
+			return false
+		}
+		if !credentialDirectoriesCurrent(dirs, credentialDirs) {
 			return false
 		}
 		current = append(current, rawCandidates...)
@@ -1610,7 +1674,7 @@ const bubblewrapAccessCheck = `
 `
 
 func (o Options) opencodeConfig() string {
-	if o.planning != nil {
+	if o.slicePlanning() {
 		return opencodePlanningConfig
 	}
 	return opencodeReviewConfig

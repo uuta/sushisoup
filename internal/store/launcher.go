@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 	"unicode"
@@ -168,16 +169,11 @@ const DefaultPMModel = "gpt-6.1-sol"
 const DefaultPMEffort = "low"
 
 func (s *Store) EnqueuePlanning(ctx context.Context, expected LauncherRun, input map[string]any) error {
-	raw, e := CanonicalBytes(input)
-	if e != nil {
-		return e
+	input = maps.Clone(input)
+	if input == nil {
+		input = make(map[string]any)
 	}
-	hash := fmt.Sprintf("%x", sha256.Sum256(raw))
-	stepID, e := UUID()
-	if e != nil {
-		return e
-	}
-	deadline := time.Now().Add(900 * time.Second)
+	delete(input, "challenger_policy")
 	tx, e := s.conn.Begin(ctx)
 	if e != nil {
 		return e
@@ -211,43 +207,64 @@ func (s *Store) EnqueuePlanning(ctx context.Context, expected LauncherRun, input
 		return &PlanningError{"recorded_process_ownership_unproven"}
 	}
 	key := "claim:" + generation
-	existing := func(checkGeneration bool) (bool, error) {
-		var gotHash, gotGeneration string
-		e := tx.QueryRow(ctx, "SELECT input_sha256,run_generation::text FROM pm_step_executions WHERE agent_run_id=$1 AND step_kind=$2 AND dedupe_key=$3", r.ID, "planning", key).Scan(&gotHash, &gotGeneration)
-		if errors.Is(e, pgx.ErrNoRows) {
-			return false, nil
+	var previousHash, previousGeneration string
+	var previousPolicy []byte
+	e = tx.QueryRow(ctx, `SELECT input_sha256,run_generation::text,input->'challenger_policy'
+		FROM pm_step_executions WHERE agent_run_id=$1 AND step_kind='planning' AND dedupe_key=$2`,
+		r.ID, key).Scan(&previousHash, &previousGeneration, &previousPolicy)
+	if e == nil {
+		if previousGeneration != generation {
+			return errors.New("PM step belongs to a superseded run generation")
 		}
-		if e != nil {
-			return false, e
+		if previousPolicy != nil {
+			policy, err := pyjson.Decode(previousPolicy)
+			if err != nil {
+				return err
+			}
+			input["challenger_policy"] = policy
 		}
-		if gotHash != hash {
-			return true, errors.New("PM step identity already has different input")
+		raw, err := CanonicalBytes(input)
+		if err != nil {
+			return err
 		}
-		if checkGeneration && gotGeneration != generation {
-			return true, errors.New("PM step belongs to a superseded run generation")
-		}
-		return true, nil
-	}
-	if r.Status != "claimed" {
-		found, e := existing(false)
-		if e != nil {
-			return e
-		}
-		if !found {
-			return errors.New("planning requires the current claimed generation")
+		if fmt.Sprintf("%x", sha256.Sum256(raw)) != previousHash {
+			return errors.New("PM step identity already has different input")
 		}
 		return tx.Commit(ctx)
 	}
-	_, e = tx.Exec(ctx, "INSERT INTO pm_step_executions(step_execution_id,agent_run_id,run_generation,step_kind,source_review_execution_id,parent_step_execution_id,dedupe_key,input_sha256,input,state,deadline_at,engine,model,effort) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,'queued',$10,COALESCE(s.engine,$11),COALESCE(s.model,$12),COALESCE(s.effort,$13) FROM (VALUES(1)) AS singleton(n) LEFT JOIN model_role_settings s ON s.role='pm' ON CONFLICT(agent_run_id,step_kind,dedupe_key) DO NOTHING", stepID, r.ID, generation, "planning", nil, nil, key, hash, string(raw), deadline, DefaultPMEngine, DefaultPMModel, DefaultPMEffort)
+	if !errors.Is(e, pgx.ErrNoRows) {
+		return e
+	}
+	if r.Status != "claimed" {
+		return errors.New("planning requires the current claimed generation")
+	}
+	overrides, e := modelOverridesWithContext(ctx, tx)
 	if e != nil {
 		return e
 	}
-	found, e := existing(true)
+	primary := []any{DefaultPMEngine, DefaultPMModel, DefaultPMEffort}
+	if configured, ok := overrides.Get("pm").([]any); ok {
+		primary = configured
+	}
+	if challenger, ok := overrides.Get("pm.challenger").([]any); ok &&
+		(challenger[0] != primary[0] || challenger[1] != primary[1]) {
+		input["challenger_policy"] = challenger
+	}
+	raw, e := CanonicalBytes(input)
 	if e != nil {
 		return e
 	}
-	if !found {
-		return errors.New("planning insert returned no row")
+	hash := fmt.Sprintf("%x", sha256.Sum256(raw))
+	stepID, e := UUID()
+	if e != nil {
+		return e
+	}
+	_, e = tx.Exec(ctx, `INSERT INTO pm_step_executions
+		(step_execution_id,agent_run_id,run_generation,step_kind,dedupe_key,input_sha256,input,state,deadline_at,engine,model,effort)
+		VALUES ($1,$2,$3,'planning',$4,$5,$6::jsonb,'queued',$7,$8,$9,$10)`,
+		stepID, r.ID, generation, key, hash, string(raw), time.Now().Add(900*time.Second), primary[0], primary[1], primary[2])
+	if e != nil {
+		return e
 	}
 	return tx.Commit(ctx)
 }

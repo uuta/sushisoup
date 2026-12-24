@@ -639,6 +639,31 @@ for both `pm` and `review`. Restore both overrides after the check, using
 `reset` for roles that were unset. If the check fails, leave schema version
 37 in place and preserve the recorded usage.
 
+### Opt-in finite planning competition
+
+Set the challenger to a model different from the active `pm` engine/model.
+The role picker offers the same PM engines, including Sakana on Linux.
+
+```sh
+sushisoup model-settings show --json
+sushisoup model-settings set pm.challenger claude claude-opus-5-5 high
+sushisoup model-settings reset pm.challenger
+```
+
+An unset challenger, an identical engine/model, or an effort-only difference
+uses single-call planning. Settings changes apply to new claims. Already queued
+and pre-start retry steps keep their planning policy.
+
+Before merge, the Supervisor pauses production claims, builds the PR head,
+and runs `sushisoup db migrate && sushisoup doctor`. Expect
+`schema version=38 dirty=false expected=38`. Immediately after deployment, the
+Supervisor sets a distinct challenger and runs one small canary issue. Check
+`model_call_usage` for `planning_primary`, `planning_challenger`, and
+`planning_synthesis` with `source = 'pm'`. Check that
+`sushisoup run-evidence --repo owner/name --issue 123` shows one
+`planning_competition` event in the canary generation and that the Engineer
+handoff includes a behavioral Proof Matrix.
+
 ## Workflow monitor
 
 Migration `014_workflow_monitor` creates append-only `run_status_history`, its
