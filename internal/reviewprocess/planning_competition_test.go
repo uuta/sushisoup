@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -86,8 +87,8 @@ set -eu
 if ( : > "$0" ) 2>/dev/null; then exit 10; fi
 if ( exec 3<>"/dev/tcp/127.0.0.1/$1" ) 2>/dev/null; then exit 11; fi
 `), 0700))
-	// The fake provider keeps its transport. Its inner bubblewrap invocation
-	// exercises the nested namespace setup expected by Codex's command sandbox.
+	// Check the policy passed to Codex and the provider's access inside the
+	// application's real outer sandbox.
 	code := `#!/bin/bash
 set -eu
 [ "$1 $2" = '-a never' ]
@@ -99,23 +100,32 @@ done
 [ "${web_disabled:-}" = 1 ]
 [ "$1 $2" = '-s read-only' ]
 shift 2
+if ( : > "$0" ) 2>/dev/null; then exit 10; fi
 exec 3<>"/dev/tcp/127.0.0.1/$1"
 printf 'GET / HTTP/1.0\r\n\r\n' >&3
 IFS= read -r status <&3
 [[ "$status" = 'HTTP/1.0 204 '* ]]
 exec 3>&-
-` + pyshlex.Quote(systemBubblewrap()) + ` --unshare-user --unshare-pid --unshare-net --ro-bind / / --proc /proc -- "$2" "$1"
 [ "$(/bin/cat)" = 'planning fixture' ]
 printf '%s' ` + pyshlex.Quote(cleanStream()) + "\n"
 	require.NoError(t, os.WriteFile(model, []byte(code), 0700))
 	env := map[string]string{"HOME": home, "PATH": "/usr/bin:/bin"}
 	o := Options{
-		Engine: "codex", Argv: []string{model, "-s", "read-only", port, cmd},
+		Engine: "codex", Argv: []string{model, "-s", "read-only", port},
 		Worktree: wt, Prompt: "planning fixture", PlanningCompetition: true, Deadline: time.Now().Add(5 * time.Second),
 		LookupEnv: func(key string) (string, bool) { v, ok := env[key]; return v, ok },
 	}
 	_, err := new(Runner).Run(o)
 	require.NoError(t, err)
+
+	// Exercise the command's network and write restrictions separately. The
+	// fake provider has no native command launcher, and a nested system
+	// Bubblewrap depends on the host's policy for that executable.
+	args := privateMountArgv(systemUnshare(), []string{
+		systemBubblewrap(), "--unshare-user", "--unshare-net", "--ro-bind", "/", "/", "--", cmd, port,
+	})
+	output, err := exec.CommandContext(t.Context(), args[0], args[1:]...).CombinedOutput()
+	require.NoError(t, err, "%s", output)
 }
 
 func TestPlanningCompetitionClaudeCredentialBoundary(t *testing.T) {
