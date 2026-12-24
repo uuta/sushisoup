@@ -10,6 +10,7 @@ import (
 
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/pytext"
+	"github.com/uuta/sushisoup/internal/redact"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
 )
 
@@ -67,22 +68,13 @@ func Validate(kind string, value any, input *pyjson.Object) (*pyjson.Object, err
 		}
 	}
 	result = result.Copy()
-	if kind == "pr_preparation" && action == "open_pr" && pyjson.Truthy(input.Get("unverifiable_external")) {
-		values, ok := input.Get("unverifiable_external").([]any)
-		if !ok {
-			return nil, reviewprotocol.NewError(reviewprotocol.ClassTypeError, "external requirements must be iterable")
+	if kind == "pr_preparation" && action == "open_pr" {
+		body, err := normalizePRBody(Text(result, "body"), input)
+		if err != nil {
+			return nil, err
 		}
-		section := "Supervisor/human verifies these items before merge."
-		for _, v := range values {
-			s, ok := v.(string)
-			if !ok {
-				return nil, reviewprotocol.NewError(reviewprotocol.ClassTypeError, "external requirement must be a string")
-			}
-			section += "\n- " + s
-		}
-		if !strings.Contains(Text(result, "body"), section) {
-			result.Set("body", Text(result, "body")+"\n\n"+section)
-		}
+		result.Set("body", body)
+		result.Set("title", redact.Credentials(Text(result, "title")))
 	}
 	if action == "select_review" {
 		if result.Get("workflow_identifier") != "noninteractive" {
@@ -203,6 +195,9 @@ func Prompt(kind string, input *pyjson.Object) (string, error) {
 	prefix, err := assets.ReadFile("assets/" + kind + ".txt")
 	if err != nil {
 		return "", err
+	}
+	if kind == "pr_preparation" {
+		input = publicationEvidence(input)
 	}
 	data, err := pyjson.Encode(input, pyjson.SortedUnicode)
 	return strings.Replace(string(prefix), "{{default_contract}}", DefaultContract(), 1) + string(data), err

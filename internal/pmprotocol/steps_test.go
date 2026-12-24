@@ -64,3 +64,306 @@ func TestPromptAndTriage(t *testing.T) {
 		}
 	}
 }
+
+func TestPRPreparationBody(t *testing.T) {
+	const lead = "Before, reviewers scanned raw logs. Now they can read the outcome first."
+	const before = "![old](https://example.test/old.png?key=desktop)"
+	const after = "![new](https://example.test/new.png?key=mobile)"
+	const visuals = "\n\n| Before | After |\n| --- | --- |\n| " + before + " | " + after + " |"
+	const gate = "Supervisor/human verifies these items before merge.\n- Check production rollout."
+	drawer := func(evidence string) string {
+		return "<details>\n<summary>Verification evidence</summary>\n\n" + evidence + "\n\n</details>"
+	}
+	const records = "- `go test ./...` — passed\n- `go vet ./...` — no diagnostics"
+	canonicalDrawer := drawer("```\nCommand: go test ./...\nOutcome: passed\n```\n\n" +
+		"```\nCommand: go vet ./...\nOutcome: no diagnostics\n```")
+	submission := pyjson.O("commands", []any{"go test ./...", "go vet ./..."}, "outcomes", []any{"passed", "no diagnostics"},
+		"before", before, "after", after)
+	validate := func(body string, evidence *pyjson.Object, review ...any) (string, error) {
+		value := result("open_pr")
+		value.Set("title", "PR")
+		value.Set("body", body)
+		v, err := Validate("pr_preparation", value, pyjson.O(
+			"submission_evidence", evidence, "verification", review,
+			"unverifiable_external", []any{"Check production rollout."},
+		))
+		return Text(v, "body"), err
+	}
+	t.Run("preserves visuals and canonical audit section", func(t *testing.T) {
+		prompt, err := Prompt("pr_preparation", pyjson.O("submission_evidence", submission))
+		if err != nil || !strings.Contains(prompt, before) || !strings.Contains(prompt, after) {
+			t.Fatalf("submitted visual links changed in the prompt: %v", err)
+		}
+		base := lead + visuals + "\n\n" + drawer(records)
+		want := lead + visuals + "\n\n" + canonicalDrawer + "\n\n" + gate
+		for _, body := range []string{base, base + "\n\n" + gate, want} {
+			got, err := validate(body, submission)
+			if err != nil || got != want {
+				t.Fatalf("body=%q err=%v", got, err)
+			}
+		}
+	})
+	t.Run("repairs model formatting from authoritative evidence", func(t *testing.T) {
+		const behavior = "Go tests now fail fast when a fixture is missing, so maintainers see the cause immediately."
+		for _, tc := range []struct{ name, lead, tail string }{
+			{"paraphrased outcome", lead, drawer("- `go test ./...` — PASS.\n- `go vet ./...` — found no diagnostics")},
+			{"Supervisor heading after drawer", lead, drawer(records) + "\n\n### Supervisor/human verifies these items before merge.\n\n- Check production rollout."},
+			{"Supervisor heading without drawer", lead, "**Supervisor/human verifies these items before merge:**\n\n- Check production rollout."},
+			{"bare lead", lead, ""},
+			{"behavioral lead", behavior, drawer(records)},
+			{"behavioral lead names the command", "go test ./... failed without an actionable diagnostic before. It now identifies the missing fixture.", drawer(records)},
+			{"different invocation", lead, drawer(strings.Replace(records, "go test ./...", "go test ./... -run Example", 1))},
+			{"swapped outcomes", lead, drawer("- `go test ./...` — no diagnostics\n- `go vet ./...` — passed")},
+			{"unsubmitted invocation", lead, drawer(records + "\n- `go test ./... -run Example` — passed")},
+			{"conflicting prose", lead, drawer(records + "\n- I ran `go test ./...` and it failed.")},
+			{"conflicting duplicate", lead, drawer(records + "\n- `go test ./...` — failed")},
+			{"conflicting quote", lead, drawer(records + "\n\n> `go test ./...` — failed")},
+			{"conflicting nested text", lead, drawer(records + "\n\n<div>go test ./... failed.</div>")},
+			{"hidden model evidence", lead, drawer("<!--\n" + records + "\n-->")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := validate(tc.lead+visuals+"\n\n"+tc.tail, submission)
+				want := tc.lead + visuals + "\n\n" + canonicalDrawer + "\n\n" + gate
+				if err != nil || got != want {
+					t.Fatalf("body=%q err=%v", got, err)
+				}
+			})
+		}
+	})
+	t.Run("allows outcome prose that describes a local path", func(t *testing.T) {
+		body := "Before: Reviewers opened `tmp/review-result.json` to see what passed. After: They see the paired outcomes in the PR."
+		if _, err := validate(body+"\n\n"+drawer(records), submission); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("synthesizes literal evidence after the visual table", func(t *testing.T) {
+		command := "rg '<details>.*</details>' internal/pmprotocol"
+		outcome := "passed\n# Heading\n[link](https://example.test)\n![image](https://example.test/image.png)\n```"
+		evidence := pyjson.O("commands", []any{pyjson.O("command", command, "outcome", outcome)})
+		got, err := validate(lead+visuals, evidence)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, literal := range []string{visuals + "\n\n<details>", "Command: " + command + "\nOutcome: " + outcome, "</details>\n\n" + gate} {
+			if !strings.Contains(got, literal) {
+				t.Fatalf("body=%q missing %q", got, literal)
+			}
+		}
+		layout, err := readPRBody(got)
+		if err != nil || evidenceText(layout.drawer) != "\nVerification evidence\nCommand: "+command+"\nOutcome: "+outcome+"\n\n" {
+			t.Fatalf("literal drawer did not render: %v, %s", err, got)
+		}
+	})
+	t.Run("recovers recorded pairs despite extra metadata", func(t *testing.T) {
+		const command = "go test ./..."
+		const outcome = "passed"
+		records := []any{pyjson.O("command", command, "outcome", outcome)}
+		for _, tc := range []struct {
+			name     string
+			commands []any
+			outcomes any
+		}{
+			{"inline result with scalar summary", records, "pass"},
+			{"inline result with conflicting secondary metadata", records, []any{"failed"}},
+			{"parallel pair with extra result", []any{command}, []any{outcome, "unpaired result"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				evidence := pyjson.O("commands", tc.commands, "outcomes", tc.outcomes)
+				got, err := validate(lead, evidence)
+				want := lead + "\n\n" + drawer("```\nCommand: "+command+"\nOutcome: "+outcome+"\n```") + "\n\n" + gate
+				if err != nil || got != want {
+					t.Fatalf("body=%q err=%v", got, err)
+				}
+			})
+		}
+	})
+	t.Run("recovers exact pairs from stored outcome formats", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			evidence string
+			records  string
+		}{
+			{"inline result", `{"commands":[{"command":"go test ./...","result":"passed"}]}`, "Command: go test ./...\nOutcome: passed"},
+			{"numeric exit code", `{"commands":[{"command":"go test ./...","exit_code":0,"log":"tmp/test.log"}]}`, "Command: go test ./...\nOutcome: exit 0"},
+			{"nonzero exit", `{"commands":[{"command":"go test ./...","exit":1}]}`, "Command: go test ./...\nOutcome: exit 1"},
+			{"argv with shell quoting", `{"commands":[{"command":["go","vet","./pkg with spaces"],"exit_code":0}]}`, "Command: go vet './pkg with spaces'\nOutcome: exit 0"},
+			{"argv masks credential before quoting", `{"commands":[{"command":["example","--token","fixture-secret 'other-secret"],"exit_code":0}]}`, "Command: example --token '[REDACTED]'\nOutcome: exit 0"},
+			{"measured outcome after path", `{"commands":["go test -bench ."],"outcomes":["Median over five runs on tmp/bench.log: 12.195 µs"]}`, "Command: go test -bench .\nOutcome: Median over five runs on tmp/bench.log: 12.195 µs"},
+			{"worktree state with path", `{"commands":["git status --short"],"outcomes":["Clean worktree after commit; evidence remains ignored under tmp/502"]}`, "Command: git status --short\nOutcome: Clean worktree after commit; evidence remains ignored under tmp/502"},
+			{"descriptive result without a status word", `{"commands":["docker rm fixture"],"outcomes":["Removed the final disposable container."]}`, "Command: docker rm fixture\nOutcome: Removed the final disposable container."},
+			{"outcome keys", `{"commands":["go test ./..."],"outcomes":{"go test ./...":"passed","go test ./... -race":"failed"}}`, "Command: go test ./...\nOutcome: passed"},
+			{"outcome records in reverse order", `{"commands":["go test ./...","go vet ./..."],"outcomes":[{"command":"go vet ./...","outcome":"no diagnostics"},{"command":"go test ./...","outcome":"passed"}]}`,
+				"Command: go test ./...\nOutcome: passed\n```\n\n```\nCommand: go vet ./...\nOutcome: no diagnostics"},
+			{"credential in command key", `{"commands":["TOKEN=fixture-secret go test ./..."],"outcomes":{"TOKEN=fixture-secret go test ./...":"passed","TOKEN=other-secret go test ./...":"failed"}}`, "Command: TOKEN=[REDACTED] go test ./...\nOutcome: passed"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				value, err := pyjson.Decode([]byte(tc.evidence))
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := validate(lead, Object(value))
+				want := lead + "\n\n" + drawer("```\n"+tc.records+"\n```") + "\n\n" + gate
+				if err != nil || got != want || strings.Contains(got, "fixture-secret") || strings.Contains(got, "other-secret") {
+					t.Fatalf("body=%q err=%v", got, err)
+				}
+				prompt, err := Prompt("pr_preparation", pyjson.O("submission_evidence", value))
+				if err != nil || strings.Contains(prompt, "fixture-secret") || strings.Contains(prompt, "other-secret") {
+					t.Fatal("prompt retained an unredacted credential or failed to render", err)
+				}
+			})
+		}
+	})
+	t.Run("renders grouped outcomes without guessing pairs", func(t *testing.T) {
+		for _, tc := range []struct{ name, evidence, commands, outcomes string }{
+			{"shorter outcomes list", `{"commands":["go test ./...","go vet ./..."],"outcomes":["passed"]}`,
+				"go test ./...\ngo vet ./...", `["passed"]`},
+			{"topic outcomes and keys", `{"commands":["go build ./...","go test ./...","go vet ./..."],"outcomes":{"build_and_vet":"All three commands exited 0.","lint":"Passed."}}`,
+				"go build ./...\ngo test ./...\ngo vet ./...", `{"build_and_vet": "All three commands exited 0.", "lint": "Passed."}`},
+			{"nested and numeric outcomes", `{"commands":["go test ./..."],"outcomes":{"unit":"pass","live_run":{"listed":2845,"parsed":3},"zero_exit":1}}`,
+				"go test ./...", `{"unit": "pass", "live_run": {"listed": 2845, "parsed": 3}, "zero_exit": 1}`},
+			{"alternate command key", `{"commands":[{"cmd":"dart format lib test","outcome":"clean after format"}]}`,
+				`{"cmd": "dart format lib test"}`, `Command record 1: {"outcome": "clean after format"}`},
+			{"unfamiliar command key", `{"commands":[{"script":"check-fixtures","exit_code":0}]}`,
+				`{"script": "check-fixtures"}`, `Command record 1: {"exit_code": 0}`},
+			{"partially reported commands", `{"commands":[{"command":"go test ./...","result":"passed"},{"command":"go vet ./..."}]}`,
+				"go test ./...\ngo vet ./...", `Command record 1: {"result": "passed"}`},
+			{"named result for a different invocation", `{"commands":["go test ./..."],"outcomes":[{"command":"go test ./... -race","outcome":"passed"}]}`,
+				"go test ./...", `[{"command": "go test ./... -race", "outcome": "passed"}]`},
+			{"conflicting named records stay literal", `{"commands":["go test ./..."],"outcomes":[{"command":"go test ./...","outcome":"passed"},{"command":"go test ./...","outcome":"failed"}]}`,
+				"go test ./...", `[{"command": "go test ./...", "outcome": "passed"}, {"command": "go test ./...", "outcome": "failed"}]`},
+			{"pointer alongside independently recorded result", `{"commands":[{"command":"go test ./...","outcome":"tmp/review-result.json"}],"outcomes":["passed"]}`,
+				"go test ./...", `Command record 1: {"outcome": "tmp/review-result.json"}` + "\n" + `["passed"]`},
+			{"nested credentials and markup", `{"commands":[{"cmd":["probe","--token","fixture-secret 'other-secret"]}],"outcomes":{"observed":{"api_key":"fixture-secret","payload":"redacted output TOKEN=fixture-secret","literal":"</details>"}}}`,
+				`{"cmd": ["probe", "--token", "[REDACTED]"]}`, `{"observed": {"api_key": "[REDACTED]", "payload": "redacted output TOKEN=[REDACTED]", "literal": "</details>"}}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				value, err := pyjson.Decode([]byte(tc.evidence))
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := validate(lead, Object(value))
+				want := lead + "\n\n" + drawer("```\nCommands:\n"+tc.commands+"\n\nRecorded outcomes:\n"+tc.outcomes+"\n```") + "\n\n" + gate
+				if err != nil || got != want {
+					t.Fatalf("body=%q err=%v", got, err)
+				}
+			})
+		}
+	})
+	t.Run("renders Supervisor placeholders as text outside the drawer", func(t *testing.T) {
+		criterion := "Deploy <package> from <https://example.test> and check `claim:<generation>:retry`."
+		value := result("open_pr")
+		value.Set("title", "PR")
+		value.Set("body", lead)
+		input := pyjson.O("submission_evidence", submission, "unverifiable_external", []any{criterion})
+		got, err := Validate("pr_preparation", value, input)
+		want := lead + "\n\n" + canonicalDrawer + "\n\n" + supervisorHeading + "\n- " + strings.Replace(criterion, "<package>", "&lt;package>", 1)
+		if err != nil || Text(got, "body") != want {
+			t.Fatalf("body=%q err=%v", Text(got, "body"), err)
+		}
+	})
+	t.Run("retains completed checks from mixed reviewer prose", func(t *testing.T) {
+		got, err := validate(lead, nil, "Ran `go test ./...`; all packages passed. Run the live smoke test later.\n`go vet ./...` — passed\nI invoked `go build ./...` and it succeeded.", "CI is pending.")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, check := range []string{"Ran `go test ./...`; all packages passed.", "`go vet ./...` — passed", "I invoked `go build ./...` and it succeeded."} {
+			if !strings.Contains(got, check) {
+				t.Fatalf("missing executed check %q from %s", check, got)
+			}
+		}
+		if strings.Contains(got, "later") || strings.Contains(got, "pending") {
+			t.Fatalf("pending checks leaked into %s", got)
+		}
+	})
+	t.Run("retains plain reviewer results", func(t *testing.T) {
+		for _, check := range []string{"go test ./... passed.", "I ran `go test ./...` and it was green."} {
+			got, err := validate(lead, nil, check)
+			if err != nil || !strings.Contains(got, drawer("```\n"+check+"\n```")) {
+				t.Fatalf("reviewer check=%q body=%q err=%v", check, got, err)
+			}
+		}
+	})
+	t.Run("accepts concise Before and After bullets", func(t *testing.T) {
+		body := "- Before, maintainers opened raw logs → After, failed checks appear beside their commands."
+		if _, err := validate(body+"\n\n"+drawer(records), submission); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("uses publication-safe evidence in prompt and drawer", func(t *testing.T) {
+		const command = `CHECK_TOKEN="fixture test credential" go test ./...`
+		const outcome = "passed; inspected postgres://fixture:fixture-dsn-secret@localhost/db"
+		const safeCommand = `CHECK_TOKEN="[REDACTED]" go test ./...`
+		const safeOutcome = "passed; inspected postgres://[REDACTED]@localhost/db"
+		evidence := pyjson.O("commands", []any{command}, "outcomes", []any{outcome})
+		prompt, err := Prompt("pr_preparation", pyjson.O("submission_evidence", evidence))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, body := range []string{
+			lead,
+			lead + "\n\n" + drawer("```\nCommand: "+command+"\nOutcome: "+outcome+"\n```"),
+			lead + "\n\n" + drawer("```\nCommand: "+safeCommand+"\nOutcome: "+safeOutcome+"\n```"),
+		} {
+			got, err := validate(body, evidence)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, secret := range []string{"fixture test credential", "fixture-dsn-secret"} {
+				if strings.Contains(got, secret) || strings.Contains(prompt, secret) {
+					t.Fatal("literal credential survived redaction")
+				}
+			}
+			for _, check := range []string{safeCommand, safeOutcome} {
+				if !strings.Contains(got, check) {
+					t.Fatalf("missing masked evidence %q", check)
+				}
+			}
+		}
+		if evidence.Get("commands").([]any)[0] != command || evidence.Get("outcomes").([]any)[0] != outcome {
+			t.Fatal("publication redaction changed the original evidence")
+		}
+	})
+	t.Run("recognizes literal disclosure tags in a supplied drawer", func(t *testing.T) {
+		command := "rg '<details>' checks.md"
+		evidence := pyjson.O("commands", []any{command}, "outcomes", []any{"passed"})
+		if _, err := validate(lead+"\n\n"+drawer("- `"+command+"` — passed"), evidence); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, tc := range []struct {
+		name, body string
+		evidence   *pyjson.Object
+	}{
+		{"entire body collapsed", drawer(records), submission},
+		{"reference and table only", "[label]: https://example.test\n" + visuals + "\n\n" + drawer(records), submission},
+		{"self-closing disclosure", lead + "\n\n<details/>", nil},
+		{"mismatched disclosure closing tag", lead + "\n\n" + strings.Replace(drawer(records), "</details>", "</div>", 1), submission},
+		{"unclosed drawer", lead + "\n\n" + strings.TrimSuffix(drawer(records), "</details>"), submission},
+		{"unclosed fence after trimming", lead + "\n\n    ```\n\n``` ", submission},
+		{"unclosed disclosure in paragraph", lead + "\n    <details>", submission},
+		{"hidden supervisor", lead + "\n\n" + drawer(records+"\n\n"+gate), submission},
+		{"hidden residual", lead + "\n\n" + drawer(records+"\n\n"+residualHeading+"\n- #5: Fix"), submission},
+		{"wrong summary", lead + "\n\n" + strings.Replace(drawer(records), "Verification evidence", "Tests", 1), submission},
+		{"mismatched record as only lead", "## Checks\n\n- `go test ./...` — failed", submission},
+		{"bare mismatched record as only lead", "go test ./... failed.", submission},
+		{"hidden verification only", "<!--\n" + records + "\n-->", submission},
+		{"pointer only in drawer", lead + "\n\n" + drawer("See `tmp/review-result.json`."), nil},
+		{"pointer only after drawer", lead + "\n\n" + drawer(records) + "\n\n### Test logs\n\n[report](tmp/review-result.json)", submission},
+		{"pointer only under other heading", lead + "\n\n### Diagnostics\n\nSee tmp/pm-step-executions/fixture.json", submission},
+		{"credential split by Markdown", lead + "\n\nDiagnostic TOKEN&#61;fixture-token", nil},
+		{"claim with command in local log", lead + "\n\n" + drawer("I ran the checks and they passed. See tmp/review-result.json for the command."), nil},
+		{"batch outcome without a result", lead, pyjson.O("commands", []any{"go test ./...", "go vet ./..."}, "outcomes", pyjson.O("checks", "All commands: see tmp/result.log."))},
+		{"batch outcome is a future task", lead, pyjson.O("commands", []any{"go test ./...", "go vet ./..."}, "outcomes", pyjson.O("checks", "All commands should pass."))},
+		{"missing submitted outcome", lead, pyjson.O("commands", []any{"go test ./..."})},
+		{"submitted outcome points to a report", lead, pyjson.O("commands", []any{"go test ./..."}, "outcomes", []any{"For the full result, see tmp/review-result.json."})},
+		{"nested outcomes only point to logs", lead, pyjson.O("commands", []any{"go test ./..."}, "outcomes", pyjson.O("test", pyjson.O("detail", []any{"See tmp/test.log."})))},
+		{"worktree outcome only names a report", lead, pyjson.O("commands", []any{"git status --short"}, "outcomes", []any{"For clean worktree status see tmp/status.log."})},
+		{"code plus pointer only", lead + "\n\n" + drawer("```sh\ngo test ./...\n```\n\n[passed](tmp/review-executions/result.json)"), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if body, err := validate(tc.body, tc.evidence); err == nil {
+				t.Fatalf("accepted %q", body)
+			}
+		})
+	}
+}

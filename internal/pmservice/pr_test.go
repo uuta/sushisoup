@@ -70,7 +70,30 @@ func TestPMPR(t *testing.T) {
 			if name == "residual-fence" {
 				body += "\n\n" + "```go\nexample()"
 			}
-			job.Set("result", pyjson.O("action", "open_pr", "title", "Fixture PR 日本語", "body", body))
+			result := pyjson.O("action", "open_pr", "title", "Fixture PR 日本語", "body", body)
+			if name == "residual" {
+				const before = "![Before](https://example.test/before.png?key=desktop)"
+				const after = "![After](https://example.test/after.png?key=mobile)"
+				const criterion = "Confirm the rollout in production."
+				input := object(job.Get("input"))
+				input.Set("submission_evidence", pyjson.O("commands", []any{"CHECK_TOKEN=fixture-pr-token go test ./..."}, "outcomes", []any{"passed"},
+					"before", before, "after", after))
+				input.Set("unverifiable_external", []any{criterion})
+				result.Set("summary", "Ready for maintainer review")
+				result.Set("instructions", nil)
+				result.Set("human_attention_reason", nil)
+				body = "Before, logs obscured the result. Now maintainers see the outcome first.\n\n" +
+					"| Before | After |\n| --- | --- |\n| " + before + " | " + after + " |\n\n" +
+					"<details>\n<summary>Verification evidence</summary>\n\n- `CHECK_TOKEN=[REDACTED] go test ./...` — passed\n\n</details>"
+				result.Set("body", body)
+				result, err = pmprotocol.Validate("pr_preparation", result, input)
+				require.NoError(t, err)
+				body = strings.Replace(body, "- `CHECK_TOKEN=[REDACTED] go test ./...` — passed",
+					"```\nCommand: CHECK_TOKEN=[REDACTED] go test ./...\nOutcome: passed\n```", 1)
+				body += "\n\nSupervisor/human verifies these items before merge.\n- " + criterion
+				require.Equal(t, body, text(result, "body"))
+			}
+			job.Set("result", result)
 			command := prCommandConfig{Root: root, Git: git, Bare: bare, Mode: name}
 			shellQuote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 			script := "#!/bin/sh\nexec " + shellQuote(binary) + " -test.run=^TestPRCommandChild$ -- git \"$@\"\n"
@@ -271,6 +294,15 @@ func TestPMPR(t *testing.T) {
 				body += "\n\n" + section
 				success := name == "residual" || name == "residual-replay"
 				rendered := `<p>Closing #1</p><ul><li><a href="https://github.com/o/r/issues/44">#44</a>: Residual defect</li></ul>`
+				if name == "residual" {
+					rendered = `<p>Before, logs obscured the result. Now maintainers see the outcome first.</p>
+<table><tr><td><img src="https://example.test/before.png?key=desktop"></td><td><img src="https://example.test/after.png?key=mobile"></td></tr></table>
+<details><summary>Verification evidence</summary><pre><code>Command: CHECK_TOKEN=[REDACTED] go test ./...
+Outcome: passed
+</code></pre></details>
+<p>Supervisor/human verifies these items before merge.</p><ul><li>Confirm the rollout in production.</li></ul>
+<p>Residual review findings filed for pre-release triage:</p><ul><li><a href="https://github.com/o/r/issues/44">#44</a>: Residual defect</li></ul>`
+				}
 				if success || name == "residual-hidden" || name == "residual-remote-moved" {
 					preview = &gh.Result{Out: rendered}
 				}
