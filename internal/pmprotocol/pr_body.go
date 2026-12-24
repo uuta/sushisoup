@@ -3,6 +3,7 @@ package pmprotocol
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"net/url"
 	"regexp"
 	"slices"
@@ -122,13 +123,13 @@ func readPRBody(body string) (prBodyLayout, error) {
 	if err := prMarkdown.Convert([]byte(body+"\n\n<div "+marker+"></div>\n"), &rendered); err != nil {
 		return prBodyLayout{}, err
 	}
-	nodes, err := html.ParseFragment(&rendered, &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div})
+	root, err := prHTMLTree(&rendered)
 	if err != nil {
 		return prBodyLayout{}, err
 	}
 	var layout prBodyLayout
 	atEnd := false
-	for _, node := range nodes {
+	for node := range root.ChildNodes() {
 		if node.DataAtom == atom.Div && slices.Contains(node.Attr, html.Attribute{Key: marker}) {
 			atEnd = true
 			break
@@ -179,6 +180,54 @@ func readPRBody(body string) (prBodyLayout, error) {
 		return prBodyLayout{}, fmt.Errorf("open_pr body ends inside an unclosed Markdown or HTML block")
 	}
 	return layout, nil
+}
+
+// Goldmark renders balanced block markup. Tokenize it and require explicit
+// nesting for raw HTML instead of running HTML's general tree-repair algorithm
+// on model output. A malformed block cannot relocate the appended audit
+// sections or keep the PM worker in ParseFragment.
+func prHTMLTree(rendered io.Reader) (*html.Node, error) {
+	tokens := html.NewTokenizer(rendered)
+	root := &html.Node{Type: html.DocumentNode}
+	parent := root
+	for {
+		kind := tokens.Next()
+		if kind == html.ErrorToken {
+			if tokens.Err() == io.EOF && parent == root {
+				return root, nil
+			}
+			return nil, fmt.Errorf("open_pr body ends inside an unclosed Markdown or HTML block")
+		}
+		token := tokens.Token()
+		switch kind {
+		case html.TextToken:
+			parent.AppendChild(&html.Node{Type: html.TextNode, Data: token.Data})
+		case html.StartTagToken, html.SelfClosingTagToken:
+			void := voidPRTag(token.Data)
+			if kind == html.SelfClosingTagToken && !void {
+				return nil, fmt.Errorf("open_pr body contains an invalid self-closing HTML tag")
+			}
+			node := &html.Node{Type: html.ElementNode, Data: token.Data, DataAtom: token.DataAtom, Attr: token.Attr}
+			parent.AppendChild(node)
+			if !void {
+				parent = node
+			}
+		case html.EndTagToken:
+			if parent == root || parent.Data != token.Data {
+				return nil, fmt.Errorf("open_pr body contains an unmatched HTML closing tag")
+			}
+			parent = parent.Parent
+		}
+	}
+}
+
+func voidPRTag(tag string) bool {
+	switch tag {
+	case "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr":
+		return true
+	default:
+		return false
+	}
 }
 
 // Markdown or character references can split credential syntax that does

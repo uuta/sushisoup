@@ -196,6 +196,8 @@ func TestPRPreparationBody(t *testing.T) {
 	}{
 		{"entire body collapsed", drawer(records), submission},
 		{"reference and table only", "[label]: https://example.test\n" + visuals + "\n\n" + drawer(records), submission},
+		{"self-closing disclosure", lead + "\n\n<details/>", nil},
+		{"mismatched disclosure closing tag", lead + "\n\n" + strings.Replace(drawer(records), "</details>", "</div>", 1), submission},
 		{"unclosed drawer", lead + "\n\n" + strings.TrimSuffix(drawer(records), "</details>"), submission},
 		{"unclosed fence after trimming", lead + "\n\n    ```\n\n``` ", submission},
 		{"unclosed disclosure in paragraph", lead + "\n    <details>", submission},
