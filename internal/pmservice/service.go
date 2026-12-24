@@ -49,6 +49,7 @@ type Store interface {
 	PMComplete(string, string, string, json.RawMessage) (*store.PMStep, error)
 	PMCompletePlanning(string, string, string, json.RawMessage, store.PlanningCompetition) (*store.PMStep, error)
 	PMRecordProcess(string, string, string, int, int) error
+	PMCheckPlanningOwner(string, string, string) error
 	PMBeginEffect(string) (*store.PMStep, error)
 	PMDefer(string, string) error
 	PMBlock(string, string, string, bool, *store.DeliveryReceipt) (bool, error)
@@ -661,6 +662,9 @@ func (w *worker) modelCall(job *store.PMStep, wt string, deadline time.Time, kin
 	observed := time.Time{}
 	defer func() {
 		if usage == nil {
+			if competition && err == nil {
+				err = &reviewprotocol.Error{Code: string(reviewprotocol.CodePlanningUsageMissing)}
+			}
 			return
 		}
 		outcome := "completed"
@@ -672,6 +676,10 @@ func (w *worker) modelCall(job *store.PMStep, wt string, deadline time.Time, kin
 			attempt = 2
 		}
 		if saveErr := w.db.RecordModelCallUsage(store.ModelCallUsage{Source: "pm", ExecutionID: id, CallName: callName, Attempt: attempt, Engine: policy[0], Model: policy[1], Effort: policy[2], Outcome: outcome, ObservedAt: observed, Usage: *usage}); saveErr != nil {
+			if competition && err == nil {
+				err = &reviewprotocol.Error{Code: string(reviewprotocol.CodePlanningUsageSaveFailed)}
+				return
+			}
 			fmt.Fprintf(w.errout, "WARN: model usage save: %T\n", saveErr)
 		}
 	}()

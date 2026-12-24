@@ -117,6 +117,52 @@ func TestEnqueuePlanningChallengerSnapshot(t *testing.T) {
 	}
 }
 
+func TestEnqueuePlanningWithoutChallengerUsesCustomPrimary(t *testing.T) {
+	s, _ := testStore(t)
+	ctx := t.Context()
+	primary := []string{"opencode", "fixture/custom", "high"}
+	require.NoError(t, s.SetVerifiedModel(ctx, "pm", primary[0], primary[1], primary[2]))
+	for issue := 1; issue <= 2; issue++ {
+		if issue == 2 {
+			require.NoError(t, s.SetVerifiedModel(ctx, "pm.challenger", "claude", "claude-opus-5-5", "medium"))
+			_, err := s.ModelSettings(ctx, "reset", []string{"pm.challenger"})
+			require.NoError(t, err)
+		}
+		run, err := s.AcquireClaim(ctx, launcherClaim(t, s, issue))
+		require.NoError(t, err)
+		require.NoError(t, s.EnqueuePlanning(ctx, run, map[string]any{"issue_contract": "fixture"}))
+		job, err := s.PMClaim(selectionOwner)
+		require.NoError(t, err)
+		require.Equal(t, primary, job.Policy())
+		require.JSONEq(t, `{"issue_contract":"fixture"}`, string(job.Input))
+	}
+}
+
+func TestPlanningOwnerFenceAfterReclaim(t *testing.T) {
+	s, _ := testStore(t)
+	ctx := t.Context()
+	run, err := s.AcquireClaim(ctx, launcherClaim(t, s, 1))
+	require.NoError(t, err)
+	require.NoError(t, s.EnqueuePlanning(ctx, run, map[string]any{"issue_contract": "fixture"}))
+	job, err := s.PMClaim(selectionOwner)
+	require.NoError(t, err)
+	require.NoError(t, s.PMRecordProcess(job.ID, selectionOwner, job.Generation, 123, 456))
+	require.NoError(t, s.PMCheckPlanningOwner(job.ID, selectionOwner, job.Generation))
+	launcherExec(t, s, `UPDATE agent_runs SET status='blocked', block_reason='fixture'`)
+	_, err = s.CommandResume(run.Repo, run.Issue, false, "owner", "verified fixture")
+	require.NoError(t, err)
+	reclaimed, err := s.AcquireClaim(ctx, launcherClaim(t, s, 1))
+	require.NoError(t, err)
+	require.NotEqual(t, job.Generation, reclaimed.Generation())
+	var failure *reviewprotocol.Error
+	require.ErrorAs(t, s.PMCheckPlanningOwner(job.ID, selectionOwner, job.Generation), &failure)
+	require.Equal(t, string(reviewprotocol.CodeExecutionOwnershipChanged), failure.Code)
+	var pid, pgid int
+	require.NoError(t, s.conn.QueryRow(ctx, `SELECT process_pid,process_group_id FROM pm_step_executions WHERE step_execution_id=$1`, job.ID).Scan(&pid, &pgid))
+	require.Equal(t, 123, pid)
+	require.Equal(t, 456, pgid)
+}
+
 func TestPlanningCompetitionCompletionAndEvidence(t *testing.T) {
 	s, _ := testStore(t)
 	ctx := t.Context()
@@ -137,7 +183,12 @@ func TestPlanningCompetitionCompletionAndEvidence(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.PMCompletePlanning(job.ID, selectionOwner, job.Generation, raw, audit)
 	require.ErrorContains(t, err, "Proof Matrix")
-	result.Set("instructions", "Implement the handler.\n\nProof Matrix:\n- behavioral_test | handler | TestHandler with missing input | returns 400 | valid input still returns 200")
+	result.Set("instructions", "Proof Matrix:\n- behavioral_test | handler | Confirm the route declaration exists in handler.go | route declaration is present | existing routes")
+	raw, err = pyjson.Encode(result, pyjson.Unicode)
+	require.NoError(t, err)
+	_, err = s.PMCompletePlanning(job.ID, selectionOwner, job.Generation, raw, audit)
+	require.ErrorContains(t, err, "named test or an HTTP or UI action")
+	result.Set("instructions", "Implement the handler.\n\nProof Matrix:\n- behavioral_test | handler | test TestHandlerMissingInput | returns 400 | valid input still returns 200")
 	raw, err = pyjson.Encode(result, pyjson.Unicode)
 	require.NoError(t, err)
 	_, err = s.PMComplete(job.ID, selectionOwner, job.Generation, raw)
@@ -149,6 +200,12 @@ func TestPlanningCompetitionCompletionAndEvidence(t *testing.T) {
 		{"planning_challenger", "claude", "claude-opus-5-5", "medium"},
 		{"planning_synthesis", DefaultPMEngine, DefaultPMModel, DefaultPMEffort},
 	} {
+		if call.name == "planning_synthesis" {
+			_, err := s.PMCompletePlanning(job.ID, selectionOwner, job.Generation, raw, audit)
+			var failure *reviewprotocol.Error
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, string(reviewprotocol.CodePlanningUsageMissing), failure.Code)
+		}
 		require.NoError(t, s.RecordModelCallUsage(ModelCallUsage{
 			Source: "pm", ExecutionID: job.ID, CallName: call.name, Attempt: 1, Engine: call.engine, Model: call.model,
 			Effort: call.effort, Outcome: "completed", ObservedAt: time.Now(), Usage: reviewprocess.Usage{Output: 7},

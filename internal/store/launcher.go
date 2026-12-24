@@ -246,15 +246,15 @@ func (s *Store) EnqueuePlanning(ctx context.Context, expected LauncherRun, input
 	if e != nil {
 		return e
 	}
-	resolve := func(role string) ReviewModelPolicy {
-		if override := settings.Get(role); override != nil {
-			return modelPolicy(override)
-		}
-		return ReviewModelPolicy{DefaultPMEngine, DefaultPMModel, DefaultPMEffort}
+	primary := ReviewModelPolicy{DefaultPMEngine, DefaultPMModel, DefaultPMEffort}
+	if override := settings.Get("pm"); override != nil {
+		primary = modelPolicy(override)
 	}
-	primary, challenger := resolve("pm"), resolve("pm.challenger")
-	if challenger.Engine != primary.Engine || challenger.Model != primary.Model {
-		snapshot["challenger_policy"] = []any{challenger.Engine, challenger.Model, challenger.Effort}
+	if override := settings.Get("pm.challenger"); override != nil {
+		challenger := modelPolicy(override)
+		if challenger.Engine != primary.Engine || challenger.Model != primary.Model {
+			snapshot["challenger_policy"] = override
+		}
 	}
 	raw, e := CanonicalBytes(snapshot)
 	if e != nil {

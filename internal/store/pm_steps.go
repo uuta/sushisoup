@@ -47,6 +47,21 @@ func (s *Store) PMRecordProcess(id, owner, generation string, pid, pgid int) err
 	}
 	return err
 }
+
+// PMCheckPlanningOwner fences later provider calls without changing the first PID.
+func (s *Store) PMCheckPlanningOwner(id, owner, generation string) error {
+	row, err := reviewOne(s.conn, `SELECT s.step_execution_id FROM pm_step_executions s
+		JOIN agent_runs r ON r.run_id=s.agent_run_id
+		WHERE s.step_execution_id=$1 AND s.owner_token=$2 AND s.run_generation=$3
+			AND s.step_kind='planning' AND s.state='running' AND s.process_pid IS NOT NULL
+			AND s.run_generation::text=r.metadata->>'orchestration_generation'
+			AND r.runner_id=$4 AND r.machine_id=$5 AND r.status='claimed'`, id, owner, generation, s.Identity.Runner, s.Identity.Machine)
+	if err == nil && row == nil {
+		return &reviewprotocol.Error{Code: string(reviewprotocol.CodeExecutionOwnershipChanged), Uncertain: true}
+	}
+	return err
+}
+
 func (s *Store) pmComplete(id, owner, generation string, value any, competition ...PlanningCompetition) (*pyjson.Object, error) {
 	job, err := s.engineerStep(id)
 	if err != nil {
@@ -93,6 +108,21 @@ func (s *Store) pmComplete(id, owner, generation string, value any, competition 
 		completed, err = reviewOne(tx.tx, pmComplete1SQL, raw, hash, id, owner, generation)
 		if err != nil || completed == nil {
 			return err
+		}
+		attempt := 1
+		if strings.HasSuffix(pyjson.Str(completed.Get("dedupe_key")), ":retry") {
+			attempt = 2
+		}
+		var usageCount int
+		err = tx.tx.QueryRow(reviewContext, `SELECT count(*) FROM model_call_usage
+			WHERE source='pm' AND source_execution_id=$1 AND run_generation=$2 AND attempt=$3
+				AND outcome='completed' AND call_name IN ('planning_primary','planning_challenger','planning_synthesis')`,
+			id, generation, attempt).Scan(&usageCount)
+		if err != nil {
+			return err
+		}
+		if usageCount != 3 {
+			return &reviewprotocol.Error{Code: string(reviewprotocol.CodePlanningUsageMissing)}
 		}
 		return appendRunEvent(reviewContext, tx.tx, pyjson.Str(completed.Get("agent_run_id")),
 			RunEventPlanningCompetition, runEventKinds[RunEventPlanningCompetition], generation,

@@ -1294,6 +1294,11 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 	if err != nil {
 		return nil, unavailable
 	}
+	_, privateFiles, err := codexCompetitionPrivatePaths(o)
+	if err != nil {
+		return nil, unavailable
+	}
+	rawCandidates = append(rawCandidates, privateFiles...)
 	secretFiles, candidates, err := runtimeMaskInputs(rawCandidates, mounts)
 	sandbox.sources = append(sandbox.sources, secretFiles...)
 	if err != nil {
@@ -1308,6 +1313,13 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 		sandbox.sources = append(sandbox.sources, loadedEnv)
 		secretFiles = append(secretFiles, loadedEnv)
 		rawCandidates = append(rawCandidates, identity.Path)
+	}
+	if o.PlanningCompetition && o.Engine == "codex" {
+		for _, file := range secretFiles {
+			if !singleRuntimeEnvLink(file) {
+				return nil, unavailable
+			}
+		}
 	}
 	writeProtected = append(writeProtected, secretFiles...)
 	type mountLayout struct {
@@ -1351,6 +1363,34 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 		dirViews, fileViews, err := hostTmpMountAliases(tmpTrees, hostMounts)
 		if err != nil {
 			return mountLayout{}, err
+		}
+		privateDirs, _, err := codexCompetitionPrivatePaths(o)
+		if err != nil {
+			return mountLayout{}, err
+		}
+		for _, dir := range privateDirs {
+			resolved, err := pathutil.RealPath(dir)
+			if err != nil {
+				return mountLayout{}, err
+			}
+			fd, err := openSandboxMountSource(resolved, true)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return mountLayout{}, err
+			}
+			location, err := descriptorMountLocation(fd, hostMounts)
+			_ = fd.Close()
+			if err != nil {
+				return mountLayout{}, err
+			}
+			dirs, files, err := hostTmpMountAliases(map[mountFilePath]struct{}{location: {}}, hostMounts)
+			if err != nil {
+				return mountLayout{}, err
+			}
+			dirViews = append(dirViews, dirs...)
+			fileViews = append(fileViews, files...)
 		}
 		fileMasks, err := projectTmpAliases(fileViews, mounts)
 		if err != nil {
@@ -1567,6 +1607,11 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 		if err != nil {
 			return false
 		}
+		_, currentPrivateFiles, err := codexCompetitionPrivatePaths(o)
+		if err != nil {
+			return false
+		}
+		current = append(current, currentPrivateFiles...)
 		current = append(current, rawCandidates...)
 		slices.Sort(current)
 		return runtimeMaskInputsCurrent(slices.Compact(current), mounts, secretFiles)

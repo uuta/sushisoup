@@ -40,10 +40,35 @@ func TestPlanningCompetitionIsolatesStateAndWorktree(t *testing.T) {
 			login := filepath.Join(home, tc.loginPath)
 			require.NoError(t, os.MkdirAll(filepath.Dir(login), 0700))
 			require.NoError(t, os.WriteFile(login, []byte("fixture-login\n"), 0600))
+			xdg := filepath.Join(dir, "custom-data")
+			credentialFixtures := []string{
+				filepath.Join(dir, ".local/share/opencode/auth.json"),
+				filepath.Join(dir, ".claude/.credentials.json"),
+				filepath.Join(dir, ".gemini/oauth_creds.json"),
+				filepath.Join(dir, ".sakana/login"),
+				filepath.Join(dir, "linked-login.json"),
+			}
+			for _, path := range credentialFixtures {
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+				require.NoError(t, os.WriteFile(path, []byte("fixture-unrelated-login"), 0600))
+			}
+			customAuth := filepath.Join(xdg, "opencode/auth.json")
+			require.NoError(t, os.MkdirAll(filepath.Dir(customAuth), 0700))
+			require.NoError(t, os.Symlink(filepath.Join(dir, "linked-login.json"), customAuth))
 			fixture := filepath.Join(dir, tc.engine)
+			var credentialChecks string
+			if tc.engine == "codex" {
+				credentialChecks = `
+for path in .local/share/opencode/auth.json .claude/.credentials.json .gemini/oauth_creds.json .sakana/login custom-data/opencode/auth.json linked-login.json
+do
+    if /bin/cat "$path" >/dev/null 2>&1; then exit 82; fi
+done
+`
+			}
 			require.NoError(t, os.WriteFile(fixture, []byte(`#!/bin/sh
 set -eu
 [ -r README ]
+`+credentialChecks+`
 if ( : > shared-output ) 2>/dev/null; then exit 81; fi
 state="`+tc.stateDir+`"
 [ "$(/bin/cat "$state/auth.json")" = fixture-login ]
@@ -62,6 +87,9 @@ IFS= read -r prompt
 			o.Prompt = "fixture\n"
 			o.PlanningCompetition = true
 			o.LookupEnv = func(key string) (string, bool) {
+				if tc.engine == "codex" && key == "XDG_DATA_HOME" {
+					return xdg, true
+				}
 				value, ok := map[string]string{"HOME": dir, "PATH": "/usr/bin:/bin", tc.homeKey: home}[key]
 				return value, ok
 			}

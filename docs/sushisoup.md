@@ -691,10 +691,9 @@ sushisoup model-settings set pm.challenger claude claude-opus-5-5 high
 sushisoup model-settings reset pm.challenger
 ```
 
-Competition runs whenever the effective engine/model pairs differ. To use one
-call, make those pairs match. If `pm` has a custom engine/model, resetting
-`pm.challenger` returns it to the pinned default, which may still differ.
-Setting changes take effect on new enqueues.
+Competition runs when there is a `pm.challenger` override and its engine or
+model differs from the effective `pm` setting. Reset the challenger to use one
+call on future enqueues. Existing snapshots keep their recorded policy.
 
 Before merge, the Supervisor pauses production claims, builds the PR head,
 runs `sushisoup db migrate && sushisoup doctor`, and verifies a clean schema

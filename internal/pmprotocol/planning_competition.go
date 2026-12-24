@@ -71,7 +71,9 @@ func planningError(message string) error {
 	return reviewprotocol.NewError(reviewprotocol.ClassValueError, message)
 }
 
-var inspectionProof = regexp.MustCompile("(?i)^(?:(?:run|rtk|git) +)*(?:grep|rg|diff|show|cat|sed|read|inspect|review|search|source[- ]text|check (?:the )?source)\\b")
+// Require a named automated test or an observable runtime action. The
+// procedure syntax deliberately excludes free-form source inspection.
+var behavioralProcedure = regexp.MustCompile(`^(?:test [A-Za-z_][A-Za-z0-9_./:#-]*|http (?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) /[^[:space:]]+(?: .+)?|ui (?:open|click|type|submit|reload|navigate|select) .+)$`)
 
 func ValidatePlanningSynthesis(value any) (*pyjson.Object, error) {
 	result, err := Validate("planning", value, nil)
@@ -103,8 +105,15 @@ func ValidatePlanningSynthesis(value any) (*pyjson.Object, error) {
 				return nil, planningError("Proof Matrix fields must be non-empty")
 			}
 		}
-		if inspectionProof.MatchString(strings.Trim(row[2], "`")) {
-			return nil, planningError("Proof Matrix requires executable behavioral proof beyond source inspection")
+		if !behavioralProcedure.MatchString(row[2]) {
+			return nil, planningError("Proof Matrix requires a named test or an HTTP or UI action")
+		}
+		if strings.TrimSpace(row[0]) == "- base_vs_worktree" {
+			base, worktree, found := strings.Cut(row[3], "; worktree: ")
+			base, baseLabeled := strings.CutPrefix(base, "base: ")
+			if !found || !baseLabeled || pytext.Strip(base) == "" || pytext.Strip(worktree) == "" || pytext.Strip(base) == pytext.Strip(worktree) {
+				return nil, planningError("base_vs_worktree requires distinct base and worktree outcomes")
+			}
 		}
 	}
 	return result, nil

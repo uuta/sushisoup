@@ -375,11 +375,14 @@ func TestPlanningSynthesisProofMatrix(t *testing.T) {
 	}{
 		{"", false},
 		{"Add a handler and a Proof Matrix: test the handler", false},
+		{"Proof Matrix:\n- behavioral_test | handler | Confirm the route declaration exists in handler.go | route declaration is present | existing routes", false},
+		{"Proof Matrix:\n- base_vs_worktree | handler | test TestHandler | base: HTTP 400; worktree: HTTP 400 | existing 200 response", false},
+		{"Proof Matrix:\n- behavioral_test | settings | ui click Save | displays Saved | Cancel stays available", true},
 		{"Proof Matrix:", false},
 		{"Proof Matrix:\n- behavioral_test | handler | grep for the new route | route in source | existing routes", false},
-		{"Proof Matrix:\n- behavioral_test | handler | TestMissingInput | | TestValidInput", false},
-		{"Proof Matrix:\n- behavioral_test | handler | TestMissingInput | receives 400 | TestValidInput still receives 200", true},
-		{"Proof Matrix:\n- base_vs_worktree | handler | send a request without input on both trees | base returns 500, worktree returns 400 | existing 200 response", true},
+		{"Proof Matrix:\n- behavioral_test | handler | test TestMissingInput | | TestValidInput", false},
+		{"Proof Matrix:\n- behavioral_test | handler | test TestMissingInput | receives 400 | TestValidInput still receives 200", true},
+		{"Proof Matrix:\n- base_vs_worktree | handler | http POST /route without input | base: HTTP 500; worktree: HTTP 400 | existing 200 response", true},
 	} {
 		v := result("handoff_engineer")
 		v.Set("instructions", tc.instructions)

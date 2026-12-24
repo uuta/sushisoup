@@ -5,6 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+
+	"github.com/uuta/sushisoup/internal/pathutil"
+	"github.com/uuta/sushisoup/internal/runtimeenv"
 )
 
 // The verified outer OS sandbox owns filesystem confinement for competition.
@@ -99,4 +102,72 @@ func anonymousCompetitionLogin(login []byte) (*os.File, error) {
 		return nil, err
 	}
 	return file, nil
+}
+
+// Codex uses the outer sandbox in competition. Cover provider state at both
+// standard and configured locations, while leaving its staged login in scratch.
+func codexCompetitionPrivatePaths(o Options) (directories, files []string, err error) {
+	if !o.PlanningCompetition || o.Engine != "codex" {
+		return nil, nil, nil
+	}
+	home, hasHome := o.LookupEnv("HOME")
+	home, err = runtimeenv.PythonHome(home, hasHome, runtimeenv.AccountHome)
+	if err != nil || !filepath.IsAbs(home) {
+		return nil, nil, sandboxUnavailable(o.Engine)
+	}
+	roots := []string{
+		filepath.Join(home, ".codex"), filepath.Join(home, ".claude"), filepath.Join(home, ".gemini"),
+		filepath.Join(home, ".sakana"), filepath.Join(home, ".local/share/opencode"),
+		filepath.Join(home, ".config/opencode"), filepath.Join(home, ".config/antigravity"),
+	}
+	for _, key := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME"} {
+		root, _ := o.LookupEnv(key)
+		if root == "" {
+			continue
+		}
+		if !filepath.IsAbs(root) {
+			return nil, nil, sandboxUnavailable(o.Engine)
+		}
+		if key == "XDG_DATA_HOME" || key == "XDG_CONFIG_HOME" {
+			root = filepath.Join(root, "opencode")
+		}
+		roots = append(roots, root)
+	}
+	if o.SakanaHome != nil {
+		ownerHome, err := o.SakanaHome()
+		if err != nil {
+			return nil, nil, err
+		}
+		if !filepath.IsAbs(ownerHome) {
+			return nil, nil, sandboxUnavailable(o.Engine)
+		}
+		roots = append(roots, filepath.Join(ownerHome, ".sakana"))
+	}
+
+	files = append(files, filepath.Join(home, ".claude.json"))
+	for _, root := range roots {
+		resolved, err := pathutil.RealPath(root)
+		if err != nil || inside(resolved, o.Worktree) {
+			return nil, nil, sandboxUnavailable(o.Engine)
+		}
+		directories = append(directories, root, resolved)
+		// A login symlink may lead outside its provider directory.
+		for _, name := range []string{"auth.json", ".credentials.json", "oauth_creds.json"} {
+			path := filepath.Join(root, name)
+			info, err := os.Lstat(path)
+			switch {
+			case errors.Is(err, os.ErrNotExist):
+			case err != nil:
+				return nil, nil, err
+			case info.Mode()&os.ModeSymlink != 0:
+				target, err := pathutil.RealPath(path)
+				if err != nil {
+					return nil, nil, err
+				}
+				files = append(files, target)
+			}
+		}
+	}
+	slices.Sort(directories)
+	return slices.Compact(directories), files, nil
 }

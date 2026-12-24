@@ -34,12 +34,15 @@ func TestPlanningCompetition(t *testing.T) {
 			case "human_attention":
 				result.Set("action", action)
 				result.Set("human_attention_reason", "Owner must choose anonymous access")
+			case "invalid_proof":
+				result.Set("instructions", "Proof Matrix:\n- behavioral_test | handler | Confirm the route declaration exists in handler.go | route declaration is present | existing routes")
 			case "handoff_engineer":
-				result.Set("instructions", "Proof Matrix:\n- behavioral_test | handler | TestMissingInput | returns 400 | TestValidInput")
+				result.Set("instructions", "Proof Matrix:\n- behavioral_test | handler | test TestMissingInput | returns 400 | TestValidInput")
 			}
 
 			var deadline time.Time
 			started := db.EXPECT().PMRecordProcess(passID, "owner", "generation", 100, 100).Return(nil).Once()
+			db.EXPECT().PMCheckPlanningOwner(passID, "owner", "generation").Return(nil).Times(4).NotBefore(started)
 			for i, name := range []string{"planning_primary", "planning_challenger", "planning_synthesis"} {
 				engine, selectedModel, effort := "codex", "gpt-6.1-sol", "low"
 				value := primary
@@ -96,6 +99,43 @@ func TestPlanningCompetition(t *testing.T) {
 				PrimaryTouchedPaths: []any{"handler.go"}, ChallengerTouchedPaths: []any{"input.go"},
 			}).Return(fixtureRow[store.PMStep](t, job), nil).Once()
 			require.NoError(t, w.execute(fixtureRow[store.PMStep](t, job), w.serviceCwd))
+		})
+	}
+}
+
+func TestPlanningCompetitionStopsBeforeUnauthorizedOrUnaccountedCalls(t *testing.T) {
+	for _, failure := range []reviewprotocol.Code{
+		reviewprotocol.CodePlanningUsageMissing,
+		reviewprotocol.CodePlanningUsageSaveFailed,
+		reviewprotocol.CodeExecutionOwnershipChanged,
+	} {
+		t.Run(string(failure), func(t *testing.T) {
+			w, job, db, model := executeFixture(t, "planning")
+			object(job.Get("input")).Set("challenger_policy", []any{"claude", "claude-opus-5-5", "high"})
+			started := db.EXPECT().PMRecordProcess(passID, "owner", "generation", 100, 100).Return(nil).Once()
+			outcome := &reviewprotocol.Error{Code: string(failure), Uncertain: failure == reviewprotocol.CodeExecutionOwnershipChanged}
+			candidate := pyjson.O("action", "human_attention", "summary", "Need a decision", "minimal_approach", "Check approval",
+				"touched_paths", []any{}, "unrequested_scope_to_avoid", []any{}, "proof_matrix", []any{},
+				"human_attention_reason", "Owner must decide whether to allow anonymous access")
+			model.EXPECT().Run(mock.Anything).RunAndReturn(func(o reviewprocess.Options) (any, error) {
+				require.NoError(t, o.OnStarted(100, 100))
+				require.NoError(t, o.Validate(candidate))
+				if failure != reviewprotocol.CodePlanningUsageMissing {
+					o.OnUsage(reviewprocess.Usage{Output: 10})
+				}
+				return candidate, nil
+			}).Once()
+			switch failure {
+			case reviewprotocol.CodePlanningUsageSaveFailed:
+				db.EXPECT().RecordModelCallUsage(mock.Anything).Return(errors.New("usage write refused")).Once().NotBefore(started)
+			case reviewprotocol.CodeExecutionOwnershipChanged:
+				saved := db.EXPECT().RecordModelCallUsage(mock.Anything).Return(nil).Once().NotBefore(started)
+				db.EXPECT().PMCheckPlanningOwner(passID, "owner", "generation").Return(outcome).Once().NotBefore(saved)
+			}
+			db.EXPECT().PMFail(passID, "owner", "generation", outcome.Code, outcome.Uncertain).Return(nil).Once()
+			var got *reviewprotocol.Error
+			require.ErrorAs(t, w.execute(fixtureRow[store.PMStep](t, job), w.serviceCwd), &got)
+			require.Equal(t, outcome.Code, got.Code)
 		})
 	}
 }

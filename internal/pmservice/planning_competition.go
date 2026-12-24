@@ -11,10 +11,11 @@ import (
 func (w *worker) runPlanningCompetition(job *store.PMStep, wt string, input *pyjson.Object, challenger []string, deadline time.Time) error {
 	input.Delete("challenger_policy")
 	primary := job.Policy()
+	checkOwner := func() error { return w.db.PMCheckPlanningOwner(job.ID, w.owner, job.Generation) }
 	started := false
 	onStarted := func(pid, pgid int) error {
 		if started {
-			return nil
+			return checkOwner()
 		}
 		started = true
 		return w.db.PMRecordProcess(job.ID, w.owner, job.Generation, pid, pgid)
@@ -25,8 +26,14 @@ func (w *worker) runPlanningCompetition(job *store.PMStep, wt string, input *pyj
 	if err != nil {
 		return err
 	}
+	if err := checkOwner(); err != nil {
+		return err
+	}
 	challenge, err := w.modelCall(job, wt, deadline, "planning_candidate", "planning_challenger", challenger, input, pmprotocol.ValidatePlanningCandidate, onStarted)
 	if err != nil {
+		return err
+	}
+	if err := checkOwner(); err != nil {
 		return err
 	}
 	input.Set("primary_candidate", plan)
