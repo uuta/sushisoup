@@ -57,6 +57,7 @@ type Options struct {
 	Validate                         func(any) error
 	Grace                            time.Duration
 	MaxOutputBytes                   int64
+	PlanningCompetition              bool // Require OS confinement and keep model output out of the shared worktree.
 	planning                         *planningInvocation
 }
 
@@ -65,6 +66,8 @@ func executionError(code reviewprotocol.Code) error {
 }
 func sandboxUnavailable(engine string) error {
 	switch engine {
+	case "codex":
+		return executionError(reviewprotocol.CodeCodexReadOnlySandboxUnavailable)
 	case "agy":
 		return executionError(reviewprotocol.CodeAgyReadOnlySandboxUnavailable)
 	case "opencode":
@@ -477,15 +480,18 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	if o.MaxOutputBytes == 0 {
 		o.MaxOutputBytes = 100 * 1024 * 1024
 	}
-	logRoot := o.Worktree
-	if o.planning != nil {
-		logRoot = o.planning.directory
+	var logs *os.Root
+	if !o.PlanningCompetition {
+		logRoot := o.Worktree
+		if o.planning != nil {
+			logRoot = o.planning.directory
+		}
+		logs, err = openLogDirectory(logRoot, o.LogDir)
+		if err != nil {
+			return nil, fileError(err)
+		}
+		defer logs.Close()
 	}
-	logs, e := openLogDirectory(logRoot, o.LogDir)
-	if e != nil {
-		return nil, fileError(e)
-	}
-	defer logs.Close()
 	argv := append([]string{}, o.Argv...)
 	if len(argv) == 0 {
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "empty model argv")
@@ -493,11 +499,11 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	path, _ := o.LookupEnv("PATH")
 	search := reviewSearchPath(path)
 	childEnv := []string{runtimeenv.FileKey + "=", "PATH=" + strings.Join(search, string(os.PathListSeparator))}
-	needsSandbox := o.Engine != "codex" || o.planning != nil
+	needsSandbox := o.Engine != "codex" || o.planning != nil || o.PlanningCompetition
 	usesBubblewrap := needsSandbox && platform == "linux"
 	usesAgySandbox := o.Engine == "agy" && !usesBubblewrap && o.planning == nil
 	for _, name := range environmentNames {
-		if usesBubblewrap && name == "TMPDIR" || o.Engine == "sakana" && name == "HOME" || o.planning != nil && name == "CODEX_HOME" {
+		if usesBubblewrap && name == "TMPDIR" || o.Engine == "sakana" && name == "HOME" || (o.planning != nil || o.PlanningCompetition) && name == "CODEX_HOME" {
 			continue
 		}
 		if value, present := o.LookupEnv(name); present {
@@ -514,6 +520,12 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 			}
 		} else if o.planning != nil {
 			scratch = o.planning.directory
+		} else if o.PlanningCompetition {
+			scratch, err = competitionScratch(o.Worktree, prefix)
+			if err != nil {
+				return nil, sandboxUnavailable(o.Engine)
+			}
+			defer os.RemoveAll(scratch)
 		} else {
 			serviceDir := o.ServiceDir
 			if serviceDir == "" {
@@ -536,6 +548,8 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	}
 	if o.planning != nil {
 		argv = o.planning.childArgs(argv, scratch)
+	}
+	if o.planning != nil || o.PlanningCompetition {
 		switch o.Engine {
 		case "codex":
 			childEnv = append(childEnv, "CODEX_HOME="+filepath.Join(scratch, "codex"))
@@ -547,6 +561,25 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 		case "opencode":
 			for _, dir := range []string{"DATA", "STATE", "CACHE", "CONFIG"} {
 				childEnv = append(childEnv, "XDG_"+dir+"_HOME="+scratch+"/"+strings.ToLower(dir))
+			}
+		}
+	}
+	if o.PlanningCompetition && o.Engine == "codex" {
+		argv = competitionCodexArgs(argv)
+		if !usesBubblewrap {
+			if err := os.Mkdir(filepath.Join(scratch, "codex"), 0700); err != nil {
+				return nil, fileError(err)
+			}
+		}
+	}
+	if o.PlanningCompetition && !usesBubblewrap {
+		name, login, err := competitionLogin(o)
+		switch {
+		case err != nil:
+			return nil, err
+		case name != "":
+			if err := stageCompetitionLogin(scratch, name, login); err != nil {
+				return nil, fileError(err)
 			}
 		}
 	}
@@ -564,17 +597,21 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 		}
 		childEnv = append(childEnv, "OPENCODE_CONFIG="+config, "OPENCODE_DISABLE_PROJECT_CONFIG=1")
 	}
-	const logFlags = os.O_WRONLY | os.O_CREATE | os.O_EXCL | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
-	stdout, e := logs.OpenFile("stdout.jsonl", logFlags, 0600)
-	if e != nil {
-		return nil, fileError(e)
+	var stdout, stderr io.Writer = io.Discard, io.Discard
+	if logs != nil {
+		const logFlags = os.O_WRONLY | os.O_CREATE | os.O_EXCL | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+		stdoutFile, e := logs.OpenFile("stdout.jsonl", logFlags, 0600)
+		if e != nil {
+			return nil, fileError(e)
+		}
+		defer stdoutFile.Close()
+		stderrFile, e := logs.OpenFile("stderr.log", logFlags, 0600)
+		if e != nil {
+			return nil, fileError(e)
+		}
+		defer stderrFile.Close()
+		stdout, stderr = stdoutFile, stderrFile
 	}
-	defer stdout.Close()
-	stderr, e := logs.OpenFile("stderr.log", logFlags, 0600)
-	if e != nil {
-		return nil, fileError(e)
-	}
-	defer stderr.Close()
 	program, e := lookupProgram(argv[0], search)
 	if e != nil {
 		return nil, fileError(e)
@@ -600,7 +637,7 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 			return nil, err
 		}
 		program = argv[0]
-	case o.planning != nil:
+	case o.planning != nil || o.PlanningCompetition && (o.Engine == "codex" || o.Engine == "opencode"):
 		argv, err = planningSandboxArgv(o, argv, scratch, platform, findSandbox())
 		if err != nil {
 			return nil, err
@@ -758,7 +795,7 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 		inW.Close()
 		written <- nil
 	}()
-	parser := eventResult{engine: o.Engine, validate: o.Validate, onUsage: o.OnUsage, strictJSON: o.planning != nil}
+	parser := eventResult{engine: o.Engine, validate: o.Validate, onUsage: o.OnUsage, strictJSON: o.planning != nil || o.PlanningCompetition}
 	line := []byte{}
 	total := int64(0)
 	eof := 0
@@ -992,7 +1029,7 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 	var additionalMaskHomes []string
 	switch o.Engine {
 	case "opencode":
-		if o.planning != nil {
+		if o.planning != nil || o.PlanningCompetition {
 			break
 		}
 		declaredHome = home
@@ -1331,6 +1368,10 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 		dirMasks, err := projectTmpAliases(append(dirViews, inaccessible...), mounts)
 		return mountLayout{masks: masks, aliases: dirMasks, backings: backings, tmp: tmp, tmpTrees: tmpTrees}, err
 	}
+	loginName, login, err := competitionLogin(o)
+	if err != nil {
+		return nil, err
+	}
 	mountArgs := func(masks, aliases map[string][]string, launchInputs bool) ([]string, sandboxMountPlan, error) {
 		plan := sandboxMountPlan{
 			pinned: make(map[string]*os.File),
@@ -1393,6 +1434,18 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 					sandbox.files = append(sandbox.files, file)
 				}
 			}
+		}
+		if o.PlanningCompetition && o.Engine == "codex" {
+			args = append(args, "--perms", "0700", "--dir", filepath.Join(scratch, "codex"))
+		}
+		if launchInputs && loginName != "" {
+			file, err := anonymousCompetitionLogin(login)
+			if err != nil {
+				return nil, sandboxMountPlan{}, err
+			}
+			sandbox.sources = append(sandbox.sources, file)
+			args = append(args, "--perms", "0600", "--file", strconv.Itoa(3+len(sandbox.files)), filepath.Join(scratch, loginName))
+			sandbox.files = append(sandbox.files, file)
 		}
 		return append(args, "--chdir", cwd, "--"), plan, nil
 	}

@@ -519,7 +519,7 @@ manual stop and checkout update.
    run-evidence. If the GitHub name stays the same, skip this transaction.
 
 5. **Verify and restart.** Run `sushisoup db status` and `sushisoup doctor`
-   and verify a clean schema at version 36. If workflow monitoring is enabled, run
+   and verify a clean schema at version 38. If workflow monitoring is enabled, run
    `sushisoup workflow-monitor --config "$HOME/.config/sushisoup/repositories.yml" --once`
    to verify that the selector resolves and the monitor pass succeeds. Then
    start the new Herdr server and `sushisoup up`, or install the new LaunchAgents
@@ -679,6 +679,31 @@ a Slack alert before opening the database, so a database outage does not hide
 this startup failure. Absent opt-in jobs are skipped. These operational alerts
 repeat on each five-minute pass until recovery; they do not use the per-run
 notification ledger. Log-gap/resume detection remains part of #292.
+
+### Finite planning challenger
+
+Use `sushisoup model-settings show --json` or the interactive picker to inspect
+`pm` and `pm.challenger`. Both roles default to the pinned PM policy. Set a
+different engine or model to enable competition for future planning steps.
+
+```sh
+sushisoup model-settings set pm.challenger claude claude-opus-5-5 high
+sushisoup model-settings reset pm.challenger
+```
+
+Competition runs whenever the effective engine/model pairs differ. To use one
+call, make those pairs match. If `pm` has a custom engine/model, resetting
+`pm.challenger` returns it to the pinned default, which may still differ.
+Setting changes take effect on new enqueues.
+
+Before merge, the Supervisor pauses production claims, builds the PR head,
+runs `sushisoup db migrate && sushisoup doctor`, and verifies a clean schema
+with `version=38 dirty=false expected=38`. Immediately after deploy, the
+Supervisor sets a distinct challenger and runs a small canary issue. Verify the
+three PM call names in `model_call_usage` and one `planning_competition` row
+in the canary generation's `run_events`. Inspect `planning_events` in
+`sushisoup run-evidence --repo owner/name --issue 123` and confirm that the
+Engineer handoff contains the Proof Matrix.
 
 ## Dedicated Engineer terminal and deployment gates
 

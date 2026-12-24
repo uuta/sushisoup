@@ -196,7 +196,8 @@ func (s *Store) CommandClassifyCI(repo string, issue int, key, classification, s
 }
 
 func RoleDefaults() *pyjson.Object {
-	roles := pyjson.O("engineer", []any{"codex", "gpt-6.1-sol", "medium"}, "pm", []any{"codex", "gpt-6.1-sol", "low"})
+	roles := pyjson.O("engineer", []any{"codex", "gpt-6.1-sol", "medium"}, "pm", []any{DefaultPMEngine, DefaultPMModel, DefaultPMEffort},
+		"pm.challenger", []any{DefaultPMEngine, DefaultPMModel, DefaultPMEffort})
 	standard, _ := reviewprotocol.Specification(reviewprotocol.Standard)
 	for _, f := range reviewObject(standard.Get("lenses")).Fields {
 		roles.Set("review.standard."+f.Key, f.Value)

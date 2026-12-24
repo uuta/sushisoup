@@ -31,7 +31,7 @@ func TestRunEvidenceOffline(t *testing.T) {
 	http.DefaultTransport = rejectEvidenceNetwork{t}
 	t.Cleanup(func() { http.DefaultTransport = previous })
 	db := newMockevidenceStore(t)
-	raw := json.RawMessage(`{"repository":"o/r","issue_number":1,"generations":[{"issue_snapshot":null,"submitted_head_sha":"submitted","merged_head_sha":"merged","window_closed":false}]}`)
+	raw := json.RawMessage(`{"repository":"o/r","issue_number":1,"generations":[{"issue_snapshot":null,"submitted_head_sha":"submitted","merged_head_sha":"merged","window_closed":false,"planning_events":[{"kind":"planning_competition","payload":{"final_action":"handoff_engineer"}}]}]}`)
 	db.EXPECT().RunEvidence(mock.Anything, "o/r", 1).Return(raw, nil).Once()
 	db.EXPECT().Close().Once()
 	var out, errout bytes.Buffer

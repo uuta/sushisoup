@@ -175,7 +175,11 @@ func Triage(input *pyjson.Object) (*pyjson.Object, error) {
 	return pyjson.O("action", action, "summary", summary, "instructions", nil, "title", nil, "body", nil, "human_attention_reason", reason), nil
 }
 func Schema(kind string, input *pyjson.Object) (*pyjson.Object, error) {
-	data, err := assets.ReadFile("assets/" + kind + ".json")
+	schemaKind := kind
+	if kind == "planning_synthesis" {
+		schemaKind = "planning"
+	}
+	data, err := assets.ReadFile("assets/" + schemaKind + ".json")
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +204,11 @@ func Prompt(kind string, input *pyjson.Object) (string, error) {
 		input = publicationEvidence(input)
 	}
 	data, err := pyjson.Encode(input, pyjson.SortedUnicode)
-	return strings.Replace(string(prefix), "{{default_contract}}", DefaultContract(), 1) + string(data), err
+	prompt := strings.Replace(string(prefix), "{{default_contract}}", DefaultContract(), 1)
+	if kind == "planning_candidate" || kind == "planning_synthesis" {
+		prompt = strings.Replace(prompt, "{{mobile_contract}}", MobileContract(), 1)
+	}
+	return prompt + string(data), err
 }
 func MobileContract() string { b, _ := assets.ReadFile("assets/mobile.txt"); return string(b) }
 

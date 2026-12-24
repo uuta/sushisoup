@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 	"unicode"
@@ -168,11 +169,6 @@ const DefaultPMModel = "gpt-6.1-sol"
 const DefaultPMEffort = "low"
 
 func (s *Store) EnqueuePlanning(ctx context.Context, expected LauncherRun, input map[string]any) error {
-	raw, e := CanonicalBytes(input)
-	if e != nil {
-		return e
-	}
-	hash := fmt.Sprintf("%x", sha256.Sum256(raw))
 	stepID, e := UUID()
 	if e != nil {
 		return e
@@ -211,43 +207,66 @@ func (s *Store) EnqueuePlanning(ctx context.Context, expected LauncherRun, input
 		return &PlanningError{"recorded_process_ownership_unproven"}
 	}
 	key := "claim:" + generation
-	existing := func(checkGeneration bool) (bool, error) {
-		var gotHash, gotGeneration string
-		e := tx.QueryRow(ctx, "SELECT input_sha256,run_generation::text FROM pm_step_executions WHERE agent_run_id=$1 AND step_kind=$2 AND dedupe_key=$3", r.ID, "planning", key).Scan(&gotHash, &gotGeneration)
-		if errors.Is(e, pgx.ErrNoRows) {
-			return false, nil
+	// Compare duplicate enqueues against the recorded policy, even if settings
+	// have changed since the original insert. The caller owns only issue input.
+	snapshot := make(map[string]any, len(input)+1)
+	maps.Copy(snapshot, input)
+	delete(snapshot, "challenger_policy")
+	var existingHash, existingGeneration string
+	var recorded []byte
+	e = tx.QueryRow(ctx, `SELECT input_sha256,run_generation::text,input->'challenger_policy'
+		FROM pm_step_executions WHERE agent_run_id=$1 AND step_kind='planning' AND dedupe_key=$2`,
+		r.ID, key).Scan(&existingHash, &existingGeneration, &recorded)
+	switch {
+	case e == nil:
+		if recorded != nil {
+			snapshot["challenger_policy"], e = pyjson.Decode(recorded)
+			if e != nil {
+				return e
+			}
 		}
-		if e != nil {
-			return false, e
-		}
-		if gotHash != hash {
-			return true, errors.New("PM step identity already has different input")
-		}
-		if checkGeneration && gotGeneration != generation {
-			return true, errors.New("PM step belongs to a superseded run generation")
-		}
-		return true, nil
-	}
-	if r.Status != "claimed" {
-		found, e := existing(false)
+		raw, e := CanonicalBytes(snapshot)
 		if e != nil {
 			return e
 		}
-		if !found {
-			return errors.New("planning requires the current claimed generation")
+		if fmt.Sprintf("%x", sha256.Sum256(raw)) != existingHash {
+			return errors.New("PM step identity already has different input")
+		}
+		if existingGeneration != generation {
+			return errors.New("PM step belongs to a superseded run generation")
 		}
 		return tx.Commit(ctx)
+	case !errors.Is(e, pgx.ErrNoRows):
+		return e
+	case r.Status != "claimed":
+		return errors.New("planning requires the current claimed generation")
 	}
-	_, e = tx.Exec(ctx, "INSERT INTO pm_step_executions(step_execution_id,agent_run_id,run_generation,step_kind,source_review_execution_id,parent_step_execution_id,dedupe_key,input_sha256,input,state,deadline_at,engine,model,effort) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,'queued',$10,COALESCE(s.engine,$11),COALESCE(s.model,$12),COALESCE(s.effort,$13) FROM (VALUES(1)) AS singleton(n) LEFT JOIN model_role_settings s ON s.role='pm' ON CONFLICT(agent_run_id,step_kind,dedupe_key) DO NOTHING", stepID, r.ID, generation, "planning", nil, nil, key, hash, string(raw), deadline, DefaultPMEngine, DefaultPMModel, DefaultPMEffort)
+
+	settings, e := modelOverridesWithContext(ctx, tx)
 	if e != nil {
 		return e
 	}
-	found, e := existing(true)
+	resolve := func(role string) ReviewModelPolicy {
+		if override := settings.Get(role); override != nil {
+			return modelPolicy(override)
+		}
+		return ReviewModelPolicy{DefaultPMEngine, DefaultPMModel, DefaultPMEffort}
+	}
+	primary, challenger := resolve("pm"), resolve("pm.challenger")
+	if challenger.Engine != primary.Engine || challenger.Model != primary.Model {
+		snapshot["challenger_policy"] = []any{challenger.Engine, challenger.Model, challenger.Effort}
+	}
+	raw, e := CanonicalBytes(snapshot)
 	if e != nil {
 		return e
 	}
-	if !found {
-		return errors.New("planning insert returned no row")
+	hash := fmt.Sprintf("%x", sha256.Sum256(raw))
+	_, e = tx.Exec(ctx, `INSERT INTO pm_step_executions
+		(step_execution_id,agent_run_id,run_generation,step_kind,dedupe_key,input_sha256,input,state,deadline_at,engine,model,effort)
+		VALUES ($1,$2,$3,'planning',$4,$5,$6::jsonb,'queued',$7,$8,$9,$10)`,
+		stepID, r.ID, generation, key, hash, string(raw), deadline, primary.Engine, primary.Model, primary.Effort)
+	if e != nil {
+		return e
 	}
 	return tx.Commit(ctx)
 }

@@ -14,6 +14,7 @@ func TestRoleDefaults(t *testing.T) {
 	// app.model_settings.DEFAULTS and app.review_service.LENS_POLICY.
 	roles := map[string][]any{
 		"engineer": {"codex", "gpt-6.1-sol", "medium"}, "pm": {"codex", "gpt-6.1-sol", "low"},
+		"pm.challenger":                  {DefaultPMEngine, DefaultPMModel, DefaultPMEffort},
 		"review.standard.requirements":   {"codex", "gpt-6.1-sol", "low"},
 		"review.standard.correctness":    {"codex", "gpt-6.1-sol", "medium"},
 		"review.standard.security":       {"codex", "gpt-6.1-sol", "medium"},
@@ -30,7 +31,7 @@ func TestRoleDefaults(t *testing.T) {
 	}
 	got := RoleDefaults()
 	require.Len(t, got.Fields, len(roles))
-	require.Equal(t, []string{"engineer", "pm", "review.standard.requirements", "review.standard.correctness", "review.standard.security", "review.standard.resilience", "review.standard.reuse", "review.standard.concurrency", "review.standard.data-migration", "review.standard.api-contract", "review.standard.ui-visual", "review.standard.i18n-a11y", "review.standard.manager", "review.lightweight.combined", "review.lightweight.manager"}, got.Keys())
+	require.Equal(t, []string{"engineer", "pm", "pm.challenger", "review.standard.requirements", "review.standard.correctness", "review.standard.security", "review.standard.resilience", "review.standard.reuse", "review.standard.concurrency", "review.standard.data-migration", "review.standard.api-contract", "review.standard.ui-visual", "review.standard.i18n-a11y", "review.standard.manager", "review.lightweight.combined", "review.lightweight.manager"}, got.Keys())
 	for role, want := range roles {
 		require.Equal(t, want, got.Get(role), role)
 	}
@@ -54,7 +55,7 @@ func TestModelSettings(t *testing.T) {
 		t.Helper()
 		roles := call("show").Roles
 		defaults := RoleDefaults()
-		require.Len(t, roles, 15)
+		require.Len(t, roles, 16)
 		for i, role := range roles {
 			f := defaults.Fields[i]
 			require.Equal(t, f.Key, role.Role)

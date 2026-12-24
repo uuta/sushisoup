@@ -367,3 +367,58 @@ func TestPRPreparationBody(t *testing.T) {
 		})
 	}
 }
+
+func TestPlanningSynthesisProofMatrix(t *testing.T) {
+	for _, tc := range []struct {
+		instructions string
+		valid        bool
+	}{
+		{"", false},
+		{"Add a handler and a Proof Matrix: test the handler", false},
+		{"Proof Matrix:", false},
+		{"Proof Matrix:\n- behavioral_test | handler | grep for the new route | route in source | existing routes", false},
+		{"Proof Matrix:\n- behavioral_test | handler | TestMissingInput | | TestValidInput", false},
+		{"Proof Matrix:\n- behavioral_test | handler | TestMissingInput | receives 400 | TestValidInput still receives 200", true},
+		{"Proof Matrix:\n- base_vs_worktree | handler | send a request without input on both trees | base returns 500, worktree returns 400 | existing 200 response", true},
+	} {
+		v := result("handoff_engineer")
+		v.Set("instructions", tc.instructions)
+		if _, err := ValidatePlanningSynthesis(v); (err == nil) != tc.valid {
+			t.Errorf("instructions %q: got %v, expected acceptance=%v", tc.instructions, err, tc.valid)
+		}
+	}
+	v := result("human_attention")
+	v.Set("human_attention_reason", "Owner must choose whether to accept anonymous submissions")
+	if _, err := ValidatePlanningSynthesis(v); err != nil {
+		t.Fatal(err)
+	}
+	v.Set("title", "unexpected PR")
+	if _, err := ValidatePlanningSynthesis(v); err == nil {
+		t.Fatal("synthesis accepted a PR title")
+	}
+}
+
+func TestPlanningCandidateValidation(t *testing.T) {
+	valid := pyjson.O("action", "handoff_engineer", "summary", "Implement the handler", "minimal_approach", "Validate at the entry point",
+		"touched_paths", []any{"handler.go"}, "unrequested_scope_to_avoid", []any{},
+		"proof_matrix", []any{pyjson.O("surface", "handler", "required_behavioral_proof", "TestMissingInput gets 400", "regression_anchor", "TestValidInput")},
+		"human_attention_reason", nil)
+	if err := ValidatePlanningCandidate(valid); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		key   string
+		value any
+	}{
+		{"extra", true}, {"action", "open_pr"}, {"summary", " "}, {"minimal_approach", 1},
+		{"touched_paths", []any{false}}, {"unrequested_scope_to_avoid", nil},
+		{"proof_matrix", []any{}}, {"proof_matrix", []any{pyjson.O("surface", "handler")}},
+		{"human_attention_reason", "unused"},
+	} {
+		bad := valid.Copy()
+		bad.Set(tc.key, tc.value)
+		if err := ValidatePlanningCandidate(bad); err == nil {
+			t.Errorf("invalid candidate accepted for %s", tc.key)
+		}
+	}
+}

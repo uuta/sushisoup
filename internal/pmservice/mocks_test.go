@@ -1564,6 +1564,92 @@ func (_c *MockStore_PMCompleteEffectProcess_Call) RunAndReturn(run func(s string
 	return _c
 }
 
+// PMCompletePlanning provides a mock function for the type MockStore
+func (_mock *MockStore) PMCompletePlanning(s string, s1 string, s2 string, rawMessage json.RawMessage, planningCompetition store.PlanningCompetition) (*store.PMStep, error) {
+	ret := _mock.Called(s, s1, s2, rawMessage, planningCompetition)
+
+	if len(ret) == 0 {
+		panic("no return value specified for PMCompletePlanning")
+	}
+
+	var r0 *store.PMStep
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(string, string, string, json.RawMessage, store.PlanningCompetition) (*store.PMStep, error)); ok {
+		return returnFunc(s, s1, s2, rawMessage, planningCompetition)
+	}
+	if returnFunc, ok := ret.Get(0).(func(string, string, string, json.RawMessage, store.PlanningCompetition) *store.PMStep); ok {
+		r0 = returnFunc(s, s1, s2, rawMessage, planningCompetition)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*store.PMStep)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(string, string, string, json.RawMessage, store.PlanningCompetition) error); ok {
+		r1 = returnFunc(s, s1, s2, rawMessage, planningCompetition)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockStore_PMCompletePlanning_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'PMCompletePlanning'
+type MockStore_PMCompletePlanning_Call struct {
+	*mock.Call
+}
+
+// PMCompletePlanning is a helper method to define mock.On call
+//   - s string
+//   - s1 string
+//   - s2 string
+//   - rawMessage json.RawMessage
+//   - planningCompetition store.PlanningCompetition
+func (_e *MockStore_Expecter) PMCompletePlanning(s any, s1 any, s2 any, rawMessage any, planningCompetition any) *MockStore_PMCompletePlanning_Call {
+	return &MockStore_PMCompletePlanning_Call{Call: _e.mock.On("PMCompletePlanning", s, s1, s2, rawMessage, planningCompetition)}
+}
+
+func (_c *MockStore_PMCompletePlanning_Call) Run(run func(s string, s1 string, s2 string, rawMessage json.RawMessage, planningCompetition store.PlanningCompetition)) *MockStore_PMCompletePlanning_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 string
+		if args[0] != nil {
+			arg0 = args[0].(string)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		var arg3 json.RawMessage
+		if args[3] != nil {
+			arg3 = args[3].(json.RawMessage)
+		}
+		var arg4 store.PlanningCompetition
+		if args[4] != nil {
+			arg4 = args[4].(store.PlanningCompetition)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+			arg4,
+		)
+	})
+	return _c
+}
+
+func (_c *MockStore_PMCompletePlanning_Call) Return(pMStep *store.PMStep, err error) *MockStore_PMCompletePlanning_Call {
+	_c.Call.Return(pMStep, err)
+	return _c
+}
+
+func (_c *MockStore_PMCompletePlanning_Call) RunAndReturn(run func(s string, s1 string, s2 string, rawMessage json.RawMessage, planningCompetition store.PlanningCompetition) (*store.PMStep, error)) *MockStore_PMCompletePlanning_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // PMDefer provides a mock function for the type MockStore
 func (_mock *MockStore) PMDefer(s string, s1 string) error {
 	ret := _mock.Called(s, s1)

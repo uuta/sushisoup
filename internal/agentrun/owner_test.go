@@ -161,6 +161,8 @@ func TestOwnerIdentity(t *testing.T) {
 func TestModelSettingsCLI(t *testing.T) {
 	// app.model_settings.show/main: fixed snapshot replaces the Python text/JSON oracle.
 	snapshot := pyjson.O("catalog", []*pyjson.Object{pyjson.O("engine", "codex", "model", "模型", "effort", "low")}, "roles", pyjson.O("pm", pyjson.O("default", []any{"codex", "gpt-6.1-sol", "low"}, "override", []any{"codex", "模型", "low"}, "effective", []any{"codex", "模型", "low"}), "engineer", pyjson.O("default", []any{"codex", "gpt-6.1-sol", "medium"}, "override", nil, "effective", []any{"codex", "gpt-6.1-sol", "medium"})))
+	obj(snapshot.Get("roles")).Set("pm.challenger", pyjson.O(
+		"default", []any{"codex", "gpt-6.1-sol", "low"}, "override", nil, "effective", []any{"codex", "gpt-6.1-sol", "low"}))
 	for _, format := range []string{"text", "json", "commit-failure"} {
 		t.Run(format, func(t *testing.T) {
 			db, d := ownerDB(t, true)
@@ -178,7 +180,7 @@ func TestModelSettingsCLI(t *testing.T) {
 				return fixtureModelSettings(t, snapshot), final
 			}).Once()
 			code, out, errout := runOwner(t, "model-settings", args, d)
-			text := "Catalog:\n  codex/模型/low\npm: default=codex/gpt-6.1-sol/low override=codex/模型/low effective=codex/模型/low\nengineer: default=codex/gpt-6.1-sol/medium override=none effective=codex/gpt-6.1-sol/medium\n"
+			text := "Catalog:\n  codex/模型/low\npm: default=codex/gpt-6.1-sol/low override=codex/模型/low effective=codex/模型/low\nengineer: default=codex/gpt-6.1-sol/medium override=none effective=codex/gpt-6.1-sol/medium\npm.challenger: default=codex/gpt-6.1-sol/low override=none effective=codex/gpt-6.1-sol/low\n"
 			if format != "text" {
 				require.Equal(t, `{
   "catalog": [
@@ -218,6 +220,19 @@ func TestModelSettingsCLI(t *testing.T) {
         "gpt-6.1-sol",
         "medium"
       ]
+    },
+    "pm.challenger": {
+      "default": [
+        "codex",
+        "gpt-6.1-sol",
+        "low"
+      ],
+      "override": null,
+      "effective": [
+        "codex",
+        "gpt-6.1-sol",
+        "low"
+      ]
     }
   }
 }
@@ -234,7 +249,7 @@ func TestModelSettingsCLI(t *testing.T) {
 			}
 		})
 	}
-	for _, args := range [][]string{{"set", "pm", "codex", "模型", "low"}, {"reset", "pm"}, {"catalog-add", "codex", "模型", "low", "medium"}, {"catalog-remove", "codex", "模型", "low"}, {"catalog-remove", "codex", "模型"}, {"set", "engineer", "claude", "claude-opus-5-5", "low"}} {
+	for _, args := range [][]string{{"set", "pm", "codex", "模型", "low"}, {"reset", "pm"}, {"set", "pm.challenger", "claude", "claude-opus-5-5", "low"}, {"reset", "pm.challenger"}, {"catalog-add", "codex", "模型", "low", "medium"}, {"catalog-remove", "codex", "模型", "low"}, {"catalog-remove", "codex", "模型"}, {"set", "engineer", "claude", "claude-opus-5-5", "low"}} {
 		t.Run(strings.Join(args, "/"), func(t *testing.T) {
 			db, d := ownerDB(t, true)
 			d.ModelList = func(context.Context, string) ([]byte, error) { t.Fatal("unexpected model list call"); return nil, nil }

@@ -47,7 +47,7 @@ func (s *Store) PMRecordProcess(id, owner, generation string, pid, pgid int) err
 	}
 	return err
 }
-func (s *Store) pmComplete(id, owner, generation string, value any) (*pyjson.Object, error) {
+func (s *Store) pmComplete(id, owner, generation string, value any, competition ...PlanningCompetition) (*pyjson.Object, error) {
 	job, err := s.engineerStep(id)
 	if err != nil {
 		return nil, err
@@ -55,7 +55,23 @@ func (s *Store) pmComplete(id, owner, generation string, value any) (*pyjson.Obj
 	if job == nil {
 		return nil, &reviewprotocol.Error{Code: string(reviewprotocol.CodeExecutionNotFound), Uncertain: true}
 	}
-	result, err := pmprotocol.Validate(pyjson.Str(job.Get("step_kind")), value, reviewObject(job.Get("input")))
+	kind := pyjson.Str(job.Get("step_kind"))
+	input := reviewObject(job.Get("input"))
+	var primary, challenger []string
+	if kind == "planning" {
+		primary = RecordedPolicy(job, "pm", "")
+		challenger = pmprotocol.ChallengerPolicy(input, primary)
+	}
+	if (challenger != nil) != (len(competition) == 1) {
+		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "planning competition completion requires its audit evidence")
+	}
+	validate := func() (*pyjson.Object, error) {
+		if challenger != nil {
+			return pmprotocol.ValidatePlanningSynthesis(value)
+		}
+		return pmprotocol.Validate(kind, value, input)
+	}
+	result, err := validate()
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +83,25 @@ func (s *Store) pmComplete(id, owner, generation string, value any) (*pyjson.Obj
 	if err != nil {
 		return nil, err
 	}
-	return reviewOne(s.conn, pmComplete1SQL, raw, hash, id, owner, generation)
+	if challenger == nil {
+		return reviewOne(s.conn, pmComplete1SQL, raw, hash, id, owner, generation)
+	}
+	record := competition[0]
+	var completed *pyjson.Object
+	err = s.pmTransaction(func(tx *ReviewTx) error {
+		var err error
+		completed, err = reviewOne(tx.tx, pmComplete1SQL, raw, hash, id, owner, generation)
+		if err != nil || completed == nil {
+			return err
+		}
+		return appendRunEvent(reviewContext, tx.tx, pyjson.Str(completed.Get("agent_run_id")),
+			RunEventPlanningCompetition, runEventKinds[RunEventPlanningCompetition], generation,
+			pyjson.O("step_id", id, "primary_policy", primary, "challenger_policy", challenger,
+				"primary_summary", record.PrimarySummary, "challenger_summary", record.ChallengerSummary,
+				"primary_touched_paths", record.PrimaryTouchedPaths, "challenger_touched_paths", record.ChallengerTouchedPaths,
+				"final_action", result.Get("action")))
+	})
+	return completed, err
 }
 func (s *Store) PMFail(id, owner, generation, code string, uncertain bool) error {
 	state := "failed"
@@ -297,6 +331,19 @@ func (s *Store) PMComplete(id, owner, generation string, raw json.RawMessage) (*
 		return nil, err
 	}
 	return convertRow[PMStep](s.pmComplete(id, owner, generation, value))
+}
+
+type PlanningCompetition struct {
+	PrimarySummary, ChallengerSummary           string
+	PrimaryTouchedPaths, ChallengerTouchedPaths []any
+}
+
+func (s *Store) PMCompletePlanning(id, owner, generation string, raw json.RawMessage, competition PlanningCompetition) (*PMStep, error) {
+	value, err := pyjson.Decode(raw)
+	if err != nil {
+		return nil, err
+	}
+	return convertRow[PMStep](s.pmComplete(id, owner, generation, value, competition))
 }
 
 func (s *Store) PMBeginEffect(id string) (*PMStep, error) {

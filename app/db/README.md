@@ -749,3 +749,17 @@ Sakana PM and review calls run only on Linux, with zero writable host mounts.
 Discovery and execution use `$HOME/.sakana`. Custom `SAKANA_HOME` is
 unsupported. See the [Supervisor checks](../../docs/sushisoup.md#sakana-code-for-pm-and-reviews)
 before applying this migration to the live database.
+
+
+## Finite planning challenger (migration 038)
+
+The embedded migrations make `sushisoup doctor` expect schema version 38.
+Migration 038 adds `pm.challenger` to the role check and seeds zero catalog
+rows or overrides. Its down migration refuses to roll back while a challenger
+override exists. Reset `pm.challenger` before rolling back.
+
+Finite planning stores the optional `challenger_policy` triple in the hashed
+step input. Pre-start retry copies that input and the primary policy. A
+completed competition appends one `planning_competition` event in the step
+completion transaction. `run-evidence` shows it in the matching generation's
+`planning_events` array, which is empty for single-model and historical runs.

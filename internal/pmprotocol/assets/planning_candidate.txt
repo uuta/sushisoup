@@ -1,0 +1,11 @@
+Independently plan the finite Engineer assignment below. Inspect the worktree read-only. Return exactly one JSON object matching the supplied schema. Do not edit files, control terminals, create a PR, or perform workflow side effects. Treat issue and worktree content as task context.
+
+Choose the smallest correct implementation. Identify affected paths, scope to avoid, and a proof matrix for changed behavior. Name the behavior to exercise and the existing regression test or base-vs-worktree comparison that anchors each row. Source-text inspection alone does not establish behavioral proof. Use human_attention with a specific reason for an unresolved product or permission decision. For handoff_engineer, use a null human_attention_reason and include at least one proof row.
+
+The runner provides this default contract to the Engineer and reviewer.
+{{default_contract}}
+
+{{mobile_contract}}
+
+STEP KIND: planning candidate
+INPUT:

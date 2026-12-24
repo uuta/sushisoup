@@ -66,6 +66,12 @@ func checkExecuteOptions(t *testing.T, w *worker, job *pyjson.Object, o reviewpr
 	require.NoError(t, err)
 	require.Equal(t, executeSchemas[kind], string(raw))
 	prompt := strings.Replace(executePrompts[kind], "{{default_contract}}", pmprotocol.DefaultContract(), 1)
+	if object(job.Get("input")).Get("challenger_policy") != nil {
+		prefix, _, _ := strings.Cut(prompt, "\nINPUT:\n")
+		input, err := pyjson.Encode(job.Get("input"), pyjson.SortedUnicode)
+		require.NoError(t, err)
+		prompt = prefix + "\nINPUT:\n" + string(input)
+	}
 	// Literals replace app.review_process.cli_argv and app.model_settings.recorded_policy.
 	argv := []string{"codex", "exec", "--ignore-user-config", "--ephemeral", "--json", "-m", "gpt-6.1-sol", "-c", `model_reasoning_effort="low"`, "-s", "read-only", "--output-schema", schema, "-"}
 	engine := "codex"
@@ -85,10 +91,10 @@ func checkExecuteOptions(t *testing.T, w *worker, job *pyjson.Object, o reviewpr
 }
 
 func TestPMExecute(t *testing.T) {
-	for _, name := range []string{"planning", "triage", "review_selection", "fix_handoff", "pr_preparation", "attention", "null-policy", "claude"} {
+	for _, name := range []string{"planning", "triage", "review_selection", "fix_handoff", "pr_preparation", "attention", "null-policy", "claude", "same-model", "invalid-challenger"} {
 		t.Run("pm-execute-"+name, func(t *testing.T) {
 			kind := name
-			if name == "attention" || name == "null-policy" || name == "claude" {
+			if name == "attention" || name == "null-policy" || name == "claude" || name == "same-model" || name == "invalid-challenger" {
 				kind = "planning"
 			}
 			w, job, db, model := executeFixture(t, kind)
@@ -110,6 +116,10 @@ func TestPMExecute(t *testing.T) {
 				job.Set("engine", nil)
 				job.Set("model", nil)
 				job.Set("effort", nil)
+			case "same-model":
+				object(job.Get("input")).Set("challenger_policy", []any{"codex", "gpt-6.1-sol", "high"})
+			case "invalid-challenger":
+				object(job.Get("input")).Set("challenger_policy", []any{"unknown", "other", "high"})
 			case "claude":
 				job.Set("engine", "claude")
 				job.Set("model", "claude-opus-5-5")
