@@ -383,13 +383,15 @@ For example, `http GET / => status is 200` exercises the root route. Each
 regression anchor identifies an existing check or a base-versus-worktree
 comparison. A test that only inspects source text supplies no behavioral proof.
 
-Every competition call runs in the OS sandbox. Codex relies on the outer
-sandbox for command confinement. It stages its own login in invocation scratch
-and masks the other providers' state, including supported credential symlink
-targets. Opencode stages its login in scratch and writes its session state
-there. Candidate transcripts are kept out of the worktree. The runner preserves
-the first PID and process group and rechecks ownership before sending later
-prompts. Completion requires all three token-usage records and commits the
+Every competition call runs in the OS filesystem sandbox, which masks other
+providers' state directories and supported credential symlink targets. Codex
+keeps its native read-only sandbox for local commands, with command networking
+disabled and provider transport available. On Linux, the outer sandbox allows
+Codex to create the nested user namespace required by the command sandbox.
+Codex and Opencode stage their own logins in invocation scratch. Opencode
+writes its session state there. Candidate transcripts stay out of the worktree.
+The runner preserves the first PID and process group and rechecks ownership
+before sending later prompts. Completion requires all three token-usage records and commits the
 synthesis result and the `planning_competition` run event together.
 
 ### Headless filesystem sandbox

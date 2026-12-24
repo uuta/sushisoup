@@ -177,8 +177,10 @@ terminal target from either.
   permissions, disables tool networking and web search, and sets
   `SAKANA_MIDDLEWARE=0` to disable project middleware. macOS fails closed
   before starting Sakana.
-  Finite planning competition also puts Codex in the OS sandbox. Candidate
-  data stays out of provider logs and worktree files. Record the first process
+  Finite planning competition puts every provider in an OS filesystem sandbox
+  that masks unrelated provider credentials. Codex retains its native read-only
+  command sandbox with command networking disabled. Candidate data stays out
+  of provider logs and worktree files. Record the first process
   identity, fence each later prompt against current ownership, and require
   all three usage records before committing synthesis and its run event.
   Sandbox unavailability fails closed.

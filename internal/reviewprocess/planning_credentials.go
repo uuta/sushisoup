@@ -2,19 +2,20 @@ package reviewprocess
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 
 	"github.com/uuta/sushisoup/internal/pathutil"
+	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/runtimeenv"
 )
 
-// Keep other providers' login state out of Codex's command sandbox. Mask the
-// provider directories and the resolved targets of known login files, which
-// can be symlinked out of those directories.
+// Mask other providers' state directories and the resolved targets of login
+// files that can be symlinked outside those directories.
 func (o Options) competitionCredentialPaths() (dirs, files []string, err error) {
-	if !o.PlanningCompetition || o.Engine != "codex" {
+	if !o.PlanningCompetition {
 		return nil, nil, nil
 	}
 	home, present := o.LookupEnv("HOME")
@@ -23,44 +24,53 @@ func (o Options) competitionCredentialPaths() (dirs, files []string, err error) 
 		return nil, nil, err
 	}
 	home = pathutil.Join(o.Worktree, home)
-	claude, _ := o.LookupEnv("CLAUDE_CONFIG_DIR")
-	claudeDefault := filepath.Join(home, ".claude")
-	sakana := filepath.Join(home, ".sakana")
-	gemini := filepath.Join(home, ".gemini")
-	dirs = append(opencodeDirectories(home), filepath.Join(home, ".config/opencode"), claudeDefault, sakana, gemini)
-	files = []string{
-		filepath.Join(home, ".local/share/opencode/auth.json"), filepath.Join(home, ".claude.json"),
-		filepath.Join(claudeDefault, ".credentials.json"), filepath.Join(sakana, "credentials.json"),
-		filepath.Join(gemini, "oauth_creds.json"),
+	add := func(dir, credential string) {
+		dirs = append(dirs, dir)
+		files = append(files, pathutil.Join(dir, credential))
 	}
-	if claude != "" {
-		custom := pathutil.Join(o.Worktree, claude)
-		dirs = append(dirs, custom)
-		files = append(files, pathutil.Join(custom, ".credentials.json"))
-		if !filepath.IsAbs(claude) {
-			// Linux Claude anchors relative config paths at the resolved
-			// worktree and cleans them before opening the configured directory.
-			wt, err := sandboxMountSource(o.Worktree, true)
-			if err != nil {
-				return nil, nil, err
+	if o.Engine != "codex" {
+		add(filepath.Join(home, ".codex"), "auth.json")
+		if config, _ := o.LookupEnv("CODEX_HOME"); config != "" {
+			add(pathutil.Join(o.Worktree, config), "auth.json")
+		}
+	}
+	if o.Engine != "claude" {
+		add(filepath.Join(home, ".claude"), ".credentials.json")
+		files = append(files, filepath.Join(home, ".claude.json"))
+		if config, _ := o.LookupEnv("CLAUDE_CONFIG_DIR"); config != "" {
+			add(pathutil.Join(o.Worktree, config), ".credentials.json")
+			if !filepath.IsAbs(config) {
+				// Linux Claude cleans the relative path from its resolved worktree.
+				wt, err := sandboxMountSource(o.Worktree, true)
+				if err != nil {
+					return nil, nil, err
+				}
+				add(filepath.Join(wt, config), ".credentials.json")
 			}
-			config := filepath.Join(wt, claude)
-			dirs = append(dirs, config)
-			files = append(files, filepath.Join(config, ".credentials.json"))
 		}
 	}
-	if o.SakanaHome != nil {
-		if owner, err := o.SakanaHome(); err == nil {
-			dirs = append(dirs, pathutil.Join(owner, ".sakana"))
-			files = append(files, pathutil.Join(owner, ".sakana/credentials.json"))
+	if o.Engine != "agy" {
+		add(filepath.Join(home, ".gemini"), "oauth_creds.json")
+	}
+	if o.Engine != "sakana" {
+		add(filepath.Join(home, ".sakana"), "credentials.json")
+		if o.SakanaHome != nil {
+			if owner, err := o.SakanaHome(); err == nil {
+				add(pathutil.Join(owner, ".sakana"), "credentials.json")
+			}
 		}
 	}
-	for _, key := range []string{"XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"} {
-		if base, _ := o.LookupEnv(key); base != "" {
-			dir := pathutil.Join(o.Worktree, base, "opencode")
-			dirs = append(dirs, dir)
-			if key == "XDG_DATA_HOME" {
-				files = append(files, pathutil.Join(dir, "auth.json"))
+	if o.Engine != "opencode" {
+		dirs = append(dirs, opencodeDirectories(home)...)
+		dirs = append(dirs, filepath.Join(home, ".config/opencode"))
+		files = append(files, filepath.Join(home, ".local/share/opencode/auth.json"))
+		for _, key := range []string{"XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"} {
+			if base, _ := o.LookupEnv(key); base != "" {
+				dir := pathutil.Join(o.Worktree, base, "opencode")
+				dirs = append(dirs, dir)
+				if key == "XDG_DATA_HOME" {
+					files = append(files, pathutil.Join(dir, "auth.json"))
+				}
 			}
 		}
 	}
@@ -82,6 +92,27 @@ func (o Options) competitionCredentialPaths() (dirs, files []string, err error) 
 	}
 	files, err = resolve(files)
 	return dirs, files, err
+}
+
+// Both macOS launchers apply the same provider masks.
+func (o Options) maskCompetitionCredentials(profile string) (string, error) {
+	dirs, files, err := o.competitionCredentialPaths()
+	if err != nil {
+		return "", err
+	}
+	for _, group := range []struct {
+		paths []string
+		rule  string
+	}{{dirs, "subpath"}, {files, "literal"}} {
+		for _, path := range group.paths {
+			quoted, err := pyjson.Encode(path, pyjson.ASCII)
+			if err != nil {
+				return "", err
+			}
+			profile += fmt.Sprintf("(deny file-read* (%s %s))", group.rule, quoted)
+		}
+	}
+	return profile, nil
 }
 
 func pinCredentialDirectories(paths []string) (dirs []*os.File, err error) {

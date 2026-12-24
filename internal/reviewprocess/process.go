@@ -1044,8 +1044,13 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 		additionalMaskHomes = append(additionalMaskHomes, modelHome)
 		env = append(env, "HOME="+modelHome)
 	}
-	sandbox := &bubblewrapSandbox{argv: []string{bwrap, "--unshare-user", "--disable-userns", "--unshare-pid", "--die-with-parent",
-		"--ro-bind", "/", "/"}, env: slices.Clone(env)}
+	sandbox := &bubblewrapSandbox{argv: []string{bwrap, "--unshare-user"}, env: slices.Clone(env)}
+	// Codex creates a nested namespace for its native read-only command
+	// sandbox. The outer sandbox still verifies its own mounts and masks.
+	if !o.PlanningCompetition || o.Engine != "codex" {
+		sandbox.argv = append(sandbox.argv, "--disable-userns")
+	}
+	sandbox.argv = append(sandbox.argv, "--unshare-pid", "--die-with-parent", "--ro-bind", "/", "/")
 	rootEnd := len(sandbox.argv)
 	sandbox.argv = append(sandbox.argv, "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp")
 	defer func() {

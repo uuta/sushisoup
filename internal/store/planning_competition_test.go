@@ -164,7 +164,7 @@ func TestCompletePlanningCompetitionEvidence(t *testing.T) {
 	}
 	candidates := PlanningCandidates{Primary: candidate("Primary", "main.go"), Challenger: candidate("Challenger", "main_test.go")}
 	result := pmExecuteResult()
-	bad := "Proof Matrix:\n```json\n" + `[{"surface":"root route","required_behavioral_proof":"go test -run TestRoot => assert the source code contains the route","regression_anchor":"base vs worktree"}]` + "\n```"
+	bad := "Proof Matrix:\n```json\n" + `[{"surface":"root route","required_behavioral_proof":"git grep -n challenger_policy -- internal/store/launcher.go => a matching line is printed","regression_anchor":"base vs worktree"}]` + "\n```"
 	result.Set("instructions", bad)
 	encode := func() json.RawMessage {
 		raw, err := pyjson.Encode(result, pyjson.Unicode)

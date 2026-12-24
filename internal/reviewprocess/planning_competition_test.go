@@ -1,9 +1,12 @@
 package reviewprocess
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,8 +40,11 @@ func TestPlanningCompetitionCodexCredentialBoundary(t *testing.T) {
 	model := filepath.Join(wt, "codex-fixture")
 	code := `#!/bin/sh
 set -eu
-[ "$1 $2 $3 $4" = '-a never -s danger-full-access' ]
-shift 10
+[ "$1 $2" = '-a never' ]
+shift 2
+while [ "$1" = "-c" ]; do shift 2; done
+[ "$1 $2" = '-s read-only' ]
+shift 2
 [ "$(/bin/cat tracked)" = 'issue worktree' ]
 [ "$(/bin/cat "$CODEX_HOME/auth.json")" = 'fixture Codex login' ]
 if ( : > tracked ) 2>/dev/null; then exit 11; fi
@@ -61,6 +67,99 @@ printf '%s' ` + pyshlex.Quote(cleanStream()) + "\n"
 	require.NoError(t, err, "process started: %v", started)
 	require.True(t, started)
 	require.NoDirExists(t, o.LogDir)
+}
+
+func TestPlanningCompetitionCodexCommandNetworkBoundary(t *testing.T) {
+	requireReviewSandbox(t, "linux")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	port := strings.TrimPrefix(server.URL, "http://127.0.0.1:")
+	wt := t.TempDir()
+	home := t.TempDir()
+	model := filepath.Join(wt, "codex-fixture")
+	cmd := filepath.Join(wt, "command-fixture")
+	require.NoError(t, os.WriteFile(cmd, []byte(`#!/bin/bash
+set -eu
+[ -r "$0" ]
+if ( : > "$0" ) 2>/dev/null; then exit 10; fi
+if ( exec 3<>"/dev/tcp/127.0.0.1/$1" ) 2>/dev/null; then exit 11; fi
+`), 0700))
+	// The fake provider keeps its transport. Its inner bubblewrap invocation
+	// exercises the nested namespace setup expected by Codex's command sandbox.
+	code := `#!/bin/bash
+set -eu
+[ "$1 $2" = '-a never' ]
+shift 2
+while [ "$1" = "-c" ]; do
+  [ "$2" != 'web_search="disabled"' ] || web_disabled=1
+  shift 2
+done
+[ "${web_disabled:-}" = 1 ]
+[ "$1 $2" = '-s read-only' ]
+shift 2
+exec 3<>"/dev/tcp/127.0.0.1/$1"
+printf 'GET / HTTP/1.0\r\n\r\n' >&3
+IFS= read -r status <&3
+[[ "$status" = 'HTTP/1.0 204 '* ]]
+exec 3>&-
+` + pyshlex.Quote(systemBubblewrap()) + ` --unshare-user --unshare-pid --unshare-net --ro-bind / / --proc /proc -- "$2" "$1"
+[ "$(/bin/cat)" = 'planning fixture' ]
+printf '%s' ` + pyshlex.Quote(cleanStream()) + "\n"
+	require.NoError(t, os.WriteFile(model, []byte(code), 0700))
+	env := map[string]string{"HOME": home, "PATH": "/usr/bin:/bin"}
+	o := Options{
+		Engine: "codex", Argv: []string{model, "-s", "read-only", port, cmd},
+		Worktree: wt, Prompt: "planning fixture", PlanningCompetition: true, Deadline: time.Now().Add(5 * time.Second),
+		LookupEnv: func(key string) (string, bool) { v, ok := env[key]; return v, ok },
+	}
+	_, err := new(Runner).Run(o)
+	require.NoError(t, err)
+}
+
+func TestPlanningCompetitionClaudeCredentialBoundary(t *testing.T) {
+	requireReviewSandbox(t, runtime.GOOS)
+	root, err := os.MkdirTemp("/var/tmp", "sushisoup-claude-competition-")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(root)) })
+	wt := filepath.Join(root, "worktree")
+	home := filepath.Join(root, "home")
+	customCodex := filepath.Join(root, "codex-custom")
+	claude := filepath.Join(root, "claude-custom")
+	for _, dir := range []string{wt, filepath.Join(home, ".codex"), customCodex, claude} {
+		require.NoError(t, os.MkdirAll(dir, 0700))
+	}
+	defaultAuth := filepath.Join(home, ".codex/auth.json")
+	customAuth := filepath.Join(customCodex, "auth.json")
+	externalAuth := filepath.Join(root, "external-codex-login")
+	for path, value := range map[string]string{
+		defaultAuth: "fixture default Codex login", externalAuth: "fixture custom Codex login",
+		filepath.Join(claude, ".credentials.json"): "fixture Claude login",
+		filepath.Join(wt, "tracked"):               "issue worktree",
+	} {
+		require.NoError(t, os.WriteFile(path, []byte(value), 0600))
+	}
+	require.NoError(t, os.Symlink(externalAuth, customAuth))
+	model := filepath.Join(wt, "claude-fixture")
+	code := `#!/bin/sh
+set -eu
+[ "$(/bin/cat tracked)" = 'issue worktree' ]
+[ "$(/bin/cat "$CLAUDE_CONFIG_DIR/.credentials.json")" = 'fixture Claude login' ]
+for secret do
+  if [ "$(/bin/cat "$secret" 2>/dev/null || :)" != "" ]; then exit 12; fi
+done
+[ "$(/bin/cat)" = 'planning fixture' ]
+printf '%s\n' ` + pyshlex.Quote(`{"type":"result","subtype":"success","is_error":false,"structured_output":`+clean+`}`) + "\n"
+	require.NoError(t, os.WriteFile(model, []byte(code), 0700))
+	env := map[string]string{"HOME": home, "PATH": "/usr/bin:/bin", "CODEX_HOME": customCodex, "CLAUDE_CONFIG_DIR": "../claude-custom"}
+	o := Options{
+		Engine: "claude", Argv: []string{model, defaultAuth, customAuth, externalAuth},
+		Worktree: wt, Prompt: "planning fixture", PlanningCompetition: true, Deadline: time.Now().Add(5 * time.Second),
+		LookupEnv: func(key string) (string, bool) { v, ok := env[key]; return v, ok },
+	}
+	_, err = new(Runner).Run(o)
+	require.NoError(t, err)
 }
 
 func TestPlanningCompetitionOpencodeUsesPrivateState(t *testing.T) {

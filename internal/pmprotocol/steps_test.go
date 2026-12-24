@@ -376,6 +376,7 @@ func TestPlanningSynthesisProofMatrix(t *testing.T) {
 		{"root route", "http GET / => status is 200", true},
 		{"root route status", "http GET / => 200", true},
 		{"runtime test", "go test ./internal/store -run TestChallenger => completing with missing usage rolls back", true},
+		{"git source search", "git grep -n challenger_policy -- internal/store/launcher.go => a matching line is printed", false},
 		{"source only", "rg 'challenger_policy' internal/store/launcher.go => finds the expected field", false},
 		{"named source test", "go test ./internal/store -run TestChallenger => assert only that the source file contains the field", false},
 		{"named test that checks a source file", "go test -run TestChallenger => assert launcher.go contains the field", false},

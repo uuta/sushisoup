@@ -189,17 +189,11 @@ func (o Options) competitionScratch() (*planningInvocation, error) {
 	return p, nil
 }
 
-// The outer OS sandbox confines Codex and all of its commands. Its Linux
-// namespace disables nested user namespaces, so Codex must skip its inner
-// command sandbox. Only the competition path may change this argument.
+// Keep the native read-only command sandbox, including its network policy.
 func competitionCodexArgs(argv []string) []string {
-	i := slices.Index(argv, "-s")
-	if i > 0 && i+1 < len(argv) && argv[i+1] == "read-only" {
-		argv = slices.Replace(argv, i, i+2, "-s", "danger-full-access",
-			"-c", "mcp_servers={}", "-c", "features.apps=false", "-c", "features.plugins=false")
-		argv = slices.Insert(argv, 1, "-a", "never")
-	}
-	return argv
+	return slices.Insert(argv, 1, "-a", "never",
+		"-c", "mcp_servers={}", "-c", "features.apps=false", "-c", "features.plugins=false",
+		"-c", `web_search="disabled"`)
 }
 
 func planningSandboxArgv(o Options, argv []string, scratch, platform, sandbox string) ([]string, error) {
@@ -246,21 +240,9 @@ func planningSandboxArgv(o Options, argv []string, scratch, platform, sandbox st
 		}
 		profile += fmt.Sprintf("(deny file-read* (literal %s))", quoted)
 	}
-	dirs, files, err := o.competitionCredentialPaths()
+	profile, err = o.maskCompetitionCredentials(profile)
 	if err != nil {
 		return nil, sandboxUnavailable(o.Engine)
-	}
-	for _, group := range []struct {
-		paths []string
-		rule  string
-	}{{dirs, "subpath"}, {files, "literal"}} {
-		for _, path := range group.paths {
-			quoted, err := pyjson.Encode(path, pyjson.ASCII)
-			if err != nil {
-				return nil, sandboxUnavailable(o.Engine)
-			}
-			profile += fmt.Sprintf("(deny file-read* (%s %s))", group.rule, quoted)
-		}
 	}
 	return append([]string{sandbox, "-p", profile}, argv...), nil
 }
