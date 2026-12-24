@@ -297,12 +297,7 @@ Every schema field is required; use null for fields not used by the chosen actio
 Write body as the PR exists now. Omit discarded approaches, file-by-file narration, unrequested checklists, and marketing copy. Use this order:
 1. Lead with 2–6 sentences or concise bullets explaining the user-, operator-, or developer-visible Before -> After behavior and why it matters. Include Issue-required PR-body content from submission_evidence even when absent from review_summary and verification.
 2. If submission_evidence contains Markdown screenshots or HTTPS image/asset URLs, include a compact Markdown Before | After comparison table, with viewport rows where useful. Copy submitted image links verbatim. Omit the table if no visual evidence was submitted.
-3. Put executed checks in one collapsed drawer using these exact opening lines and a blank line before its content:
-<details>
-<summary>Verification evidence</summary>
-
-Use one record per check, pairing the exact command with its recorded outcome. Write single-line records as code-formatted command bullets followed by an em dash and the outcome. For multiline or Markdown-sensitive output, use a fenced block with Command: and Outcome: on separate lines. Copy completed reviewer prose as literal fenced text; omit pending instructions. Close with </details> on its own line. Include commands and outcomes directly; a tmp/ artifact pointer is insufficient.
-4. Keep audit sections after the drawer at top level. Include every unverifiable_external criterion verbatim under “Supervisor/human verifies these items before merge.” These criteria do not authorize a verification repair or human_attention. The runner appends “Residual review findings filed for pre-release triage:” when applicable.
+The runner appends the collapsed Verification evidence drawer from the submitted commands and recorded outcomes, followed by the verbatim Supervisor criteria and any residual review issue links. Leave those sections to the runner and keep the lead and visual comparison above them. External criteria alone do not authorize verification repair or human_attention.
 
 STEP KIND: pr_preparation
 INPUT:
@@ -660,12 +655,7 @@ Every schema field is required; use null for fields not used by the chosen actio
 Write body as the PR exists now. Omit discarded approaches, file-by-file narration, unrequested checklists, and marketing copy. Use this order:
 1. Lead with 2–6 sentences or concise bullets explaining the user-, operator-, or developer-visible Before -> After behavior and why it matters. Include Issue-required PR-body content from submission_evidence even when absent from review_summary and verification.
 2. If submission_evidence contains Markdown screenshots or HTTPS image/asset URLs, include a compact Markdown Before | After comparison table, with viewport rows where useful. Copy submitted image links verbatim. Omit the table if no visual evidence was submitted.
-3. Put executed checks in one collapsed drawer using these exact opening lines and a blank line before its content:
-<details>
-<summary>Verification evidence</summary>
-
-Use one record per check, pairing the exact command with its recorded outcome. Write single-line records as code-formatted command bullets followed by an em dash and the outcome. For multiline or Markdown-sensitive output, use a fenced block with Command: and Outcome: on separate lines. Copy completed reviewer prose as literal fenced text; omit pending instructions. Close with </details> on its own line. Include commands and outcomes directly; a tmp/ artifact pointer is insufficient.
-4. Keep audit sections after the drawer at top level. Include every unverifiable_external criterion verbatim under “Supervisor/human verifies these items before merge.” These criteria do not authorize a verification repair or human_attention. The runner appends “Residual review findings filed for pre-release triage:” when applicable.
+The runner appends the collapsed Verification evidence drawer from the submitted commands and recorded outcomes, followed by the verbatim Supervisor criteria and any residual review issue links. Leave those sections to the runner and keep the lead and visual comparison above them. External criteria alone do not authorize verification repair or human_attention.
 
 STEP KIND: pr_preparation
 INPUT:

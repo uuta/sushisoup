@@ -75,6 +75,8 @@ func TestPRPreparationBody(t *testing.T) {
 		return "<details>\n<summary>Verification evidence</summary>\n\n" + evidence + "\n\n</details>"
 	}
 	const records = "- `go test ./...` — passed\n- `go vet ./...` — no diagnostics"
+	canonicalDrawer := drawer("```\nCommand: go test ./...\nOutcome: passed\n```\n\n" +
+		"```\nCommand: go vet ./...\nOutcome: no diagnostics\n```")
 	submission := pyjson.O("commands", []any{"go test ./...", "go vet ./..."}, "outcomes", []any{"passed", "no diagnostics"},
 		"before", before, "after", after)
 	validate := func(body string, evidence *pyjson.Object, review ...any) (string, error) {
@@ -93,17 +95,38 @@ func TestPRPreparationBody(t *testing.T) {
 			t.Fatalf("submitted visual links changed in the prompt: %v", err)
 		}
 		base := lead + visuals + "\n\n" + drawer(records)
-		for _, body := range []string{base, base + "\n\n" + gate} {
+		want := lead + visuals + "\n\n" + canonicalDrawer + "\n\n" + gate
+		for _, body := range []string{base, base + "\n\n" + gate, want} {
 			got, err := validate(body, submission)
-			if err != nil || got != base+"\n\n"+gate {
+			if err != nil || got != want {
 				t.Fatalf("body=%q err=%v", got, err)
 			}
 		}
 	})
-	t.Run("accepts per-check pair formatting", func(t *testing.T) {
-		body := lead + "\n\n" + drawer("- `go test ./...` (passed)\n- go vet ./...: no diagnostics")
-		if _, err := validate(body, submission); err != nil {
-			t.Fatal(err)
+	t.Run("repairs model formatting from authoritative evidence", func(t *testing.T) {
+		const behavior = "Go tests now fail fast when a fixture is missing, so maintainers see the cause immediately."
+		for _, tc := range []struct{ name, lead, tail string }{
+			{"paraphrased outcome", lead, drawer("- `go test ./...` — PASS.\n- `go vet ./...` — found no diagnostics")},
+			{"Supervisor heading after drawer", lead, drawer(records) + "\n\n### Supervisor/human verifies these items before merge.\n\n- Check production rollout."},
+			{"Supervisor heading without drawer", lead, "**Supervisor/human verifies these items before merge:**\n\n- Check production rollout."},
+			{"bare lead", lead, ""},
+			{"behavioral lead", behavior, drawer(records)},
+			{"different invocation", lead, drawer(strings.Replace(records, "go test ./...", "go test ./... -run Example", 1))},
+			{"swapped outcomes", lead, drawer("- `go test ./...` — no diagnostics\n- `go vet ./...` — passed")},
+			{"unsubmitted invocation", lead, drawer(records + "\n- `go test ./... -run Example` — passed")},
+			{"conflicting prose", lead, drawer(records + "\n- I ran `go test ./...` and it failed.")},
+			{"conflicting duplicate", lead, drawer(records + "\n- `go test ./...` — failed")},
+			{"conflicting quote", lead, drawer(records + "\n\n> `go test ./...` — failed")},
+			{"conflicting nested text", lead, drawer(records + "\n\n<div>go test ./... failed.</div>")},
+			{"hidden model evidence", lead, drawer("<!--\n" + records + "\n-->")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := validate(tc.lead+visuals+"\n\n"+tc.tail, submission)
+				want := tc.lead + visuals + "\n\n" + canonicalDrawer + "\n\n" + gate
+				if err != nil || got != want {
+					t.Fatalf("body=%q err=%v", got, err)
+				}
+			})
 		}
 	})
 	t.Run("allows outcome prose that describes a local path", func(t *testing.T) {
@@ -213,22 +236,15 @@ func TestPRPreparationBody(t *testing.T) {
 		{"hidden supervisor", lead + "\n\n" + drawer(records+"\n\n"+gate), submission},
 		{"hidden residual", lead + "\n\n" + drawer(records+"\n\n"+residualHeading+"\n- #5: Fix"), submission},
 		{"wrong summary", lead + "\n\n" + strings.Replace(drawer(records), "Verification evidence", "Tests", 1), submission},
-		{"wrong invocation", lead + "\n\n" + drawer(strings.Replace(records, "go test ./...", "go test ./... -run Example", 1)), submission},
-		{"wrong pairing", lead + "\n\n" + drawer("- `go test ./...` — no diagnostics\n- `go vet ./...` — passed"), submission},
-		{"unsubmitted invocation", lead + "\n\n" + drawer(records+"\n- `go test ./... -run Example` — passed"), submission},
-		{"conflicting duplicate prose outcome", lead + "\n\n" + drawer(records+"\n- I ran `go test ./...` and it failed."), submission},
-		{"conflicting duplicate outcome", lead + "\n\n" + drawer(records+"\n- `go test ./...` — failed"), submission},
 		{"mismatched record as only lead", "## Checks\n\n- `go test ./...` — failed", submission},
 		{"hidden verification only", "<!--\n" + records + "\n-->", submission},
-		{"hidden verification in drawer", lead + "\n\n" + drawer("<!--\n"+records+"\n-->"), submission},
 		{"pointer only in drawer", lead + "\n\n" + drawer("See `tmp/review-result.json`."), nil},
 		{"pointer only after drawer", lead + "\n\n" + drawer(records) + "\n\n### Test logs\n\n[report](tmp/review-result.json)", submission},
 		{"pointer only under other heading", lead + "\n\n### Diagnostics\n\nSee tmp/pm-step-executions/fixture.json", submission},
 		{"credential split by Markdown", lead + "\n\nDiagnostic TOKEN&#61;fixture-token", nil},
 		{"claim with command in local log", lead + "\n\n" + drawer("I ran the checks and they passed. See tmp/review-result.json for the command."), nil},
+		{"missing submitted outcome", lead, pyjson.O("commands", []any{"go test ./..."})},
 		{"submitted outcome points to a report", lead, pyjson.O("commands", []any{"go test ./..."}, "outcomes", []any{"For the full result, see tmp/review-result.json."})},
-		{"conflicting quote after correct records", lead + "\n\n" + drawer(records+"\n\n> `go test ./...` — failed"), submission},
-		{"conflicting nested text after correct records", lead + "\n\n" + drawer(records+"\n\n<div>go test ./... failed.</div>"), submission},
 		{"code plus pointer only", lead + "\n\n" + drawer("```sh\ngo test ./...\n```\n\n[passed](tmp/review-executions/result.json)"), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

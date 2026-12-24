@@ -14,8 +14,10 @@ import (
 	"github.com/uuta/sushisoup/internal/redact"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
 	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
 	gfmhtml "github.com/yuin/goldmark/renderer/html"
+	"github.com/yuin/goldmark/text"
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 )
@@ -34,16 +36,11 @@ func normalizePRBody(body string, input *pyjson.Object) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// Keep the runner-owned section verbatim and add it only after validation.
-	body = strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\r", "\n")
-	body = strings.TrimRight(body, "\n")
-	if section != "" {
-		body = strings.TrimSuffix(body, "\n\n"+section)
-	}
 	// Preserve leading indentation because it determines whether Markdown
 	// interprets a fence or disclosure as markup or literal code.
+	body = strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\r", "\n")
 	body = redact.Credentials(strings.TrimRight(body, " \t\n"))
-	want, err := submittedChecks(input)
+	checks, err := submittedChecks(input)
 	if err != nil {
 		return badBody(err.Error())
 	}
@@ -51,34 +48,44 @@ func normalizePRBody(body string, input *pyjson.Object) (string, error) {
 	if err != nil {
 		return badBody(err.Error())
 	}
-	if layout.supervisor {
-		return badBody("open_pr must place the exact Supervisor section at the end of the body")
-	}
 	if !layout.lead {
 		return badBody("open_pr requires a visible outcome lead before verification evidence")
 	}
-	synthesize := layout.drawer == nil && len(want) > 0
-	if synthesize {
-		body += "\n\n" + verificationDrawer(want)
+	if layout.supervisor && section == "" {
+		return badBody("open_pr Supervisor criteria must come from unverifiable_external")
+	}
+
+	// Submitted evidence is authoritative. The model can omit the drawer or
+	// paraphrase a result, but its wording never replaces the recorded checks.
+	buildDrawer := len(checks) > 0
+	stripDrawer := buildDrawer && layout.drawer != nil
+	if stripDrawer || layout.supervisor {
+		start, ok := modelAuditStart(layout.markdown, body, stripDrawer)
+		if !ok {
+			return badBody("open_pr cannot locate the model's verification or Supervisor section")
+		}
+		body = strings.TrimRight(body[:start], " \t\n")
+	}
+	if buildDrawer {
+		body += "\n\n" + verificationDrawer(checks)
 	}
 	if section != "" {
 		body += "\n\n" + section
 	}
-	// Inspect the exact normalized body, including the synthesized drawer and
-	// audit section. A fence or raw HTML block can change what renders.
-	if synthesize || section != "" {
+	if buildDrawer || section != "" {
 		layout, err = readPRBody(body)
 		if err != nil {
 			return badBody(err.Error())
 		}
 	}
-	if section != "" && !layout.supervisor {
-		return badBody("open_pr must render the Supervisor merge gate outside the verification drawer")
+	if !layout.lead || section != "" && !layout.supervisor {
+		return badBody("open_pr must render its outcome and Supervisor criteria outside the verification drawer")
 	}
-	if layout.drawer != nil || len(want) > 0 {
-		if err := verifyDrawer(layout.drawer, want); err != nil {
-			return badBody(err.Error())
-		}
+	if buildDrawer && layout.drawer == nil {
+		return badBody("open_pr is missing the verification evidence drawer")
+	}
+	if !buildDrawer && layout.drawer != nil {
+		return badBody("open_pr verification drawer requires recorded commands and outcomes")
 	}
 	return body, nil
 }
@@ -105,6 +112,7 @@ func supervisorSection(value any) (string, error) {
 type prBodyLayout struct {
 	lead, supervisor bool
 	drawer           *html.Node
+	markdown         ast.Node
 }
 
 var prMarkdown = goldmark.New(
@@ -119,15 +127,17 @@ func readPRBody(body string) (prBodyLayout, error) {
 	for strings.Contains(body, marker) {
 		marker += "-"
 	}
+	source := []byte(body + "\n\n<div " + marker + "></div>\n")
+	doc := prMarkdown.Parser().Parse(text.NewReader(source))
 	var rendered bytes.Buffer
-	if err := prMarkdown.Convert([]byte(body+"\n\n<div "+marker+"></div>\n"), &rendered); err != nil {
+	if err := prMarkdown.Renderer().Render(&rendered, source, doc); err != nil {
 		return prBodyLayout{}, err
 	}
 	root, err := prHTMLTree(&rendered)
 	if err != nil {
 		return prBodyLayout{}, err
 	}
-	var layout prBodyLayout
+	layout := prBodyLayout{markdown: doc}
 	atEnd := false
 	for node := range root.ChildNodes() {
 		if node.DataAtom == atom.Div && slices.Contains(node.Attr, html.Attribute{Key: marker}) {
@@ -142,6 +152,9 @@ func readPRBody(body string) (prBodyLayout, error) {
 				slices.ContainsFunc(node.Attr, func(a html.Attribute) bool { return a.Key == "open" }) {
 				return prBodyLayout{}, fmt.Errorf("open_pr requires a single collapsed verification drawer before the audit sections")
 			}
+			if err := verifyDrawerShape(node); err != nil {
+				return prBodyLayout{}, err
+			}
 			layout.drawer = node
 			continue
 		}
@@ -151,8 +164,8 @@ func readPRBody(body string) (prBodyLayout, error) {
 			}
 		}
 		visible := strings.TrimSpace(evidenceText(node))
-		if strings.HasPrefix(visible, supervisorHeading) {
-			if layout.supervisor || visible != supervisorHeading {
+		if isSupervisorLabel(visible) {
+			if layout.supervisor {
 				return prBodyLayout{}, fmt.Errorf("open_pr must render the Supervisor merge gate as a top-level section")
 			}
 			layout.supervisor = true
@@ -167,9 +180,7 @@ func readPRBody(body string) (prBodyLayout, error) {
 		if pointerOnlyBlock(node) {
 			return prBodyLayout{}, fmt.Errorf("open_pr verification must report commands and outcomes in the drawer instead of local artifact pointers")
 		}
-		if isVerificationHeading(node, visible) || slices.ContainsFunc(renderedChecks([]*html.Node{node}), func(check verificationCheck) bool {
-			return check.command != "" || executedLead.MatchString(check.outcome)
-		}) {
+		if isVerificationHeading(node, visible) || looseVerification(node) {
 			return prBodyLayout{}, fmt.Errorf("open_pr verification evidence must be inside the drawer")
 		}
 		if layout.drawer == nil && hasLeadProse(node) {
@@ -180,6 +191,58 @@ func readPRBody(body string) (prBodyLayout, error) {
 		return prBodyLayout{}, fmt.Errorf("open_pr body ends inside an unclosed Markdown or HTML block")
 	}
 	return layout, nil
+}
+
+// The contract puts the model's optional audit content after the lead and
+// visuals. Use the same Markdown tree to locate the start of that tail in
+// the original source, so fenced examples and screenshot URLs remain intact.
+func modelAuditStart(doc ast.Node, body string, stripDrawer bool) (int, bool) {
+	source := []byte(body)
+	for node := doc.FirstChild(); node != nil; node = node.NextSibling() {
+		lines := node.Lines()
+		if lines.Len() == 0 {
+			continue
+		}
+		start := lines.At(0).Start
+		if start >= len(source) {
+			break
+		}
+		if isModelAuditBlock(node, source, stripDrawer) {
+			return strings.LastIndexByte(body[:start], '\n') + 1, true
+		}
+	}
+	return 0, false
+}
+
+func isModelAuditBlock(node ast.Node, source []byte, stripDrawer bool) bool {
+	if stripDrawer {
+		block, ok := node.(*ast.HTMLBlock)
+		if !ok {
+			return false
+		}
+		tokenizer := html.NewTokenizer(bytes.NewReader(bytes.TrimSpace(block.Text(source))))
+		return tokenizer.Next() == html.StartTagToken && tokenizer.Token().DataAtom == atom.Details
+	}
+	switch node.Kind() {
+	case ast.KindHeading, ast.KindParagraph, ast.KindHTMLBlock:
+		var rendered bytes.Buffer
+		if err := prMarkdown.Renderer().Render(&rendered, source, node); err != nil {
+			return false
+		}
+		root, err := prHTMLTree(&rendered)
+		if err == nil {
+			for child := range root.ChildNodes() {
+				if isSupervisorLabel(evidenceText(child)) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func isSupervisorLabel(value string) bool {
+	return strings.EqualFold(strings.TrimRight(strings.TrimSpace(value), ".:"), strings.TrimSuffix(supervisorHeading, "."))
 }
 
 // Goldmark renders balanced block markup. Tokenize it and require explicit
@@ -306,14 +369,12 @@ func hasLeadProse(node *html.Node) bool {
 		return false
 	}
 	switch node.DataAtom {
-	case atom.P, atom.Li:
+	case atom.P, atom.Li, atom.Ul, atom.Ol, atom.Strong, atom.Em:
 		for child := range node.ChildNodes() {
 			if child.DataAtom != atom.Code && hasLeadProse(child) {
 				return true
 			}
 		}
-	case atom.Ul, atom.Ol, atom.Strong, atom.Em:
-		return slices.ContainsFunc(collectChildren(node), hasLeadProse)
 	case 0:
 		return node.Type == html.TextNode && strings.ContainsFunc(node.Data, unicode.IsLetter)
 	}
@@ -344,7 +405,6 @@ var (
 	pointerCue          = regexp.MustCompile(`(?i)\b(?:see|refer to|inspect|find|open|read|in|at|from)\b`)
 	pendingCheck        = regexp.MustCompile(`(?i)\b(not (?:yet )?(?:run|executed|tested|verified)|pending|will (?:need to |have to )?run|should run|(?:need|required|left|yet|plan) to run|to be (?:run|verified)|must run)\b|^\s*(?:[-*]\s*)?(?:(?:please|then|still)\s+)?(?:run|rerun|repeat|verify|check|todo|pending|will|should|must|need)\b`)
 	reviewClauses       = regexp.MustCompile(`(?i)([.!?;])[ \t]+((?:please |then |still )?(?:run|rerun|repeat|verify|check|todo|pending|will|should|must|need|not yet)\b)`)
-	pairDivider         = regexp.MustCompile(`\s+(?:—|–|->|→|-)\s+|:\s+`)
 )
 
 func onlyArtifact(value string) bool {
@@ -477,128 +537,48 @@ func verificationDrawer(checks []verificationCheck) string {
 	return drawer.String()
 }
 
-func collectChildren(node *html.Node) []*html.Node {
-	return slices.Collect(node.ChildNodes())
-}
-
-func verifyDrawer(drawer *html.Node, want []verificationCheck) error {
-	if drawer == nil {
-		return fmt.Errorf("open_pr is missing the verification evidence drawer")
-	}
-	var content []*html.Node
+func verifyDrawerShape(drawer *html.Node) error {
+	var summary *html.Node
 	for child := range drawer.ChildNodes() {
-		if child.Type == html.ElementNode || strings.TrimSpace(evidenceText(child)) != "" {
-			content = append(content, child)
+		if child.Type != html.ElementNode && strings.TrimSpace(evidenceText(child)) == "" {
+			continue
 		}
+		summary = child
+		break
 	}
-	if len(content) < 2 || content[0].DataAtom != atom.Summary || evidenceText(content[0]) != verificationSummary {
-		return fmt.Errorf("open_pr drawer requires the Verification evidence summary and concrete evidence")
+	if summary == nil || summary.DataAtom != atom.Summary || evidenceText(summary) != verificationSummary {
+		return fmt.Errorf("open_pr drawer requires the Verification evidence summary")
 	}
-	for _, child := range content[1:] {
-		if child.DataAtom == atom.Details || child.DataAtom == atom.Summary {
+	for n := range drawer.Descendants() {
+		if n != summary && (n.DataAtom == atom.Details || n.DataAtom == atom.Summary) {
 			return fmt.Errorf("open_pr requires a single verification drawer")
 		}
-		for n := range child.Descendants() {
-			if n.DataAtom == atom.Details || n.DataAtom == atom.Summary {
-				return fmt.Errorf("open_pr requires a single verification drawer")
-			}
-		}
-		if child.DataAtom != atom.Pre && (strings.Contains(evidenceText(child), supervisorHeading) ||
-			strings.Contains(evidenceText(child), residualHeading)) {
+		if n.Parent == drawer && n.DataAtom != atom.Pre &&
+			(isSupervisorLabel(evidenceText(n)) || strings.Contains(evidenceText(n), supervisorHeading) || strings.Contains(evidenceText(n), residualHeading)) {
 			return fmt.Errorf("open_pr audit sections must follow the verification drawer")
-		}
-	}
-	actual := renderedChecks(content[1:])
-	if len(actual) == 0 {
-		return fmt.Errorf("open_pr verification drawer requires concrete commands and outcomes")
-	}
-	for _, check := range want {
-		if !containsCheck(actual, check) {
-			return fmt.Errorf("open_pr drawer must preserve each submitted verification command with its recorded outcome")
-		}
-	}
-	// A matching record cannot excuse an unpaired or contradictory claim.
-	for _, check := range actual {
-		if check.command == "" {
-			return fmt.Errorf("open_pr drawer requires a concrete command and outcome for each result")
-		}
-		if len(want) > 0 && !containsCheck(want, check) {
-			return fmt.Errorf("open_pr drawer contains a command or outcome absent from the submitted verification")
 		}
 	}
 	return nil
 }
 
-func containsCheck(records []verificationCheck, check verificationCheck) bool {
-	return slices.ContainsFunc(records, func(record verificationCheck) bool {
-		return record.command == check.command && record.outcome == check.outcome
-	})
-}
-
-func renderedChecks(nodes []*html.Node) []verificationCheck {
-	var checks []verificationCheck
-	for i := 0; i < len(nodes); i++ {
-		node := nodes[i]
-		if hiddenHTML(node) || node.Type == html.CommentNode {
-			continue
-		}
-		// Walk containers as well as ordinary Markdown records so a quote,
-		// table, or raw HTML wrapper cannot hide a conflicting visible result.
-		if slices.ContainsFunc(collectChildren(node), verificationBlock) {
-			checks = append(checks, renderedChecks(collectChildren(node))...)
-			continue
-		}
-		value := strings.TrimSpace(renderedText(node, true))
-		if value == "" {
-			continue
-		}
-		if outcomeLead.MatchString(value) {
-			checks = append(checks, verificationCheck{outcome: value})
-			continue
-		}
-		var command, outcome string
-		switch {
-		case strings.HasPrefix(value, "Command: "):
-			command, outcome, _ = strings.Cut(strings.TrimPrefix(value, "Command: "), "\nOutcome: ")
-		case node.FirstChild != nil && node.FirstChild.DataAtom == atom.Code && node.DataAtom != atom.Pre:
-			command = evidenceText(node.FirstChild)
-			remainder := strings.TrimPrefix(value, command)
-			if divider := pairDivider.FindStringIndex(remainder); divider != nil && divider[0] == 0 {
-				outcome = remainder[divider[1]:]
-			} else if checkResult.MatchString(remainder) {
-				outcome = strings.TrimSpace(remainder)
-				outcome = strings.TrimSuffix(strings.TrimPrefix(outcome, "("), ")")
-			}
-		case node.DataAtom == atom.Pre && i+1 < len(nodes) && nodes[i+1].DataAtom == atom.P &&
-			checkResult.MatchString(renderedText(nodes[i+1], true)):
-			command, outcome = value, renderedText(nodes[i+1], true)
-			i++
-		case node.DataAtom == atom.Li && !executedLead.MatchString(value):
-			if divider := pairDivider.FindStringIndex(value); divider != nil && checkResult.MatchString(value[divider[1]:]) {
-				command, outcome = value[:divider[0]], value[divider[1]:]
-			}
-		}
-		command, outcome = strings.TrimSpace(command), strings.TrimSpace(outcome)
-		if command != "" && !onlyArtifact(command) && concreteOutcome(outcome) {
-			checks = append(checks, verificationCheck{command: command, outcome: outcome})
-		} else if check, ok := proseCheck(value); ok {
-			checks = append(checks, check)
-		} else if checkResult.MatchString(value) && !pendingCheck.MatchString(value) {
-			// Keep an unpaired claim visible to the validator. The lead scan
-			// uses prose to distinguish a loose check from explanatory text.
-			checks = append(checks, verificationCheck{outcome: value})
-		}
-	}
-	return checks
-}
-
-func verificationBlock(node *html.Node) bool {
-	switch node.DataAtom {
-	case atom.P, atom.Pre, atom.Ul, atom.Ol, atom.Li, atom.Blockquote, atom.Div, atom.Table, atom.Thead, atom.Tbody, atom.Tr, atom.Td, atom.Th:
-		return true
-	default:
+// Distinguish explicit check records from ordinary behavioral prose. A
+// sentence such as "Go tests now fail fast" does not identify an invocation.
+func looseVerification(node *html.Node) bool {
+	if hiddenHTML(node) {
 		return false
 	}
+	value := strings.TrimSpace(evidenceText(node))
+	if executedLead.MatchString(value) && checkResult.MatchString(value) ||
+		!outcomeLead.MatchString(value) && node.FirstChild != nil &&
+			node.FirstChild.DataAtom == atom.Code && checkResult.MatchString(value) {
+		return true
+	}
+	for child := range node.ChildNodes() {
+		if child.Type == html.ElementNode && looseVerification(child) {
+			return true
+		}
+	}
+	return false
 }
 
 // Use the same strings for the PM prompt and deterministic evidence matching.

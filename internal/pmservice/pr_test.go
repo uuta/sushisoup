@@ -88,6 +88,8 @@ func TestPMPR(t *testing.T) {
 				result.Set("body", body)
 				result, err = pmprotocol.Validate("pr_preparation", result, input)
 				require.NoError(t, err)
+				body = strings.Replace(body, "- `CHECK_TOKEN=[REDACTED] go test ./...` — passed",
+					"```\nCommand: CHECK_TOKEN=[REDACTED] go test ./...\nOutcome: passed\n```", 1)
 				body += "\n\nSupervisor/human verifies these items before merge.\n- " + criterion
 				require.Equal(t, body, text(result, "body"))
 			}
@@ -295,7 +297,9 @@ func TestPMPR(t *testing.T) {
 				if name == "residual" {
 					rendered = `<p>Before, logs obscured the result. Now maintainers see the outcome first.</p>
 <table><tr><td><img src="https://example.test/before.png?key=desktop"></td><td><img src="https://example.test/after.png?key=mobile"></td></tr></table>
-<details><summary>Verification evidence</summary><ul><li><code>CHECK_TOKEN=[REDACTED] go test ./...</code> — passed</li></ul></details>
+<details><summary>Verification evidence</summary><pre><code>Command: CHECK_TOKEN=[REDACTED] go test ./...
+Outcome: passed
+</code></pre></details>
 <p>Supervisor/human verifies these items before merge.</p><ul><li>Confirm the rollout in production.</li></ul>
 <p>Residual review findings filed for pre-release triage:</p><ul><li><a href="https://github.com/o/r/issues/44">#44</a>: Residual defect</li></ul>`
 				}
