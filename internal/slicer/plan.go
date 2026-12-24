@@ -3,6 +3,8 @@ package slicer
 import (
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path"
 	"regexp"
@@ -41,19 +43,35 @@ var drivePath = regexp.MustCompile(`^[A-Za-z]:`)
 var localCommand = regexp.MustCompile("^\x60[^\x60\\r\\n]+\x60(?:[ .:—-].*)?$")
 var hostedCheck = regexp.MustCompile(`(?i)\b(?:github actions|github checks?|hosted (?:ci|workflow|pipeline)|ci-only|statuscheckrollup|check-runs|check-suites|workflow runs?|pipeline runs?|ci (?:job|run|workflow|check|status|pipeline|result|dashboard)|checks tab|gh\s+(?:run|workflow|api|pr|issue|release)\b|https?://[^\s]+/(?:actions|checks)(?:/|\b)|(?:ci|pipeline|workflow|checks)\s+(?:is |are )?(?:green|passing|passes|succeeds|success(?:ful)?)\b)`)
 var tmpEvidence = regexp.MustCompile(`(?i)(?:^|[^\w.-])(?:\./)?tmp/`)
-var observation = regexp.MustCompile(`(?i)\b(?:expect(?:ed|s)?|shows?|returns?|contains?|reports?|renders?|prints?|exits?|matches?|displays?|outputs?|appears?|fails?|passes?|remains?|changes?|equals?|includes?|rejects?)\b`)
+
+const observationWords = `expect(?:ed|s)?|shows?|returns?|contains?|reports?|renders?|prints?|emits?|exits?|matches?|displays?|outputs?|appears?|fails?|passes?|remains?|changes?|equals?|includes?|rejects?|produces?|supports?|writes?|records?|uses?|creates?|loads?|accepts?|yields?|handles?|provides?|exposes?|blocks?|recognizes?|specifies|lists?|documents?|(?:is|are) (?:added|updated|documented|removed|committed|covered|stored)`
+
+var observation = regexp.MustCompile(`(?i)\b(?:` + observationWords + `)\b`)
 var vagueTarget = regexp.MustCompile(`(?i)^(?:verify|confirm|check|test|ensure|run|inspect)\s+(?:that\s+)?(?:everything|it|the changes?|the feature|the implementation|tests?|all tests|correctness)\s*(?:works?|passes?|correctly|as expected)?[.!]?$`)
 var proseCheck = regexp.MustCompile(`(?i)^(?:verify|confirm|ensure|inspect|check|open|review|test|run|look)\b`)
 var researchText = regexp.MustCompile(`(?i)\b(?:as (?:reading material|reference|background)|for (?:reference|review|inspection)|(?:reading|inspection|review|assessment) of|whether (?:to|we|the)|(?:findings|recommendations) (?:from|are|in)|existing (?:behavior|policy) only)\b`)
 var externalPlace = regexp.MustCompile(`(?i)\b(?:issue (?:comments?|body|description|thread)|(?:github|issue|pr|pull request) comments?|slack|meeting|discussion)\b`)
-var repositoryActor = regexp.MustCompile(`(?i)\b(?:CLI|parser|handler|renderer|command|function|component|local tests?|adapter|service|script|source|config|code)\b`)
+
+const repositoryActors = `CLI|parser|handler|renderer|command|function|component|local tests?|adapter|service|script|source|config|code`
+
+var repositoryActor = regexp.MustCompile(`(?i)\b(?:` + repositoryActors + `)\b`)
+var repositoryBehavior = regexp.MustCompile(`(?i)\b(?:` + repositoryActors + `)\s+(?:(?:now|always|only|also|correctly)\s+)?(?:` + observationWords + `)\b`)
 var policyWork = regexp.MustCompile(`(?i)\b(?:investigat\w*|clarif\w*|decid\w*|decision|recommend\w*|audit|research\w*|discuss\w*|determin\w*|proposal|policy|specification|assess\w*)\b`)
 var readOnlyWork = regexp.MustCompile(`(?i)^(?:only\s+)?(?:read|inspect|review|study|audit|investigate|research|analy[sz]e|discuss|decide|recommend|determine|clarify|assess|survey|collect|summarize)\b`)
 var noRepoChange = regexp.MustCompile(`(?i)\b(?:no (?:code|source|repo(?:sitory)?|file|worktree) (?:changes?|edits?|diff)|without (?:any )?(?:code|source|repo(?:sitory)?|file) (?:changes?|edits?)|(?:checkout|worktree|repository|code|source) (?:stays?|remains?) unchanged)\b`)
-var externalDeliverable = regexp.MustCompile(`(?i)^(?:post|record|share|report|publish|write|leave|document|capture|agree|decide|summarize|deliver|add|put|comment|update)\b.*\b(?:issue (?:comment|body|description|thread)|comment on (?:the |an? )?issue|(?:github|issue|pr|pull request) comment|slack|meeting|discussion)\b`)
+var coordinationOutcome = regexp.MustCompile(`(?i)\b(?:stakeholders?|consensus|agreement|agree(?:s|d)?|sign[ -]?off|approval decision|meeting|slack|recommendation|written decision|decision (?:is|has been) (?:recorded|made))\b`)
+var remoteAddress = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s` + "`" + `<>"']+`)
+var networkClient = regexp.MustCompile(`(?i)(?:^|[;|&` + "`" + `])\s*(?:[\w./-]+/)?(?:curl|wget|httpie|http|https|fetch|nc|ncat|ssh|scp|sftp)(?:$|[\s;|&])`)
+var ciVariable = regexp.MustCompile(`(?i)\$\{?(?:[A-Z0-9_]*CI(?:_|[A-Z0-9_]*(?:URL|HOST|TOKEN))|[A-Z0-9_]*(?:PIPELINE|WORKFLOW|BUILD)_(?:URL|HOST|TOKEN))`)
 var checkoutDiff = regexp.MustCompile(`(?i)\b(?:git diff|repo(?:sitory)? (?:diff|change)|(?:reviewable|committed|tracked) (?:diff|change|edit|file))\b`)
 
 func nonblank(text string) bool { return strings.TrimSpace(text) != "" }
+
+func contractText(text string) bool {
+	return nonblank(text) && !strings.ContainsFunc(text, func(r rune) bool {
+		return unicode.IsControl(r) && r != '\n' && r != '\t' || unicode.Is(unicode.Bidi_Control, r)
+	})
+}
 
 func validPath(name string) bool {
 	return name != "." && path.Clean(name) == name && !strings.HasPrefix(name, "/") &&
@@ -65,29 +83,50 @@ func validPath(name string) bool {
 
 func validVerification(text string) bool {
 	text = strings.TrimSpace(text)
-	if hostedCheck.MatchString(text) || tmpEvidence.MatchString(text) || vagueTarget.MatchString(text) {
+	if hostedCheck.MatchString(text) || tmpEvidence.MatchString(text) || vagueTarget.MatchString(text) || ciVariable.MatchString(text) {
 		return false
 	}
-	if localCommand.MatchString(text) {
-		command := strings.Split(text, "`")[1]
-		return concreteCommand(command)
+	localAddress := false
+	for _, address := range remoteAddress.FindAllString(text, -1) {
+		target, err := url.Parse(address)
+		if err != nil {
+			return false
+		}
+		host := target.Hostname()
+		if !strings.EqualFold(host, "localhost") && !net.ParseIP(host).IsLoopback() {
+			return false
+		}
+		localAddress = true
 	}
-	if concreteCommand(text) {
+	if networkClient.MatchString(text) && (!localAddress || strings.Contains(text, "$")) {
+		return false
+	}
+	command := text
+	if localCommand.MatchString(text) {
+		command = strings.Split(text, "`")[1]
+	}
+	if concreteCommand(command) {
 		return true
 	}
-	// A manual check must give the reader a local target and an expected observation.
-	return observation.MatchString(text) && (strings.Contains(text, "`") ||
-		strings.Contains(text, "/") || strings.Contains(strings.ToLower(text), "localhost")) &&
-		!strings.Contains(strings.ToLower(text), "https://")
+	// Manual checks need both an identifiable local target and an expected observation.
+	return observation.MatchString(text) && (localAddress || strings.ContainsAny(text, "`/"))
 }
+
+var testPredicate = regexp.MustCompile(`^test\s+(?:![ \t]+)?-[bcdefghLprSstuwx]\s+\S+`)
 
 func concreteCommand(text string) bool {
 	fields := strings.Fields(text)
-	if len(fields) == 0 || proseCheck.MatchString(text) || !commandName.MatchString(fields[0]) {
+	if len(fields) == 0 || !commandName.MatchString(fields[0]) {
+		return false
+	}
+	if fields[0] == "test" {
+		return testPredicate.MatchString(text)
+	}
+	if proseCheck.MatchString(text) {
 		return false
 	}
 	if len(fields) == 1 {
-		return strings.HasPrefix(fields[0], "./") || commandAction.MatchString(fields[0]) || standaloneCheck.MatchString(fields[0])
+		return strings.Contains(fields[0], "/") || commandAction.MatchString(fields[0]) || standaloneCheck.MatchString(fields[0])
 	}
 	// A bare executable plus arbitrary prose does not identify an invocation.
 	return slices.ContainsFunc(fields[1:], func(arg string) bool {
@@ -100,41 +139,34 @@ var standaloneCheck = regexp.MustCompile(`^(?:make|pytest|rspec|rubocop|ruff|gol
 var commandAction = regexp.MustCompile(`^(?:test[s]?|build|lint|check|typecheck|vet|run|exec|diff|status|verify|format|fmt|validate|check-format|test-[\w-]+|[\w.-]+:[\w.-]+)$`)
 
 func implementation(c contract) bool {
-	outcomes := append([]string{c.Goal}, c.DoneWhen...)
-	for _, outcome := range outcomes {
+	if noRepoChange.MatchString(c.Goal) {
+		return false
+	}
+	for _, outcome := range c.DoneWhen {
 		if noRepoChange.MatchString(outcome) {
 			return false
 		}
 	}
-	// External publishing is a legitimate behavior of code. Look for an
-	// affirmative change to a repository target, independently of its verb.
-	change := func(text string) bool {
-		text = strings.TrimSpace(text)
-		if readOnlyWork.MatchString(text) || researchText.MatchString(text) || externalDeliverable.MatchString(text) && !repositoryActor.MatchString(text) {
-			return false
-		}
-		return checkoutDiff.MatchString(text) || slices.ContainsFunc(c.TouchedPaths, func(name string) bool {
-			return strings.Contains(text, name)
-		})
-	}
-	if slices.ContainsFunc(append(outcomes, c.InScope...), change) {
-		return true
-	}
-	// Most contracts describe normal implementation behavior without repeating
-	// the path list. Require affirmative repository evidence when all stated
-	// outcomes describe investigation or external deliverables.
-	if readOnlyWork.MatchString(c.Goal) || readOnlyWork.MatchString(strings.TrimSpace(strings.SplitN(c.Title, "]", 2)[1])) {
-		return false
-	}
-	return slices.ContainsFunc(c.DoneWhen, func(text string) bool {
+	// Reading a listed file only informs a decision. Require an acceptance
+	// condition that describes the resulting checkout or software behavior.
+	for _, outcome := range c.DoneWhen {
+		text := strings.TrimSpace(outcome)
 		if readOnlyWork.MatchString(text) || researchText.MatchString(text) {
-			return false
+			continue
 		}
-		if externalPlace.MatchString(text) || policyWork.MatchString(text) {
-			return repositoryActor.MatchString(text) && observation.MatchString(text)
+		if externalPlace.MatchString(text) || coordinationOutcome.MatchString(text) {
+			if repositoryBehavior.MatchString(text) {
+				return true
+			}
+			continue
 		}
-		return true
-	})
+		hasTarget := slices.ContainsFunc(c.TouchedPaths, func(name string) bool { return strings.Contains(text, name) })
+		if checkoutDiff.MatchString(text) ||
+			observation.MatchString(text) && (hasTarget || repositoryActor.MatchString(text) || !policyWork.MatchString(text)) {
+			return true
+		}
+	}
+	return false
 }
 
 func validate(value any, limit int, checkout *os.Root) (plan, []int, error) {
@@ -156,13 +188,21 @@ func validate(value any, limit int, checkout *os.Root) (plan, []int, error) {
 	if !ok || !listOK || len(objects.Fields) != 1 {
 		return draft, nil, fmt.Errorf("expected an object with a slices array")
 	}
+	targets := make([][]sliceTarget, len(draft.Slices))
 	for i, c := range draft.Slices {
 		object, _ := list[i].(*pyjson.Object)
 		if err := validateContract(c, object); err != nil {
 			return draft, nil, fmt.Errorf("slice %d: %w", i+1, err)
 		}
+		for _, name := range c.TouchedPaths {
+			target, err := resolveTarget(checkout, name)
+			if err != nil {
+				return draft, nil, fmt.Errorf("slice %d: invalid touched_paths entry %q: %w", i+1, name, err)
+			}
+			targets[i] = append(targets[i], target)
+		}
 	}
-	order, err := dependencyOrder(draft.Slices, checkout)
+	order, err := dependencyOrder(draft.Slices, targets, foldedCheckout(checkout))
 	return draft, order, err
 }
 
@@ -173,8 +213,8 @@ func validateContract(c contract, object *pyjson.Object) error {
 	if _, ok := object.Get("goal").(string); !ok {
 		return fmt.Errorf("expected a slice object with title and goal")
 	}
-	if !scopedTitle.MatchString(c.Title) || !nonblank(c.Goal) {
-		return fmt.Errorf("expected a [scope] title and a non-empty goal")
+	if !scopedTitle.MatchString(c.Title) || !contractText(c.Title) || !contractText(c.Goal) {
+		return fmt.Errorf("expected a [scope] title and a non-empty goal without terminal controls")
 	}
 	lists := []struct {
 		name  string
@@ -184,12 +224,9 @@ func validateContract(c contract, object *pyjson.Object) error {
 		{"done_when", c.DoneWhen}, {"not_done_if", c.NotDoneIf}, {"required_verification", c.RequiredVerification},
 	}
 	for _, list := range lists {
-		if _, ok := object.Get(list.name).([]any); !ok || len(list.items) == 0 || slices.ContainsFunc(list.items, func(text string) bool { return !nonblank(text) }) {
-			return fmt.Errorf("%s must contain non-empty strings", list.name)
+		if _, ok := object.Get(list.name).([]any); !ok || len(list.items) == 0 || slices.ContainsFunc(list.items, func(text string) bool { return !contractText(text) }) {
+			return fmt.Errorf("%s must contain non-empty strings without terminal controls", list.name)
 		}
-	}
-	if slices.ContainsFunc(c.TouchedPaths, func(name string) bool { return !validPath(name) }) {
-		return fmt.Errorf("touched_paths must be clean repository-relative paths outside .git")
 	}
 	if slices.ContainsFunc(c.RequiredVerification, func(text string) bool { return !validVerification(text) }) {
 		return fmt.Errorf("required_verification must identify concrete local commands or observable worktree checks")
@@ -210,7 +247,7 @@ func validateContract(c contract, object *pyjson.Object) error {
 		}
 	}
 	for _, check := range c.BeforeMergeChecks {
-		if !nonblank(check.Check) || !nonblank(check.Owner) || !nonblank(check.Timing) {
+		if !contractText(check.Check) || !contractText(check.Owner) || !contractText(check.Timing) {
 			return fmt.Errorf("before_merge_checks require a check, owner and timing")
 		}
 	}
@@ -234,7 +271,7 @@ func exactKeys(object *pyjson.Object, expected ...string) bool {
 	})
 }
 
-func dependencyOrder(contracts []contract, checkout *os.Root) ([]int, error) {
+func dependencyOrder(contracts []contract, targets [][]sliceTarget, caseInsensitive bool) ([]int, error) {
 	// At most five contracts. Propagate reachability while visiting each
 	// upstream slice so the same traversal orders and validates the batch.
 	reachable := make([][]bool, len(contracts))
@@ -276,46 +313,19 @@ func dependencyOrder(contracts []contract, checkout *os.Root) ([]int, error) {
 			return nil, err
 		}
 	}
-	caseInsensitive := foldedCheckout(checkout)
-	for i, left := range contracts {
+	for i, left := range targets {
 		for j := range i {
 			if reachable[i][j] || reachable[j][i] {
 				continue
 			}
-			for _, a := range left.TouchedPaths {
-				for _, b := range contracts[j].TouchedPaths {
-					if pathsOverlap(a, b, caseInsensitive, checkout) {
-						return nil, fmt.Errorf("unordered slices %d and %d have overlapping paths %q and %q", j+1, i+1, b, a)
+			for _, a := range left {
+				for _, b := range targets[j] {
+					if pathsOverlap(a, b, caseInsensitive) {
+						return nil, fmt.Errorf("unordered slices %d and %d have overlapping paths %q and %q", j+1, i+1, b.name, a.name)
 					}
 				}
 			}
 		}
 	}
 	return order, nil
-}
-
-func pathsOverlap(a, b string, fold bool, checkout *os.Root) bool {
-	leftParts, rightParts := strings.Split(a, "/"), strings.Split(b, "/")
-	shared := min(len(leftParts), len(rightParts))
-	matching := true
-	for i := range shared {
-		if leftParts[i] != rightParts[i] && (!fold || !strings.EqualFold(leftParts[i], rightParts[i])) {
-			matching = false
-			break
-		}
-	}
-	if matching {
-		return true
-	}
-	left, leftErr := checkout.Stat(strings.Join(leftParts[:shared], "/"))
-	right, rightErr := checkout.Stat(strings.Join(rightParts[:shared], "/"))
-	return leftErr == nil && rightErr == nil && os.SameFile(left, right)
-}
-
-func foldedCheckout(checkout *os.Root) bool {
-	// .git exists in a configured checkout, including linked worktrees.
-	// Stat both spellings to observe the filesystem's actual lookup behavior.
-	dotGit, err := checkout.Lstat(".git")
-	upper, upperErr := checkout.Lstat(".GIT")
-	return err == nil && upperErr == nil && os.SameFile(dotGit, upper)
 }

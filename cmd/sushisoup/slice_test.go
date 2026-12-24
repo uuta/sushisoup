@@ -28,7 +28,7 @@ func TestSliceCLI(t *testing.T) {
 	parent, err := filepath.Abs("../../tmp")
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(parent, 0700))
-	dir, err := os.MkdirTemp(parent, "slice-cli-")
+	dir, err := os.MkdirTemp(parent, ".slice-cli-")
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, os.RemoveAll(dir)) })
 	checkout, home, bin := filepath.Join(dir, "base"), filepath.Join(dir, "home"), filepath.Join(dir, "bin")
@@ -44,8 +44,11 @@ func TestSliceCLI(t *testing.T) {
 		return string(out)
 	}
 	git("init", "-q")
-	require.NoError(t, os.WriteFile(filepath.Join(checkout, "base.go"), []byte("package base\n"), 0600))
-	git("add", "base.go")
+	require.NoError(t, os.WriteFile(filepath.Join(checkout, "base.go"), []byte("package base\n\nfunc summarySourceFixture() {}\n"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "outside.txt"), []byte("unrelatedSourceFixture"), 0600))
+	require.NoError(t, os.Symlink(filepath.Join(dir, "outside.txt"), filepath.Join(checkout, "outside-link")))
+	require.NoError(t, os.WriteFile(filepath.Join(checkout, "base_test.go"), []byte("package base\n\nfunc summaryTestFixture() {}\n"), 0600))
+	git("add", "base.go", "base_test.go", "outside-link")
 	git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "initial")
 	write := func(path, text string, mode os.FileMode) {
 		t.Helper()
@@ -71,7 +74,9 @@ case " $* " in *'features.shell_tool=false'*'features.view_image=false'*'mcp_ser
 [ -z "$(cat %q 2>/dev/null || true)" ]
 if (printf unexpected > %q) 2>/dev/null; then exit 11; fi
 prompt=$(cat)
-case "$prompt" in *base.go*) ;; *) exit 12;; esac
+case "$prompt" in *base.go*summarySourceFixture*) ;; *) exit 12;; esac
+case "$prompt" in *summaryTestFixture*) ;; *) exit 17;; esac
+case "$prompt" in *unrelatedSourceFixture*|*uncommittedSourceFixture*) exit 16;; esac
 if printf '%%s' "$prompt" | grep -q 'invalid-plan-fixture'; then
   printf '%%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"slices\":[]}"}}' '{"type":"turn.completed"}'
   exit 0
@@ -115,6 +120,8 @@ case "$1 $2 ${3:-}" in
   *) exit 15 ;;
 esac
 `, calls), 0700)
+	sakanaStarted := filepath.Join(dir, "sakana-started")
+	write(filepath.Join(bin, "sakana"), "#!/bin/sh\ntouch "+strconv.Quote(sakanaStarted)+"\n", 0700)
 	load := fixtureLoader(home, runtimeenv.FileKey+"="+envFile, "PATH="+bin+":"+os.Getenv("PATH"))
 	base := []string{"slice", "--repo", "owner/repo", "--engine", "codex", "--model", "fixture", "--effort", "low"}
 	invoke := func(args ...string) (int, string, string) {
@@ -129,6 +136,9 @@ esac
 	t.Chdir(caller)
 
 	git("config", "core.fsmonitor", hook)
+	committedSource, err := os.ReadFile(filepath.Join(checkout, "base.go"))
+	require.NoError(t, err)
+	write(filepath.Join(checkout, "base.go"), string(committedSource)+"// uncommittedSourceFixture\n", 0600)
 	code, out, diag := invoke("--goal", "Show a summary", "--dry-run")
 	require.NoFileExists(t, hook+".called")
 	git("config", "--unset", "core.fsmonitor")
@@ -136,12 +146,21 @@ esac
 	require.Contains(t, out, "## Required verification")
 	require.Less(t, strings.Index(out, "# [core]"), strings.Index(out, "# [cli]"))
 	require.NoFileExists(t, calls)
+	require.Equal(t, " M base.go\n", git("status", "--porcelain", "--untracked-files=all"))
+	write(filepath.Join(checkout, "base.go"), string(committedSource), 0600)
 	require.Empty(t, git("status", "--porcelain", "--untracked-files=all"))
 
 	code, out, diag = invoke("--create", "--goal", "invalid-plan-fixture")
 	require.Equal(t, 1, code, diag)
 	require.Empty(t, out)
 	require.Contains(t, diag, "expected 1–3 slices")
+	require.NoFileExists(t, calls)
+
+	code, out, diag = invoke("--engine", "sakana", "--goal", "Show a summary", "--create")
+	require.Equal(t, 1, code, diag)
+	require.Empty(t, out)
+	require.Contains(t, diag, "cannot isolate Sakana file reads")
+	require.NoFileExists(t, sakanaStarted)
 	require.NoFileExists(t, calls)
 
 	code, out, diag = invoke("--create", "--from-issue", "7", "--parent", "9")

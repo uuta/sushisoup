@@ -22,13 +22,16 @@ type PlanOptions struct {
 }
 
 // planningInvocation stages only the schema and provider state in private
-// scratch. The checkout is supplied independently as a tracked path inventory.
+// scratch. The checkout is supplied independently as committed source excerpts and a tracked path inventory.
 type planningInvocation struct {
 	directory string
 	inputs    []string
 }
 
 func (r *Runner) Plan(p PlanOptions) (any, error) {
+	if p.Engine == "sakana" {
+		return nil, errors.New("slice planning cannot isolate Sakana file reads; select a different PM engine or override the model triple")
+	}
 	parent, err := filepath.EvalSymlinks("/tmp")
 	if err != nil {
 		return nil, err
@@ -134,8 +137,6 @@ func (r *Runner) Plan(p PlanOptions) (any, error) {
 			}
 			planning.inputs = append(planning.inputs, input)
 		}
-		fallthrough
-	case "sakana":
 		p.Prompt += "\n\nReturn only JSON matching this schema:\n" + string(p.Schema)
 	}
 	lookup := func(name string) (string, bool) {

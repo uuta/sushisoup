@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -134,11 +135,11 @@ const addSubIssue = `mutation($parent: ID!, $child: ID!) {
 
 func render(c contract, dependency func(int) string) string {
 	var body strings.Builder
-	fmt.Fprintf(&body, "## Goal\n\n%s\n\n", c.Goal)
+	fmt.Fprintf(&body, "## Goal\n\n%s\n\n", markdownText(c.Goal))
 	section := func(heading string, items []string) {
 		fmt.Fprintf(&body, "## %s\n\n", heading)
 		for _, item := range items {
-			fmt.Fprintf(&body, "- %s\n", strings.ReplaceAll(strings.TrimSpace(item), "\n", "\n  "))
+			fmt.Fprintf(&body, "- %s\n", strings.ReplaceAll(markdownText(item), "\n", "\n  "))
 		}
 		body.WriteString("\n")
 	}
@@ -162,6 +163,30 @@ func render(c contract, dependency func(int) string) string {
 	if len(dependencies) == 0 {
 		dependencies = append(dependencies, "None.")
 	}
-	section("Dependencies", dependencies)
+	body.WriteString("## Dependencies\n\n")
+	for _, ref := range dependencies {
+		fmt.Fprintf(&body, "- %s\n", ref)
+	}
+	body.WriteString("\n")
 	return body.String()
+}
+
+// Model fields are text. Keep Markdown block markers inside the field and
+// preserve inline command formatting. Only the renderer emits headings and links.
+var markdownBlock = regexp.MustCompile(`^(?:[#>+=~-]|\x60{3,}|\*|[0-9]{1,9}[.)][ \t])`)
+var markdownHTML = strings.NewReplacer("\\", "\\\\", "<", "\\<", ">", "\\>", "&", "\\&")
+
+func markdownText(text string) string {
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	for i, raw := range lines {
+		line := strings.TrimSpace(raw)
+		escaped := markdownHTML.Replace(line)
+		if marker := markdownBlock.FindStringIndex(line); marker != nil && !strings.HasPrefix(line, ">") {
+			// Put the escape at the punctuation after a numeric list marker.
+			at := strings.IndexAny(line[:marker[1]], "#>+=~-*`.)")
+			escaped = escaped[:at] + "\\" + escaped[at:]
+		}
+		lines[i] = escaped
+	}
+	return strings.Join(lines, "\n")
 }

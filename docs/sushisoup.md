@@ -50,11 +50,15 @@ an uncertain writer.
   Otherwise the command reads the PM override from PostgreSQL when configured
   and falls back to the built-in PM defaults when there is no override.
 
-Planning uses a tracked-path inventory from the configured checkout and one
-structured model invocation in external temporary scratch. The OS sandbox
+Planning gives the model tracked paths and bounded excerpts from committed
+source and tests in the configured checkout. It runs one structured invocation
+in external temporary scratch. The OS sandbox
 requires Linux `unshare` and `bwrap` or macOS `sandbox-exec`. Codex planning keeps
 its login in isolated provider state and disables model-directed shell and
-file tools, web search, and connected tools. The command validates each
+file tools, web search, and connected tools. Slice planning refuses Sakana
+because its headless file reads cannot be scoped to these inputs. A Sakana PM
+setting can be overridden for this command with a supported model triple.
+The command validates each
 contract and the full dependency graph before preview or publication.
 Required verification must be obtainable in a worktree. Unordered slices
 must have disjoint target paths.

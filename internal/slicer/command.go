@@ -250,8 +250,8 @@ func output(w io.Writer, asJSON bool, draft plan, order, created []int) error {
 	}
 	for _, index := range order {
 		c := draft.Slices[index]
-		body := render(c, func(dep int) string { return draft.Slices[dep].Title })
-		if _, err := fmt.Fprintf(w, "# %s\n\n%s\n", c.Title, body); err != nil {
+		body := render(c, func(dep int) string { return markdownText(draft.Slices[dep].Title) })
+		if _, err := fmt.Fprintf(w, "# %s\n\n%s\n", markdownText(c.Title), body); err != nil {
 			return err
 		}
 	}

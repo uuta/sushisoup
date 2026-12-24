@@ -48,6 +48,11 @@ func TestContractValidation(t *testing.T) {
 		{"empty check", func(c *contract) { c.RequiredVerification = []string{" "} }, "required_verification"},
 		{"vague check", func(c *contract) { c.RequiredVerification = []string{"Verify that everything works"} }, "required_verification"},
 		{"hosted CI command", func(c *contract) { c.RequiredVerification = []string{"`gh pr checks 123`"} }, "required_verification"},
+		{"external CI URL", func(c *contract) { c.RequiredVerification = []string{"curl -fsS https://ci.example.com/builds/latest"} }, "required_verification"},
+		{"CI URL variable", func(c *contract) { c.RequiredVerification = []string{"`curl -fsS \"$CI_URL\"`"} }, "required_verification"},
+		{"implicit remote fetch", func(c *contract) { c.RequiredVerification = []string{"wget -q \"$BUILD_SERVER\""} }, "required_verification"},
+		{"local file predicate", func(c *contract) { c.RequiredVerification = []string{"test -f cmd/run.go"} }, ""},
+		{"local server", func(c *contract) { c.RequiredVerification = []string{"curl -fsS http://127.0.0.1:3000/health"} }, ""},
 		{"hosted CI manual", func(c *contract) { c.RequiredVerification = []string{"Verify `review.yml` passes in GitHub Actions"} }, "required_verification"},
 		{"temporary evidence", func(c *contract) { c.RequiredVerification = []string{"cat tmp/evidence.txt"} }, "required_verification"},
 		{"merge owner", func(c *contract) { c.BeforeMergeChecks = []mergeCheck{{Check: "Canary", Timing: "After CI"}} }, "owner and timing"},
@@ -60,6 +65,21 @@ func TestContractValidation(t *testing.T) {
 			c.InScope = []string{"Use cmd/run.go as reading material"}
 			c.DoneWhen = []string{"The decision is recorded in an issue comment"}
 		}, "reviewable repository change"},
+		{"agreement alone", func(c *contract) {
+			c.Title = "[approval] Establish approval rules"
+			c.Goal = "Establish the policy from cmd/run.go"
+			c.InScope = []string{"Use cmd/run.go to establish when to require approval"}
+			c.DoneWhen = []string{"Stakeholders agree when approval is required"}
+		}, "reviewable repository change"},
+		{"comment alone with nominal path", func(c *contract) {
+			c.Title = "[approval] Establish approval rules"
+			c.Goal = "Research approval rules"
+			c.InScope = []string{"Use cmd/run.go to establish approval requirements"}
+			c.DoneWhen = []string{"An issue comment records the approval requirements for the CLI"}
+		}, "reviewable repository change"},
+		{"terminal control in goal", func(c *contract) { c.Goal += "\x1b[2J" }, "terminal controls"},
+		{"terminal control in title", func(c *contract) { c.Title += "\u009b2J" }, "terminal controls"},
+		{"terminal control in list", func(c *contract) { c.OutOfScope = []string{"text\roverwrite"} }, "terminal controls"},
 		{"ordinary edit language", func(c *contract) {
 			c.Title = "[cli] Teach the parser about aliases"
 			c.Goal = "Teach cmd/run.go to recognize aliases"
@@ -110,13 +130,59 @@ func TestDependencyValidation(t *testing.T) {
 	c.DependsOn = []int{2}
 	_, err = validateFixture(t, checkout, 3, a, b, c)
 	require.ErrorContains(t, err, "invalid dependency")
-	require.True(t, pathsOverlap("cmd/Runner.go", "CMD/runner.go", true, checkout))
-	require.False(t, pathsOverlap("cmd/Runner.go", "CMD/runner.go", false, checkout))
-	require.True(t, pathsOverlap("cmd", "cmd/runner.go", false, checkout))
-	// Existing spellings resolving to the same filesystem entry conflict.
-	require.NoError(t, os.WriteFile(filepath.Join(checkout.Name(), "runner.go"), nil, 0600))
-	require.NoError(t, os.Symlink("runner.go", filepath.Join(checkout.Name(), "alias.go")))
-	require.True(t, pathsOverlap("runner.go", "alias.go", false, checkout))
+	aTarget := sliceTarget{resolved: "cmd/Runner.go"}
+	bTarget := sliceTarget{resolved: "CMD/runner.go"}
+	require.True(t, pathsOverlap(aTarget, bTarget, true))
+	require.False(t, pathsOverlap(aTarget, bTarget, false))
+	require.True(t, pathsOverlap(sliceTarget{resolved: "cmd"}, aTarget, false))
+}
+
+func TestResolvedTargets(t *testing.T) {
+	checkout, err := os.OpenRoot(t.TempDir())
+	require.NoError(t, err)
+	defer checkout.Close()
+	require.NoError(t, checkout.MkdirAll("internal/pkg", 0700))
+	require.NoError(t, checkout.Mkdir(".git", 0700))
+	require.NoError(t, checkout.WriteFile("internal/pkg/handler.go", nil, 0600))
+	require.NoError(t, checkout.Symlink("internal/pkg", "alias"))
+	require.NoError(t, checkout.Symlink(filepath.Join(checkout.Name(), "internal/pkg"), "absolute-alias"))
+	require.NoError(t, checkout.Symlink(t.TempDir(), "external"))
+	require.NoError(t, checkout.Symlink(".git", "metadata"))
+	require.NoError(t, checkout.Symlink("cycle", "cycle"))
+	for _, name := range []string{"external/new.go", "metadata/config", "cycle/file"} {
+		c := fixtureContract()
+		c.TouchedPaths = []string{name}
+		_, err := validateFixture(t, checkout, 3, c)
+		require.ErrorContains(t, err, "touched_paths", name)
+	}
+	for _, names := range [][2]string{
+		{"alias/handler.go", "internal/pkg/handler.go"},
+		{"alias", "internal/pkg/handler.go"},
+		{"alias/new.go", "internal/pkg/new.go"},
+		{"absolute-alias/handler.go", "internal/pkg/handler.go"},
+	} {
+		a, b := fixtureContract(), fixtureContract()
+		a.TouchedPaths, b.TouchedPaths = []string{names[0]}, []string{names[1]}
+		_, err := validateFixture(t, checkout, 3, a, b)
+		require.ErrorContains(t, err, "overlapping paths", names)
+		a.DependsOn = []int{1}
+		order, err := validateFixture(t, checkout, 3, a, b)
+		require.NoError(t, err)
+		require.Equal(t, []int{1, 0}, order)
+	}
+}
+
+func TestMarkdownSectionBoundaries(t *testing.T) {
+	c := fixtureContract()
+	c.Goal = "Present the result\n```lang\n## Fake heading\n<!-- hidden"
+	c.InScope = []string{"Details\n~~~bad\n## Fake scope"}
+	c.RequiredVerification = []string{"`test -f cmd/run.go`"}
+	c.DependsOn = []int{0}
+	body := render(c, func(int) string { return "#101" })
+	require.Contains(t, body, "\\```lang\n\\## Fake heading\n\\<!-- hidden")
+	require.Contains(t, body, "\\~~~bad\n  \\## Fake scope")
+	require.Contains(t, body, "\n## Required verification\n\n- `test -f cmd/run.go`")
+	require.True(t, strings.HasSuffix(body, "\n## Dependencies\n\n- #101\n\n"), "%s", body)
 }
 
 func TestPartialPublication(t *testing.T) {
