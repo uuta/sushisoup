@@ -221,30 +221,38 @@ func planningSandboxArgv(o Options, argv []string, scratch, platform, sandbox st
 	if o.Engine == "agy" {
 		profile += `(allow file-write* (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))`
 	}
-	home, _ := o.LookupEnv("HOME")
-	explicit, _ := o.LookupEnv(runtimeenv.FileKey)
-	secrets, err := runtimeEnvCandidates(o, home, true, explicit)
+	profile, err = o.maskPlanningSecrets(profile)
 	if err != nil {
-		return nil, sandboxUnavailable(o.Engine)
+		return nil, err
+	}
+	return append([]string{sandbox, "-p", profile}, argv...), nil
+}
+
+func (o Options) maskPlanningSecrets(profile string) (string, error) {
+	home, hasHome := o.LookupEnv("HOME")
+	explicit, _ := o.LookupEnv(runtimeenv.FileKey)
+	secrets, err := runtimeEnvCandidates(o, home, hasHome, explicit)
+	if err != nil {
+		return "", sandboxUnavailable(o.Engine)
 	}
 	if identity := o.RuntimeEnvFile; identity != nil {
 		if identity.Path == "" {
-			return nil, sandboxUnavailable(o.Engine)
+			return "", sandboxUnavailable(o.Engine)
 		}
 		secrets = append(secrets, identity.Path)
 	}
 	for _, secret := range secrets {
 		quoted, err := pyjson.Encode(secret, pyjson.ASCII)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 		profile += fmt.Sprintf("(deny file-read* (literal %s))", quoted)
 	}
 	profile, err = o.maskCompetitionCredentials(profile)
 	if err != nil {
-		return nil, sandboxUnavailable(o.Engine)
+		return "", sandboxUnavailable(o.Engine)
 	}
-	return append([]string{sandbox, "-p", profile}, argv...), nil
+	return profile, nil
 }
 
 const opencodePlanningConfig = `{"update":"disable","agents":{"sushisoup-review":{"mode":"primary","permissions":[{"action":"*","resource":"*","effect":"deny"}]}}}`
