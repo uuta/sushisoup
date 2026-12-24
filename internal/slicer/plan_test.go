@@ -71,6 +71,34 @@ func TestContractValidation(t *testing.T) {
 		{"manual local inspection", func(c *contract) {
 			c.RequiredVerification = []string{"Open `cmd/run.go` and confirm failure returns exit code 1."}
 		}, ""},
+		{"worktree test with setup instructions", func(c *contract) {
+			c.RequiredVerification = []string{"With disposable PostgreSQL configured per `docs/testing.md`, run `go test ./internal/store -run '^TestWorktreeCleanupWithGit$/^event_commit_failure$' -count=1 -v` and confirm the named subtest reports PASS without being skipped."}
+		}, ""},
+		{"local manual documentation check", func(c *contract) {
+			c.RequiredVerification = []string{"Open `docs/sushisoup.md` and confirm it explains the database-wide scope."}
+		}, ""},
+		{"local manual diff check", func(c *contract) {
+			c.RequiredVerification = []string{"Inspect the slice diff for `app/db/README.md` and confirm that the active paragraph gives the three-round cap and the exact exhaustion reason."}
+		}, ""},
+		{"vague manual expectation", func(c *contract) {
+			c.RequiredVerification = []string{"Open `docs/sushisoup.md` and confirm it works."}
+		}, "required_verification"},
+		{"documentation deliverable", func(c *contract) {
+			c.Goal = "Update the database operator guide with the repair cap"
+			c.TouchedPaths = []string{"app/db/README.md"}
+			c.InScope = []string{"Document the current repair and exhaustion rules"}
+			c.DoneWhen = []string{"The active paragraph in app/db/README.md gives the three-round cap and the exact exhaustion reason."}
+		}, ""},
+		{"inspection with a named target", func(c *contract) {
+			c.Goal = "Read app/db/README.md"
+			c.TouchedPaths = []string{"app/db/README.md"}
+			c.DoneWhen = []string{"The paragraph in app/db/README.md is inspected."}
+		}, "reviewable repository change"},
+		{"abstract policy outcome", func(c *contract) {
+			c.Goal = "Establish approval requirements"
+			c.TouchedPaths = []string{"docs/approval.md"}
+			c.DoneWhen = []string{"The approval policy appears."}
+		}, "reviewable repository change"},
 		{"policy with reading material", func(c *contract) {
 			c.Title = "[policy] Clarify issue rules"
 			c.Goal = "Read cmd/run.go to decide whether to require approval"

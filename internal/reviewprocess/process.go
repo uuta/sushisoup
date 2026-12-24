@@ -976,6 +976,12 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 	if err != nil {
 		return nil, unavailable
 	}
+	launchProgram := program
+	if o.planning != nil {
+		// A provider shim may dispatch by its invocation name. Keep the
+		// resolved executable for mount checks and use the selected alias to run it.
+		launchProgram = argv[0]
+	}
 
 	modelHome := home
 	if home != "" && !filepath.IsAbs(home) {
@@ -1422,7 +1428,7 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 			args = append(args, strconv.Itoa(len(paths)))
 			args = append(args, paths...)
 		}
-		return append(args, program)
+		return append(args, launchProgram)
 	}
 	hostMounts, err := readHostMounts()
 	if err != nil {
@@ -1484,6 +1490,12 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 		}
 		if !sandboxPathIdentitiesClear(worktree, &tmpInfo, requiredIdentityPaths, search) {
 			return false
+		}
+		if launchProgram != program {
+			current, err := sandboxMountSource(launchProgram, false)
+			if err != nil || current != program {
+				return false
+			}
 		}
 		if configuredPath != "" {
 			current, err := os.Stat(configuredPath)

@@ -64,8 +64,16 @@ func TestSliceCLI(t *testing.T) {
 	write(envFile, "SUSHISOUP_DATABASE_URL=postgres://fixture-secret\n", 0600)
 	require.NoError(t, os.Mkdir(filepath.Join(home, ".codex"), 0700))
 	write(filepath.Join(home, ".codex/auth.json"), "fake-login", 0600)
-	write(filepath.Join(bin, "codex"), fmt.Sprintf(`#!/bin/sh
+	write(filepath.Join(bin, "multicall"), fmt.Sprintf(`#!/bin/sh
 set -eu
+[ "${0##*/}" = codex ]
+# Feature keys from the Codex rust-v0.175.0 registry.
+for arg do
+  case "$arg" in
+    features.shell_tool=*|features.view_image=*|features.apps=*|features.plugins=*|features.multi_agent=*|features.browser_use=*|features.in_app_browser=*|features.image_generation=*) ;;
+    features.*) exit 18 ;;
+  esac
+done
 case " $* " in *'features.shell_tool=false'*'features.view_image=false'*'mcp_servers={}'*) ;; *) exit 10;; esac
 [ -n "$CODEX_HOME" ] && [ "$CODEX_HOME" != "$HOME/.codex" ]
 [ -r "$PWD/schema.json" ]
@@ -86,6 +94,7 @@ cat <<'OUTPUT'
 {"type":"turn.completed"}
 OUTPUT
 `, envFile, filepath.Join(checkout, "unexpected")), 0700)
+	require.NoError(t, os.Symlink("multicall", filepath.Join(bin, "codex")))
 	write(filepath.Join(bin, "gh"), fmt.Sprintf(`#!/bin/sh
 set -eu
 log=%q

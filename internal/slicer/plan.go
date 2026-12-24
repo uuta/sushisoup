@@ -48,6 +48,7 @@ const observationWords = `expect(?:ed|s)?|shows?|returns?|contains?|reports?|ren
 
 var observation = regexp.MustCompile(`(?i)\b(?:` + observationWords + `)\b`)
 var vagueTarget = regexp.MustCompile(`(?i)^(?:verify|confirm|check|test|ensure|run|inspect)\s+(?:that\s+)?(?:everything|it|the changes?|the feature|the implementation|tests?|all tests|correctness)\s*(?:works?|passes?|correctly|as expected)?[.!]?$`)
+var expectationClause = regexp.MustCompile(`(?i)\band\s+(?:confirm|verify|check|ensure)\s+(?:that\s+)?`)
 var proseCheck = regexp.MustCompile(`(?i)^(?:verify|confirm|ensure|inspect|check|open|review|test|run|look)\b`)
 var researchText = regexp.MustCompile(`(?i)\b(?:as (?:reading material|reference|background)|for (?:reference|review|inspection)|(?:reading|inspection|review|assessment) of|whether (?:to|we|the)|(?:findings|recommendations) (?:from|are|in)|existing (?:behavior|policy) only)\b`)
 var externalPlace = regexp.MustCompile(`(?i)\b(?:issue (?:comments?|body|description|thread)|(?:github|issue|pr|pull request) comments?|slack|meeting|discussion)\b`)
@@ -56,7 +57,8 @@ const repositoryActors = `CLI|parser|handler|renderer|command|function|component
 
 var repositoryActor = regexp.MustCompile(`(?i)\b(?:` + repositoryActors + `)\b`)
 var repositoryBehavior = regexp.MustCompile(`(?i)\b(?:` + repositoryActors + `)\s+(?:(?:now|always|only|also|correctly)\s+)?(?:` + observationWords + `)\b`)
-var policyWork = regexp.MustCompile(`(?i)\b(?:investigat\w*|clarif\w*|decid\w*|decision|recommend\w*|audit|research\w*|discuss\w*|determin\w*|proposal|policy|specification|assess\w*)\b`)
+var investigation = regexp.MustCompile(`(?i)\b(?:investigat\w*|clarif\w*|decid\w*|decision|recommend\w*|audit|research\w*|discuss\w*|determin\w*|proposal|assess\w*)\b`)
+var policySubject = regexp.MustCompile(`(?i)\b(?:policy|specification)\b`)
 var readOnlyWork = regexp.MustCompile(`(?i)^(?:only\s+)?(?:read|inspect|review|study|audit|investigate|research|analy[sz]e|discuss|decide|recommend|determine|clarify|assess|survey|collect|summarize)\b`)
 var noRepoChange = regexp.MustCompile(`(?i)\b(?:no (?:code|source|repo(?:sitory)?|file|worktree) (?:changes?|edits?|diff)|without (?:any )?(?:code|source|repo(?:sitory)?|file) (?:changes?|edits?)|(?:checkout|worktree|repository|code|source) (?:stays?|remains?) unchanged)\b`)
 var coordinationOutcome = regexp.MustCompile(`(?i)\b(?:stakeholders?|consensus|agreement|agree(?:s|d)?|sign[ -]?off|approval decision|meeting|slack|recommendation|written decision|decision (?:is|has been) (?:recorded|made))\b`)
@@ -115,7 +117,17 @@ func validVerification(text string) bool {
 	if concrete {
 		return true
 	}
-	// Manual checks need both an identifiable local target and an expected observation.
+	// A manual check can identify a local target and state the expected
+	// observation in a separate clause without using a specific result verb.
+	if clause := expectationClause.FindStringIndex(text); clause != nil && proseCheck.MatchString(text) {
+		expected := strings.TrimSpace(text[clause[1]:])
+		if vagueTarget.MatchString("verify " + expected) {
+			return false
+		}
+		if nonblank(expected) && (localAddress || strings.ContainsAny(text[:clause[0]], "`/")) {
+			return true
+		}
+	}
 	return observation.MatchString(text) && (localAddress || strings.ContainsAny(text, "`/"))
 }
 
@@ -156,6 +168,7 @@ func implementation(c contract) bool {
 	}
 	// Reading a listed file only informs a decision. Require an acceptance
 	// condition that describes the resulting checkout or software behavior.
+	inspectionGoal := readOnlyWork.MatchString(strings.TrimSpace(c.Goal))
 	for _, outcome := range c.DoneWhen {
 		text := strings.TrimSpace(outcome)
 		if readOnlyWork.MatchString(text) || researchText.MatchString(text) {
@@ -167,9 +180,21 @@ func implementation(c contract) bool {
 			}
 			continue
 		}
-		hasTarget := slices.ContainsFunc(c.TouchedPaths, func(name string) bool { return strings.Contains(text, name) })
-		if checkoutDiff.MatchString(text) ||
-			observation.MatchString(text) && (hasTarget || repositoryActor.MatchString(text) || !policyWork.MatchString(text)) {
+		investigative := investigation.MatchString(text)
+		policyOnly := investigative || policySubject.MatchString(text)
+		hasTarget := false
+		targetOutcome := false
+		for _, name := range c.TouchedPaths {
+			_, detail, found := strings.Cut(text, name)
+			if found {
+				hasTarget = true
+				// A condition naming a changed file can describe its content
+				// directly, independently of the choice of result verb.
+				targetOutcome = targetOutcome || strings.ContainsAny(strings.TrimLeft(detail, "` :"), " \t")
+			}
+		}
+		if checkoutDiff.MatchString(text) || targetOutcome && !investigative && !inspectionGoal ||
+			observation.MatchString(text) && (hasTarget || repositoryActor.MatchString(text) || !policyOnly) {
 			return true
 		}
 	}

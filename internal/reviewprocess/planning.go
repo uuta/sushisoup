@@ -83,7 +83,7 @@ func (r *Runner) Plan(p PlanOptions) (any, error) {
 			"-c", "model_reasoning_effort=" + strconv.Quote(p.Effort),
 			"-c", "features.shell_tool=false", "-c", "features.view_image=false",
 			"-c", "features.apps=false", "-c", "features.plugins=false",
-			"-c", "features.multi_agent=false", "-c", "features.config_tools=false",
+			"-c", "features.multi_agent=false",
 			"-c", "features.browser_use=false", "-c", "features.in_app_browser=false",
 			"-c", "features.image_generation=false", "-c", "mcp_servers={}",
 			"-c", `web_search="disabled"`, "--output-schema", schemaPath, "-"}
