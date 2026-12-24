@@ -55,6 +55,7 @@ type Code string
 const (
 	CodeBudgetExhausted                    Code = "budget_exhausted"
 	CodeCancelled                          Code = "cancelled"
+	CodeCodexReadOnlySandboxUnavailable    Code = "codex_read_only_sandbox_unavailable"
 	CodeClaudeReadOnlySandboxUnavailable   Code = "claude_read_only_sandbox_unavailable"
 	CodeDeadlineExceeded                   Code = "deadline_exceeded"
 	CodeDeadlineExceededBeforeStart        Code = "deadline_exceeded_before_start"

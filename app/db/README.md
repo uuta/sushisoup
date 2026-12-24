@@ -602,8 +602,9 @@ Migration 024 has a paired down migration and does not backfill history.
 attempt. PM and review calls persist their actual engine/model/effort, including
 failed attempts and review retries. Generation comes from the immutable PM step
 or candidate submission, never the current claim. Missing historical work
-records are not backfilled. Usage writes are best effort and cannot change the
-call outcome; a call without usage produces neither a row nor a new warning.
+records are not backfilled. Ordinary usage writes are best effort. Finite
+planning competition requires persisted usage for all three calls before
+completion.
 
 Codex fresh input subtracts cached input; Claude fresh input already excludes
 cache reads and writes. Only these normalized buckets are summed. Nullable
@@ -749,3 +750,21 @@ Sakana PM and review calls run only on Linux, with zero writable host mounts.
 Discovery and execution use `$HOME/.sakana`. Custom `SAKANA_HOME` is
 unsupported. See the [Supervisor checks](../../docs/sushisoup.md#sakana-code-for-pm-and-reviews)
 before applying this migration to the live database.
+
+
+## Finite planning challenger (migration 038)
+
+Migration 038 adds `pm.challenger` to the `model_role_settings` role constraint.
+`sushisoup doctor` expects schema version 38. The migration seeds zero catalog
+entries and overrides. The paired down migration fails while a challenger
+override exists. Reset `pm.challenger` before rolling back.
+
+The launcher reads both policies in one transaction and includes
+`challenger_policy` in the hashed planning input only for an explicitly
+configured challenger with a different engine or model. Pre-start retry copies
+the input, hash, and primary columns. The completed synthesis and
+`planning_competition` event commit together after all three usage records
+exist. Event payloads contain the step ID, both model triples, candidate
+summaries and touched paths, and final action. `run-evidence` exposes the events
+as `planning_events` for their recorded generation. Generations without a
+competition return an empty array.

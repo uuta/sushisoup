@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/uuta/sushisoup/internal/pathutil"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/runtimeenv"
 )
@@ -26,6 +28,7 @@ type PlanOptions struct {
 type planningInvocation struct {
 	directory string
 	inputs    []string
+	worktree  bool
 }
 
 func (r *Runner) Plan(p PlanOptions) (any, error) {
@@ -95,15 +98,8 @@ func (r *Runner) Plan(p PlanOptions) (any, error) {
 		if !filepath.IsAbs(codexHome) {
 			return nil, errors.New("slice planner requires an absolute CODEX_HOME")
 		}
-		auth, err := ReadArtifact(filepath.Join(codexHome, "auth.json"))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := planning.stageAuth(filepath.Join(codexHome, "auth.json"), "codex/auth.json"); err != nil {
 			return nil, errors.New("read Codex login for the isolated planner")
-		}
-		if err == nil {
-			if err := os.WriteFile(filepath.Join(scratch, "codex", "auth.json"), auth, 0600); err != nil {
-				return nil, err
-			}
-			planning.inputs = append(planning.inputs, "codex/auth.json")
 		}
 	case "claude":
 		argv = []string{"claude", "-p", "--model", p.Model, "--effort", p.Effort, "--output-format", "stream-json",
@@ -123,19 +119,8 @@ func (r *Runner) Plan(p PlanOptions) (any, error) {
 		if !filepath.IsAbs(dataHome) {
 			return nil, errors.New("slice planner requires an absolute XDG_DATA_HOME")
 		}
-		input := "data/opencode/auth.json"
-		auth, err := ReadArtifact(filepath.Join(dataHome, "opencode", "auth.json"))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := planning.stageAuth(filepath.Join(dataHome, "opencode", "auth.json"), "data/opencode/auth.json"); err != nil {
 			return nil, errors.New("read opencode login for the isolated planner")
-		}
-		if err == nil {
-			if err := os.MkdirAll(filepath.Dir(filepath.Join(scratch, input)), 0700); err != nil {
-				return nil, err
-			}
-			if err := os.WriteFile(filepath.Join(scratch, input), auth, 0600); err != nil {
-				return nil, err
-			}
-			planning.inputs = append(planning.inputs, input)
 		}
 		p.Prompt += "\n\nReturn only JSON matching this schema:\n" + string(p.Schema)
 	}
@@ -153,15 +138,92 @@ func (r *Runner) Plan(p PlanOptions) (any, error) {
 	})
 }
 
+func (p *planningInvocation) stageAuth(source, target string) error {
+	auth, err := ReadArtifact(source)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	dest := filepath.Join(p.directory, target)
+	if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(dest, auth, 0600); err != nil {
+		return err
+	}
+	p.inputs = append(p.inputs, target)
+	return nil
+}
+
+func (o Options) slicePlanning() bool { return o.planning != nil && !o.planning.worktree }
+
+func (o Options) competitionScratch() (*planningInvocation, error) {
+	dir, err := os.MkdirTemp("/tmp", "sushisoup-competition-")
+	if err != nil {
+		return nil, err
+	}
+	p := &planningInvocation{directory: dir, worktree: true}
+	home, _ := o.LookupEnv("HOME")
+	home = pathutil.Join(o.Worktree, home)
+	switch o.Engine {
+	case "codex":
+		codexHome, _ := o.LookupEnv("CODEX_HOME")
+		if codexHome == "" {
+			codexHome = filepath.Join(home, ".codex")
+		}
+		err = os.Mkdir(filepath.Join(dir, "codex"), 0700)
+		if err == nil {
+			err = p.stageAuth(pathutil.Join(o.Worktree, codexHome, "auth.json"), "codex/auth.json")
+		}
+	case "opencode":
+		// Headless opencode uses the runner's default data directory. Give
+		// this call its own writable history with just the login staged.
+		err = p.stageAuth(filepath.Join(home, ".local/share/opencode/auth.json"), "data/opencode/auth.json")
+	}
+	if err != nil {
+		os.RemoveAll(dir)
+		return nil, err
+	}
+	return p, nil
+}
+
+// The outer OS sandbox confines Codex and all of its commands. Its Linux
+// namespace disables nested user namespaces, so Codex must skip its inner
+// command sandbox. Only the competition path may change this argument.
+func competitionCodexArgs(argv []string) []string {
+	i := slices.Index(argv, "-s")
+	if i > 0 && i+1 < len(argv) && argv[i+1] == "read-only" {
+		argv = slices.Replace(argv, i, i+2, "-s", "danger-full-access",
+			"-c", "mcp_servers={}", "-c", "features.apps=false", "-c", "features.plugins=false")
+		argv = slices.Insert(argv, 1, "-a", "never")
+	}
+	return argv
+}
+
 func planningSandboxArgv(o Options, argv []string, scratch, platform, sandbox string) ([]string, error) {
 	if platform != "darwin" || sandbox == "" {
 		return nil, sandboxUnavailable(o.Engine)
+	}
+	scratch, err := pathutil.RealPath(scratch)
+	if err != nil {
+		return nil, sandboxUnavailable(o.Engine)
+	}
+	if o.PlanningCompetition {
+		worktree, err := pathutil.RealPath(o.Worktree)
+		if err != nil || inside(worktree, scratch) {
+			return nil, sandboxUnavailable(o.Engine)
+		}
 	}
 	quoted, err := pyjson.Encode(scratch, pyjson.ASCII)
 	if err != nil {
 		return nil, err
 	}
 	profile := `(version 1)(allow default)(deny file-write*)(allow file-write* (literal "/dev/null") (subpath ` + string(quoted) + `))`
+	if o.Engine == "claude" && o.PlanningCompetition {
+		profile += `(allow file-write* (subpath "/private/tmp/claude-` + strconv.Itoa(os.Getuid()) + `")(regex #"^/private/tmp/claude-[0-9a-f]+-cwd$"))`
+	}
 	if o.Engine == "agy" {
 		profile += `(allow file-write* (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))`
 	}
@@ -183,6 +245,22 @@ func planningSandboxArgv(o Options, argv []string, scratch, platform, sandbox st
 			return nil, err
 		}
 		profile += fmt.Sprintf("(deny file-read* (literal %s))", quoted)
+	}
+	dirs, files, err := o.competitionCredentialPaths()
+	if err != nil {
+		return nil, sandboxUnavailable(o.Engine)
+	}
+	for _, group := range []struct {
+		paths []string
+		rule  string
+	}{{dirs, "subpath"}, {files, "literal"}} {
+		for _, path := range group.paths {
+			quoted, err := pyjson.Encode(path, pyjson.ASCII)
+			if err != nil {
+				return nil, sandboxUnavailable(o.Engine)
+			}
+			profile += fmt.Sprintf("(deny file-read* (%s %s))", group.rule, quoted)
+		}
 	}
 	return append([]string{sandbox, "-p", profile}, argv...), nil
 }

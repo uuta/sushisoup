@@ -26,6 +26,13 @@ func Object(v any) *pyjson.Object {
 }
 func Text(o *pyjson.Object, k string) string { s, _ := o.Get(k).(string); return s }
 func Validate(kind string, value any, input *pyjson.Object) (*pyjson.Object, error) {
+	if kind == PlanningCandidate {
+		return validatePlanningCandidate(value)
+	}
+	synthesis := kind == PlanningSynthesis
+	if synthesis {
+		kind = "planning"
+	}
 	actions, ok := Actions[kind]
 	if !ok {
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, fmt.Sprintf("unsupported PM step kind %s", pyjson.Repr(kind)))
@@ -64,6 +71,16 @@ func Validate(kind string, value any, input *pyjson.Object) (*pyjson.Object, err
 		for _, key := range []string{"title", "body"} {
 			if !nonempty(key) {
 				return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "open_pr requires non-empty "+key)
+			}
+		}
+	}
+	if synthesis {
+		if result.Get("title") != nil || result.Get("body") != nil {
+			return nil, planningError("planning synthesis requires null title and body")
+		}
+		if action == "handoff_engineer" {
+			if err := validateProofMatrix(Text(result, "instructions")); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -175,6 +192,9 @@ func Triage(input *pyjson.Object) (*pyjson.Object, error) {
 	return pyjson.O("action", action, "summary", summary, "instructions", nil, "title", nil, "body", nil, "human_attention_reason", reason), nil
 }
 func Schema(kind string, input *pyjson.Object) (*pyjson.Object, error) {
+	if kind == PlanningSynthesis {
+		kind = "planning"
+	}
 	data, err := assets.ReadFile("assets/" + kind + ".json")
 	if err != nil {
 		return nil, err

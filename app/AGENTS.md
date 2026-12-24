@@ -141,7 +141,10 @@ terminal target from either.
   or the picker. Engineer terminals also require `herdr integration install antigravity-cli`.
   Fixed-effort models use `default`.
 - Schema version 37 supports `sakana` for PM and all review roles on Linux.
-  Engineer cannot use it. The owner logs in through Sakana and runs it once to
+  Engineer cannot use it. Schema version 38 adds `pm.challenger` with the PM
+  engine choices. Finite planning requires an explicit challenger override
+  with a different engine or model before it runs a competition.
+  The owner logs in through Sakana and runs it once to
   populate `$HOME/.sakana/models.json`. Discovery and execution use
   `$HOME/.sakana`. Custom `SAKANA_HOME` is unsupported. Sakana efforts are
   `high` and `xhigh`.
@@ -174,6 +177,10 @@ terminal target from either.
   permissions, disables tool networking and web search, and sets
   `SAKANA_MIDDLEWARE=0` to disable project middleware. macOS fails closed
   before starting Sakana.
+  Finite planning competition also puts Codex in the OS sandbox. Candidate
+  data stays out of provider logs and worktree files. Record the first process
+  identity, fence each later prompt against current ownership, and require
+  all three usage records before committing synthesis and its run event.
   Sandbox unavailability fails closed.
 - Accepted Supervisor findings about Claude go in `app/provider_tips/claude.txt`
   through a fix commit.

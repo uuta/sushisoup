@@ -367,3 +367,62 @@ func TestPRPreparationBody(t *testing.T) {
 		})
 	}
 }
+
+func TestPlanningSynthesisProofMatrix(t *testing.T) {
+	for _, tc := range []struct {
+		name, proof string
+		valid       bool
+	}{
+		{"root route", "http GET / => status is 200", true},
+		{"root route status", "http GET / => 200", true},
+		{"runtime test", "go test ./internal/store -run TestChallenger => completing with missing usage rolls back", true},
+		{"source only", "rg 'challenger_policy' internal/store/launcher.go => finds the expected field", false},
+		{"named source test", "go test ./internal/store -run TestChallenger => assert only that the source file contains the field", false},
+		{"named test that checks a source file", "go test -run TestChallenger => assert launcher.go contains the field", false},
+		{"source inspection as behavior", "behavioral_test => inspect source text", false},
+		{"missing assertion", "go test ./internal/store -run TestChallenger", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := result("handoff_engineer")
+			raw, err := pyjson.Encode([]any{pyjson.O("surface", "planning", "required_behavioral_proof", tc.proof, "regression_anchor", "Compare base and worktree")}, pyjson.Unicode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v.Set("instructions", "Implement the narrow change.\n\nProof Matrix:\n```json\n"+string(raw)+"\n```")
+			if _, err := Validate(PlanningSynthesis, v, nil); (err == nil) != tc.valid {
+				t.Fatalf("valid=%v, got %v", tc.valid, err)
+			}
+		})
+	}
+	for _, instructions := range []any{nil, "Proof Matrix:", "Proof Matrix:\n```json\n[]\n```"} {
+		v := result("handoff_engineer")
+		v.Set("instructions", instructions)
+		if _, err := Validate(PlanningSynthesis, v, nil); err == nil {
+			t.Fatalf("accepted incomplete proof: %v", instructions)
+		}
+	}
+	attention := result("human_attention")
+	attention.Set("human_attention_reason", "Owner must select the policy for existing customers.")
+	if _, err := Validate(PlanningSynthesis, attention, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPlanningCandidateValidation(t *testing.T) {
+	candidate := pyjson.O("action", "handoff_engineer", "summary", "Small change", "minimal_approach", "Reuse the entry point",
+		"touched_paths", []any{"app.go"}, "unrequested_scope_to_avoid", []any{}, "proof_matrix", []any{}, "human_attention_reason", nil)
+	if _, err := Validate(PlanningCandidate, candidate, nil); err != nil {
+		t.Fatal(err)
+	}
+	for key, wrong := range map[string]any{
+		"action": "open_pr", "summary": " ", "minimal_approach": 1, "touched_paths": []any{12},
+		"unrequested_scope_to_avoid": nil, "proof_matrix": []any{pyjson.O("surface", "API")},
+		"human_attention_reason": false, "instructions": "unexpected",
+	} {
+		modified := candidate.Copy()
+		modified.Set(key, wrong)
+		if _, err := Validate(PlanningCandidate, modified, nil); err == nil {
+			t.Fatalf("accepted invalid candidate field %s", key)
+		}
+	}
+}
