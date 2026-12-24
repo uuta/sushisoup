@@ -76,7 +76,7 @@ func TestPMPR(t *testing.T) {
 				const after = "![After](https://example.test/after.png)"
 				const criterion = "Confirm the rollout in production."
 				input := object(job.Get("input"))
-				input.Set("submission_evidence", pyjson.O("commands", []any{"go test ./..."}, "outcomes", []any{"passed"},
+				input.Set("submission_evidence", pyjson.O("commands", []any{"CHECK_TOKEN=fixture-pr-token go test ./..."}, "outcomes", []any{"passed"},
 					"before", before, "after", after))
 				input.Set("unverifiable_external", []any{criterion})
 				result.Set("summary", "Ready for maintainer review")
@@ -84,7 +84,7 @@ func TestPMPR(t *testing.T) {
 				result.Set("human_attention_reason", nil)
 				body = "Before, logs obscured the result. Now maintainers see the outcome first.\n\n" +
 					"| Before | After |\n| --- | --- |\n| " + before + " | " + after + " |\n\n" +
-					"<details>\n<summary>Verification evidence</summary>\n\n- `go test ./...` — passed\n\n</details>"
+					"<details>\n<summary>Verification evidence</summary>\n\n- `CHECK_TOKEN=[REDACTED] go test ./...` — passed\n\n</details>"
 				result.Set("body", body)
 				result, err = pmprotocol.Validate("pr_preparation", result, input)
 				require.NoError(t, err)
@@ -295,7 +295,7 @@ func TestPMPR(t *testing.T) {
 				if name == "residual" {
 					rendered = `<p>Before, logs obscured the result. Now maintainers see the outcome first.</p>
 <table><tr><td><img src="https://example.test/before.png"></td><td><img src="https://example.test/after.png"></td></tr></table>
-<details><summary>Verification evidence</summary><ul><li><code>go test ./...</code> — passed</li></ul></details>
+<details><summary>Verification evidence</summary><ul><li><code>CHECK_TOKEN=[REDACTED] go test ./...</code> — passed</li></ul></details>
 <p>Supervisor/human verifies these items before merge.</p><ul><li>Confirm the rollout in production.</li></ul>
 <p>Residual review findings filed for pre-release triage:</p><ul><li><a href="https://github.com/o/r/issues/44">#44</a>: Residual defect</li></ul>`
 				}

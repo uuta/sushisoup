@@ -10,6 +10,7 @@ import (
 
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/pytext"
+	"github.com/uuta/sushisoup/internal/redact"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
 )
 
@@ -73,6 +74,7 @@ func Validate(kind string, value any, input *pyjson.Object) (*pyjson.Object, err
 			return nil, err
 		}
 		result.Set("body", body)
+		result.Set("title", redact.Credentials(Text(result, "title")))
 	}
 	if action == "select_review" {
 		if result.Get("workflow_identifier") != "noninteractive" {
@@ -193,6 +195,9 @@ func Prompt(kind string, input *pyjson.Object) (string, error) {
 	prefix, err := assets.ReadFile("assets/" + kind + ".txt")
 	if err != nil {
 		return "", err
+	}
+	if kind == "pr_preparation" {
+		input = publicationEvidence(input)
 	}
 	data, err := pyjson.Encode(input, pyjson.SortedUnicode)
 	return strings.Replace(string(prefix), "{{default_contract}}", DefaultContract(), 1) + string(data), err

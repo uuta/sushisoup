@@ -137,6 +137,52 @@ func TestPRPreparationBody(t *testing.T) {
 			t.Fatalf("pending checks leaked into %s", got)
 		}
 	})
+	t.Run("retains plain reviewer results", func(t *testing.T) {
+		got, err := validate(lead, nil, "go test ./... passed.")
+		if err != nil || !strings.Contains(got, drawer("```\ngo test ./... passed.\n```")) {
+			t.Fatalf("body=%q err=%v", got, err)
+		}
+	})
+	t.Run("accepts concise Before and After bullets", func(t *testing.T) {
+		body := "- Before, maintainers opened raw logs → After, failed checks appear beside their commands."
+		if _, err := validate(body+"\n\n"+drawer(records), submission); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("uses publication-safe evidence in prompt and drawer", func(t *testing.T) {
+		const command = `CHECK_TOKEN="fixture test credential" go test ./...`
+		const outcome = "passed; inspected postgres://fixture:fixture-dsn-secret@localhost/db"
+		const safeCommand = `CHECK_TOKEN="[REDACTED]" go test ./...`
+		const safeOutcome = "passed; inspected postgres://[REDACTED]@localhost/db"
+		evidence := pyjson.O("commands", []any{command}, "outcomes", []any{outcome})
+		prompt, err := Prompt("pr_preparation", pyjson.O("submission_evidence", evidence))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, body := range []string{
+			lead,
+			lead + "\n\n" + drawer("```\nCommand: "+command+"\nOutcome: "+outcome+"\n```"),
+			lead + "\n\n" + drawer("```\nCommand: "+safeCommand+"\nOutcome: "+safeOutcome+"\n```"),
+		} {
+			got, err := validate(body, evidence)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, secret := range []string{"fixture test credential", "fixture-dsn-secret"} {
+				if strings.Contains(got, secret) || strings.Contains(prompt, secret) {
+					t.Fatal("literal credential survived redaction")
+				}
+			}
+			for _, check := range []string{safeCommand, safeOutcome} {
+				if !strings.Contains(got, check) {
+					t.Fatalf("missing masked evidence %q", check)
+				}
+			}
+		}
+		if evidence.Get("commands").([]any)[0] != command || evidence.Get("outcomes").([]any)[0] != outcome {
+			t.Fatal("publication redaction changed the original evidence")
+		}
+	})
 	t.Run("recognizes literal disclosure tags in a supplied drawer", func(t *testing.T) {
 		command := "rg '<details>' checks.md"
 		evidence := pyjson.O("commands", []any{command}, "outcomes", []any{"passed"})
@@ -167,6 +213,11 @@ func TestPRPreparationBody(t *testing.T) {
 		{"pointer only in drawer", lead + "\n\n" + drawer("See `tmp/review-result.json`."), nil},
 		{"pointer only after drawer", lead + "\n\n" + drawer(records) + "\n\n### Test logs\n\n[report](tmp/review-result.json)", submission},
 		{"pointer only under other heading", lead + "\n\n### Diagnostics\n\nSee tmp/pm-step-executions/fixture.json", submission},
+		{"credential split by Markdown", lead + "\n\nDiagnostic TOKEN&#61;fixture-token", nil},
+		{"claim with command in local log", lead + "\n\n" + drawer("I ran the checks and they passed. See tmp/review-result.json for the command."), nil},
+		{"submitted outcome points to a report", lead, pyjson.O("commands", []any{"go test ./..."}, "outcomes", []any{"For the full result, see tmp/review-result.json."})},
+		{"conflicting quote after correct records", lead + "\n\n" + drawer(records+"\n\n> `go test ./...` — failed"), submission},
+		{"conflicting nested text after correct records", lead + "\n\n" + drawer(records+"\n\n<div>go test ./... failed.</div>"), submission},
 		{"code plus pointer only", lead + "\n\n" + drawer("```sh\ngo test ./...\n```\n\n[passed](tmp/review-executions/result.json)"), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

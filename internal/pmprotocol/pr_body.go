@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/uuta/sushisoup/internal/pyjson"
+	"github.com/uuta/sushisoup/internal/redact"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/extension"
@@ -40,7 +41,7 @@ func normalizePRBody(body string, input *pyjson.Object) (string, error) {
 	}
 	// Preserve leading indentation because it determines whether Markdown
 	// interprets a fence or disclosure as markup or literal code.
-	body = strings.TrimRight(body, " \t\n")
+	body = redact.Credentials(strings.TrimRight(body, " \t\n"))
 	want, err := submittedChecks(input)
 	if err != nil {
 		return badBody(err.Error())
@@ -132,6 +133,9 @@ func readPRBody(body string) (prBodyLayout, error) {
 			atEnd = true
 			break
 		}
+		if !layout.supervisor && credentialInRenderedEvidence(node) {
+			return prBodyLayout{}, fmt.Errorf("open_pr body contains a credential in rendered text or a link")
+		}
 		if node.DataAtom == atom.Details {
 			if layout.drawer != nil || layout.supervisor || hiddenHTML(node) ||
 				slices.ContainsFunc(node.Attr, func(a html.Attribute) bool { return a.Key == "open" }) {
@@ -175,6 +179,36 @@ func readPRBody(body string) (prBodyLayout, error) {
 		return prBodyLayout{}, fmt.Errorf("open_pr body ends inside an unclosed Markdown or HTML block")
 	}
 	return layout, nil
+}
+
+// Markdown or character references can split credential syntax that does
+// not appear literally in the source. Check the same rendered tree used for
+// body validation so those forms fail closed instead of reaching GitHub.
+func credentialInRenderedEvidence(node *html.Node) bool {
+	text := evidenceText(node)
+	if redact.Credentials(text) != text {
+		return true
+	}
+	checkLink := func(n *html.Node) bool {
+		for _, attr := range n.Attr {
+			if attr.Key == "href" || attr.Key == "src" {
+				link, err := url.PathUnescape(attr.Val)
+				if err == nil && redact.Credentials(link) != link {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if checkLink(node) {
+		return true
+	}
+	for child := range node.Descendants() {
+		if checkLink(child) {
+			return true
+		}
+	}
+	return false
 }
 
 func hiddenHTML(node *html.Node) bool {
@@ -251,9 +285,14 @@ var (
 	artifactPointer     = regexp.MustCompile(`!?\[[^\]]*\]\(<?((?:\./)?tmp/[^) >]+)>?\)`)
 	artifactOnly        = regexp.MustCompile(`(?i)^(?:(?:see|refer|inspect|test|review|verification|validation|check|logs?|results?|output|evidence|report|artifacts?|saved|available|recorded|written|found|can|be|are|is|in|at|to|the)\b[\s:=-]*)*` + "`?" + `(?:\.{1,2}/)*/?tmp/[^\s` + "`" + `]+` + "`?" + `(?:[.!]| for (?:details|results|logs|evidence)\.?)?$`)
 	checkResult         = regexp.MustCompile(`(?i)\b(pass(?:ed|es)?|ok|fail(?:ed|ure|ures)?|succeeded|successful(?:ly)?|exit(?:ed)?(?: code| status)? [0-9]+|returned|reported|produced|observed|showed|completed|green|clean|zero|no (?:errors|failures|diagnostics)|without (?:errors|failures|diagnostics))\b`)
-	outcomeLead         = regexp.MustCompile(`(?i)^(?:before|after):`)
+	outcomeLead         = regexp.MustCompile(`(?i)^(?:before|after)\s*[:,—–-]`)
 	executedLead        = regexp.MustCompile(`(?i)^(?:i |we |reviewer )?(?:ran|executed|tested|checked|invoked|verified)\b`)
-	executedCheck       = regexp.MustCompile(`(?i)\b(ran|running|executed|tested|checked|invoked|verified)\b`)
+	commandResult       = regexp.MustCompile(`(?i)\b(pass(?:ed|es)?|ok|fail(?:ed|ure|ures)?|succeeded|completed successfully|successful(?:ly)?|exit(?:ed)?(?: code| status)? [0-9]+|no (?:errors|failures|diagnostics)|without (?:errors|failures|diagnostics))\b`)
+	quotedCommand       = regexp.MustCompile("`([^`]+)`")
+	commandPrefix       = regexp.MustCompile(`(?i)^(?:go|git|rg|make|mise|npm|npx|pnpm|yarn|cargo|pytest|python[0-9.]*|bun|uv|docker|curl|sh|bash|env|rtk|swift|gradle|mvn|dotnet)\b|^[^\s]+[/=-][^\s]*|^\S+\s+-`)
+	proseSeparator      = regexp.MustCompile(`(?i)(?:\s+and(?:\s+(?:it|they))?|\s+with|\s+(?:it|they))$`)
+	artifactReference   = regexp.MustCompile(`(?:^|[^\w/])(?:\.{1,2}/)*/?tmp/[^\s<>()]+`)
+	pointerCue          = regexp.MustCompile(`(?i)\b(?:see|refer to|inspect|find|open|read|in|at|from)\b`)
 	pendingCheck        = regexp.MustCompile(`(?i)\b(not (?:yet )?(?:run|executed|tested|verified)|pending|will (?:need to |have to )?run|should run|(?:need|required|left|yet|plan) to run|to be (?:run|verified)|must run)\b|^\s*(?:[-*]\s*)?(?:(?:please|then|still)\s+)?(?:run|rerun|repeat|verify|check|todo|pending|will|should|must|need)\b`)
 	reviewClauses       = regexp.MustCompile(`(?i)([.!?;])[ \t]+((?:please |then |still )?(?:run|rerun|repeat|verify|check|todo|pending|will|should|must|need|not yet)\b)`)
 	pairDivider         = regexp.MustCompile(`\s+(?:—|–|->|→|-)\s+|:\s+`)
@@ -296,10 +335,12 @@ func pointerOnlyBlock(node *html.Node) bool {
 
 type verificationCheck struct {
 	command, outcome string
+	prose            string
 }
 
 func submittedChecks(input *pyjson.Object) ([]verificationCheck, error) {
 	var checks []verificationCheck
+	input = publicationEvidence(input)
 	evidence := Object(input.Get("submission_evidence"))
 	if pyjson.Truthy(evidence.Get("commands")) {
 		if !reviewprotocol.HasCommandEvidence(evidence) {
@@ -312,10 +353,10 @@ func submittedChecks(input *pyjson.Object) ([]verificationCheck, error) {
 			if outcomes != nil {
 				command, outcome = entry.(string), outcomes[i].(string)
 			}
-			if onlyArtifact(command) || onlyArtifact(outcome) {
+			if onlyArtifact(command) || !concreteOutcome(outcome) {
 				return nil, fmt.Errorf("open_pr submitted verification requires a concrete command and outcome")
 			}
-			checks = append(checks, verificationCheck{strings.TrimSpace(command), strings.TrimSpace(outcome)})
+			checks = append(checks, verificationCheck{command: strings.TrimSpace(command), outcome: strings.TrimSpace(outcome)})
 		}
 	}
 	reviews, _ := input.Get("verification").([]any)
@@ -325,27 +366,56 @@ func submittedChecks(input *pyjson.Object) ([]verificationCheck, error) {
 		// Preserve each completed statement, including those in mixed entries.
 		for line := range strings.SplitSeq(reviewClauses.ReplaceAllString(statement, "$1\n$2"), "\n") {
 			line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "- "))
-			if completedStatement(line) {
-				checks = append(checks, verificationCheck{outcome: line})
+			if check, ok := proseCheck(line); ok {
+				checks = append(checks, check)
 			}
 		}
 	}
 	return checks, nil
 }
 
-func completedStatement(line string) bool {
-	if pendingCheck.MatchString(line) || !checkResult.MatchString(line) {
+// With a worktree-local reference, require the outcome independently of
+// anything the reader is asked to retrieve from that reference.
+func concreteOutcome(outcome string) bool {
+	outcome = strings.TrimSpace(artifactPointer.ReplaceAllString(outcome, "$1"))
+	if outcome == "" || onlyArtifact(outcome) {
 		return false
 	}
-	return executedCheck.MatchString(line) || strings.Contains(line, "`") || pairDivider.MatchString(line)
+	if ref := artifactReference.FindStringIndex(outcome); ref != nil {
+		report := outcome[:ref[0]]
+		if cue := pointerCue.FindStringIndex(report); cue != nil {
+			report = report[:cue[0]]
+		}
+		return commandResult.MatchString(report)
+	}
+	return true
+}
+
+func proseCheck(value string) (verificationCheck, bool) {
+	if outcomeLead.MatchString(value) || pendingCheck.MatchString(value) {
+		return verificationCheck{}, false
+	}
+	statement := strings.TrimSpace(executedLead.ReplaceAllString(value, ""))
+	var command, outcome string
+	if quoted := quotedCommand.FindStringSubmatchIndex(statement); quoted != nil {
+		command = statement[quoted[2]:quoted[3]]
+		outcome = strings.TrimLeft(statement[quoted[1]:], " :;—–→-")
+	} else if status := commandResult.FindStringIndex(statement); status != nil && commandPrefix.MatchString(statement) {
+		command = strings.TrimRight(statement[:status[0]], " :;—–→-")
+		command = proseSeparator.ReplaceAllString(command, "")
+		outcome = statement[status[0]:]
+	}
+	outcome = strings.TrimSuffix(strings.TrimSpace(outcome), ".")
+	check := verificationCheck{command: command, outcome: outcome, prose: value}
+	return check, command != "" && !onlyArtifact(command) && commandResult.MatchString(outcome) && concreteOutcome(outcome)
 }
 
 func verificationDrawer(checks []verificationCheck) string {
 	var drawer strings.Builder
 	drawer.WriteString("<details>\n<summary>" + verificationSummary + "</summary>\n\n")
 	for _, check := range checks {
-		record := check.outcome
-		if check.command != "" {
+		record := check.prose
+		if record == "" {
 			record = "Command: " + check.command + "\nOutcome: " + check.outcome
 		}
 		fence := "```"
@@ -394,64 +464,123 @@ func verifyDrawer(drawer *html.Node, want []verificationCheck) error {
 		return fmt.Errorf("open_pr verification drawer requires concrete commands and outcomes")
 	}
 	for _, check := range want {
-		if !slices.Contains(actual, check) {
+		if !containsCheck(actual, check) {
 			return fmt.Errorf("open_pr drawer must preserve each submitted verification command with its recorded outcome")
 		}
 	}
-	// A correct record cannot make a second, conflicting outcome acceptable.
-	if slices.ContainsFunc(want, func(check verificationCheck) bool { return check.command != "" }) {
-		for _, check := range actual {
-			if !slices.Contains(want, check) {
-				return fmt.Errorf("open_pr drawer contains a command or outcome absent from the submitted verification")
-			}
+	// A matching record cannot excuse an unpaired or contradictory claim.
+	for _, check := range actual {
+		if check.command == "" {
+			return fmt.Errorf("open_pr drawer requires a concrete command and outcome for each result")
+		}
+		if len(want) > 0 && !containsCheck(want, check) {
+			return fmt.Errorf("open_pr drawer contains a command or outcome absent from the submitted verification")
 		}
 	}
 	return nil
 }
 
+func containsCheck(records []verificationCheck, check verificationCheck) bool {
+	return slices.ContainsFunc(records, func(record verificationCheck) bool {
+		return record.command == check.command && record.outcome == check.outcome
+	})
+}
+
 func renderedChecks(nodes []*html.Node) []verificationCheck {
 	var checks []verificationCheck
-	for i, node := range nodes {
-		if hiddenHTML(node) {
+	for i := 0; i < len(nodes); i++ {
+		node := nodes[i]
+		if hiddenHTML(node) || node.Type == html.CommentNode {
 			continue
 		}
-		switch node.DataAtom {
-		case atom.Ul, atom.Ol:
+		// Walk containers as well as ordinary Markdown records so a quote,
+		// table, or raw HTML wrapper cannot hide a conflicting visible result.
+		if slices.ContainsFunc(collectChildren(node), verificationBlock) {
 			checks = append(checks, renderedChecks(collectChildren(node))...)
-		case atom.Li, atom.P, atom.Pre:
-			value := strings.TrimSpace(renderedText(node, true))
-			command, outcome := "", ""
-			if first, ok := strings.CutPrefix(value, "Command: "); ok {
-				command, outcome, _ = strings.Cut(first, "\nOutcome: ")
-			} else if code := node.FirstChild; code != nil && code.DataAtom == atom.Code && node.DataAtom != atom.Pre {
-				command = evidenceText(code)
-				remainder := strings.TrimPrefix(value, command)
-				if divider := pairDivider.FindStringIndex(remainder); divider != nil && divider[0] == 0 {
-					outcome = remainder[divider[1]:]
-				} else if checkResult.MatchString(remainder) {
-					outcome = strings.TrimSpace(remainder)
-					if strings.HasPrefix(outcome, "(") && strings.HasSuffix(outcome, ")") {
-						outcome = outcome[1 : len(outcome)-1]
-					}
-				}
-			} else if node.DataAtom == atom.Pre && i+1 < len(nodes) && nodes[i+1].DataAtom == atom.P {
-				command, outcome = value, renderedText(nodes[i+1], true)
-				if !checkResult.MatchString(outcome) {
-					outcome = ""
-				}
-			} else if node.DataAtom == atom.Li && !executedLead.MatchString(value) && !outcomeLead.MatchString(value) {
-				if divider := pairDivider.FindStringIndex(value); divider != nil && checkResult.MatchString(value[divider[1]:]) {
-					command, outcome = value[:divider[0]], value[divider[1]:]
-				}
+			continue
+		}
+		value := strings.TrimSpace(renderedText(node, true))
+		if value == "" {
+			continue
+		}
+		if outcomeLead.MatchString(value) {
+			checks = append(checks, verificationCheck{outcome: value})
+			continue
+		}
+		var command, outcome string
+		switch {
+		case strings.HasPrefix(value, "Command: "):
+			command, outcome, _ = strings.Cut(strings.TrimPrefix(value, "Command: "), "\nOutcome: ")
+		case node.FirstChild != nil && node.FirstChild.DataAtom == atom.Code && node.DataAtom != atom.Pre:
+			command = evidenceText(node.FirstChild)
+			remainder := strings.TrimPrefix(value, command)
+			if divider := pairDivider.FindStringIndex(remainder); divider != nil && divider[0] == 0 {
+				outcome = remainder[divider[1]:]
+			} else if checkResult.MatchString(remainder) {
+				outcome = strings.TrimSpace(remainder)
+				outcome = strings.TrimSuffix(strings.TrimPrefix(outcome, "("), ")")
 			}
-			command, outcome = strings.TrimSpace(command), strings.TrimSpace(outcome)
-			if command != "" && outcome != "" && !onlyArtifact(command) &&
-				!onlyArtifact(outcome) {
-				checks = append(checks, verificationCheck{command, outcome})
-			} else if command == "" && completedStatement(value) && !onlyArtifact(value) {
-				checks = append(checks, verificationCheck{outcome: value})
+		case node.DataAtom == atom.Pre && i+1 < len(nodes) && nodes[i+1].DataAtom == atom.P &&
+			checkResult.MatchString(renderedText(nodes[i+1], true)):
+			command, outcome = value, renderedText(nodes[i+1], true)
+			i++
+		case node.DataAtom == atom.Li && !executedLead.MatchString(value):
+			if divider := pairDivider.FindStringIndex(value); divider != nil && checkResult.MatchString(value[divider[1]:]) {
+				command, outcome = value[:divider[0]], value[divider[1]:]
 			}
+		}
+		command, outcome = strings.TrimSpace(command), strings.TrimSpace(outcome)
+		if command != "" && !onlyArtifact(command) && concreteOutcome(outcome) {
+			checks = append(checks, verificationCheck{command: command, outcome: outcome})
+		} else if check, ok := proseCheck(value); ok {
+			checks = append(checks, check)
+		} else if checkResult.MatchString(value) && !pendingCheck.MatchString(value) {
+			// Keep an unpaired claim visible to the validator. The lead scan
+			// uses prose to distinguish a loose check from explanatory text.
+			checks = append(checks, verificationCheck{outcome: value})
 		}
 	}
 	return checks
+}
+
+func verificationBlock(node *html.Node) bool {
+	switch node.DataAtom {
+	case atom.P, atom.Pre, atom.Ul, atom.Ol, atom.Li, atom.Blockquote, atom.Div, atom.Table, atom.Thead, atom.Tbody, atom.Tr, atom.Td, atom.Th:
+		return true
+	default:
+		return false
+	}
+}
+
+// Use the same strings for the PM prompt and deterministic evidence matching.
+func publicationEvidence(input *pyjson.Object) *pyjson.Object {
+	copy := input.Copy()
+	for _, field := range []string{"submission_evidence", "verification"} {
+		if value, ok := input.Lookup(field); ok {
+			copy.Set(field, publicationValue(value))
+		}
+	}
+	return copy
+}
+
+func publicationValue(value any) any {
+	switch v := value.(type) {
+	case string:
+		return redact.Credentials(v)
+	case []any:
+		copy := make([]any, len(v))
+		for i, item := range v {
+			copy[i] = publicationValue(item)
+		}
+		return copy
+	case *pyjson.Object:
+		if v != nil {
+			copy := v.Copy()
+			for _, field := range v.Fields {
+				copy.Set(field.Key, publicationValue(field.Value))
+			}
+			return copy
+		}
+	}
+	return value
 }
