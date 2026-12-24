@@ -57,6 +57,7 @@ type Options struct {
 	Validate                         func(any) error
 	Grace                            time.Duration
 	MaxOutputBytes                   int64
+	planning                         *planningInvocation
 }
 
 func executionError(code reviewprotocol.Code) error {
@@ -200,17 +201,18 @@ func supportedEngine(engine string) bool {
 }
 
 type eventResult struct {
-	engine   string
-	terminal int
-	failed   bool
-	result   any
-	validate func(any) error
-	usage    Usage
-	onUsage  func(Usage)
+	engine     string
+	terminal   int
+	failed     bool
+	result     any
+	validate   func(any) error
+	strictJSON bool
+	usage      Usage
+	onUsage    func(Usage)
 }
 
 func (p *eventResult) accept(line []byte) (*pyjson.Object, error) {
-	value, err := pyjson.Decode(line)
+	value, err := pyjson.DecodeWithOptions(line, pyjson.DecodeOptions{RejectDuplicateKeys: p.strictJSON})
 	if err != nil {
 		return nil, executionError(reviewprotocol.CodeMalformedStream)
 	}
@@ -298,7 +300,7 @@ func (p *eventResult) finish(code int) (any, error) {
 		if p.engine == "sakana" {
 			text = stripSakanaSessionTitle(text)
 		}
-		result, err = pyjson.Decode([]byte(text))
+		result, err = pyjson.DecodeWithOptions([]byte(text), pyjson.DecodeOptions{RejectDuplicateKeys: p.strictJSON})
 		if err != nil {
 			return nil, &reviewprotocol.Error{Class: string(reviewprotocol.ClassReviewExecutionError), Code: string(reviewprotocol.CodeInvalidFinalResult)}
 		}
@@ -475,7 +477,11 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	if o.MaxOutputBytes == 0 {
 		o.MaxOutputBytes = 100 * 1024 * 1024
 	}
-	logs, e := openLogDirectory(o.Worktree, o.LogDir)
+	logRoot := o.Worktree
+	if o.planning != nil {
+		logRoot = o.planning.directory
+	}
+	logs, e := openLogDirectory(logRoot, o.LogDir)
 	if e != nil {
 		return nil, fileError(e)
 	}
@@ -487,11 +493,11 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	path, _ := o.LookupEnv("PATH")
 	search := reviewSearchPath(path)
 	childEnv := []string{runtimeenv.FileKey + "=", "PATH=" + strings.Join(search, string(os.PathListSeparator))}
-	needsSandbox := o.Engine != "codex"
+	needsSandbox := o.Engine != "codex" || o.planning != nil
 	usesBubblewrap := needsSandbox && platform == "linux"
-	usesAgySandbox := o.Engine == "agy" && !usesBubblewrap
+	usesAgySandbox := o.Engine == "agy" && !usesBubblewrap && o.planning == nil
 	for _, name := range environmentNames {
-		if usesBubblewrap && name == "TMPDIR" || o.Engine == "sakana" && name == "HOME" {
+		if usesBubblewrap && name == "TMPDIR" || o.Engine == "sakana" && name == "HOME" || o.planning != nil && name == "CODEX_HOME" {
 			continue
 		}
 		if value, present := o.LookupEnv(name); present {
@@ -506,6 +512,8 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 			if err != nil {
 				return nil, sandboxUnavailable(o.Engine)
 			}
+		} else if o.planning != nil {
+			scratch = o.planning.directory
 		} else {
 			serviceDir := o.ServiceDir
 			if serviceDir == "" {
@@ -526,6 +534,22 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 		}
 		childEnv = append(filtered, "TMPDIR="+scratch)
 	}
+	if o.planning != nil {
+		argv = o.planning.childArgs(argv, scratch)
+		switch o.Engine {
+		case "codex":
+			childEnv = append(childEnv, "CODEX_HOME="+filepath.Join(scratch, "codex"))
+			for _, key := range []string{"OPENAI_API_KEY", "CODEX_API_KEY"} {
+				if value, present := o.LookupEnv(key); present {
+					childEnv = append(childEnv, key+"="+value)
+				}
+			}
+		case "opencode":
+			for _, dir := range []string{"DATA", "STATE", "CACHE", "CONFIG"} {
+				childEnv = append(childEnv, "XDG_"+dir+"_HOME="+scratch+"/"+strings.ToLower(dir))
+			}
+		}
+	}
 	switch o.Engine {
 	case "agy":
 		argv = append(argv, "--log-file", pathutil.Join(scratch, "agy.log"))
@@ -534,7 +558,7 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	case "opencode":
 		config := pathutil.Join(scratch, "opencode.json")
 		if !usesBubblewrap {
-			if e := os.WriteFile(config, []byte(opencodeReviewConfig), 0600); e != nil {
+			if e := os.WriteFile(config, []byte(o.opencodeConfig()), 0600); e != nil {
 				return nil, fileError(e)
 			}
 		}
@@ -576,6 +600,12 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 			return nil, err
 		}
 		program = argv[0]
+	case o.planning != nil:
+		argv, err = planningSandboxArgv(o, argv, scratch, platform, findSandbox())
+		if err != nil {
+			return nil, err
+		}
+		program = argv[0]
 	case needsSandbox:
 		argv, err = readOnlyArgv(o, argv, scratch, platform)
 		if err != nil {
@@ -609,10 +639,14 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	}
 	defer errR.Close()
 	defer errW.Close()
-	cmd := &exec.Cmd{Path: program, Args: argv, Dir: o.Worktree, Env: childEnv, Stdin: inR, Stdout: outW, Stderr: errW, ExtraFiles: mountFiles, SysProcAttr: &syscall.SysProcAttr{Setsid: true}}
+	directory := o.Worktree
+	if o.planning != nil {
+		directory = o.planning.directory
+	}
+	cmd := &exec.Cmd{Path: program, Args: argv, Dir: directory, Env: childEnv, Stdin: inR, Stdout: outW, Stderr: errW, ExtraFiles: mountFiles, SysProcAttr: &syscall.SysProcAttr{Setsid: true}}
 	startErr := cmd.Start()
 	switch {
-	case startErr != nil && (usesBubblewrap || usesAgySandbox):
+	case startErr != nil && (usesBubblewrap || usesAgySandbox || o.planning != nil):
 		return nil, sandboxUnavailable(o.Engine)
 	case startErr != nil:
 		return nil, fileError(startErr)
@@ -724,7 +758,7 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 		inW.Close()
 		written <- nil
 	}()
-	parser := eventResult{engine: o.Engine, validate: o.Validate, onUsage: o.OnUsage}
+	parser := eventResult{engine: o.Engine, validate: o.Validate, onUsage: o.OnUsage, strictJSON: o.planning != nil}
 	line := []byte{}
 	total := int64(0)
 	eof := 0
@@ -931,13 +965,22 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 	if err != nil {
 		return nil, unavailable
 	}
-	gitDirs, err := linkedGitDirs(worktree)
-	if err != nil {
-		return nil, unavailable
+	var gitDirs []string
+	if o.planning == nil {
+		gitDirs, err = linkedGitDirs(worktree)
+		if err != nil {
+			return nil, unavailable
+		}
 	}
 	program, err := sandboxMountSource(argv[0], false)
 	if err != nil {
 		return nil, unavailable
+	}
+	launchProgram := program
+	if o.planning != nil {
+		// A provider shim may dispatch by its invocation name. Keep the
+		// resolved executable for mount checks and use the selected alias to run it.
+		launchProgram = argv[0]
 	}
 
 	modelHome := home
@@ -949,6 +992,9 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 	var additionalMaskHomes []string
 	switch o.Engine {
 	case "opencode":
+		if o.planning != nil {
+			break
+		}
 		declaredHome = home
 		if !filepath.IsAbs(home) && home != "" && filepath.IsAbs(o.ServiceDir) {
 			declaredHome = pathutil.Join(o.ServiceDir, home)
@@ -998,7 +1044,9 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 		reviewPaths[resolved] = resolved
 		reviewPaths[filepath.Clean(path)] = resolved
 	}
-	addReviewPath(o.Worktree, worktree)
+	if o.planning == nil {
+		addReviewPath(o.Worktree, worktree)
+	}
 	addReviewPath(argv[0], program)
 	resolvedGitDirs := make([]string, 0, len(gitDirs))
 	for _, path := range gitDirs {
@@ -1038,7 +1086,10 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 		}
 	}
 
-	requiredIdentityPaths := append(slices.Clone(writable), ".", declaredHome, configuredPath)
+	requiredIdentityPaths := append(slices.Clone(writable), declaredHome, configuredPath)
+	if o.planning == nil {
+		requiredIdentityPaths = append(requiredIdentityPaths, ".")
+	}
 	for path := range reviewPaths {
 		requiredIdentityPaths = append(requiredIdentityPaths, path)
 	}
@@ -1186,12 +1237,12 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 	if o.Engine == "opencode" {
 		// Bubblewrap reads the config once per namespace. It never needs a
 		// host scratch file or an open writable descriptor.
-		probeConfig, err := sandboxConfigPipe()
+		probeConfig, err := sandboxConfigPipe(o.opencodeConfig())
 		if err != nil {
 			return nil, unavailable
 		}
 		defer probeConfig.Close()
-		launchConfig, err := sandboxConfigPipe()
+		launchConfig, err := sandboxConfigPipe(o.opencodeConfig())
 		if err != nil {
 			return nil, unavailable
 		}
@@ -1280,7 +1331,7 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 		dirMasks, err := projectTmpAliases(append(dirViews, inaccessible...), mounts)
 		return mountLayout{masks: masks, aliases: dirMasks, backings: backings, tmp: tmp, tmpTrees: tmpTrees}, err
 	}
-	mountArgs := func(masks, aliases map[string][]string) ([]string, sandboxMountPlan, error) {
+	mountArgs := func(masks, aliases map[string][]string, launchInputs bool) ([]string, sandboxMountPlan, error) {
 		plan := sandboxMountPlan{
 			pinned: make(map[string]*os.File),
 			masks:  make(map[string]bool),
@@ -1325,7 +1376,25 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 			apply(bind.dest)
 		}
 		args = append(args, sandbox.argv[end:]...)
-		return append(args, "--chdir", worktree, "--"), plan, nil
+		cwd := worktree
+		if o.planning != nil {
+			cwd = scratch
+			if o.Engine == "codex" {
+				args = append(args, "--perms", "0700", "--dir", filepath.Join(scratch, "codex"))
+			}
+			if launchInputs {
+				for _, input := range o.planning.inputs {
+					file, err := os.Open(filepath.Join(o.planning.directory, input))
+					if err != nil {
+						return nil, sandboxMountPlan{}, err
+					}
+					sandbox.sources = append(sandbox.sources, file)
+					args = append(args, "--perms", "0600", "--file", strconv.Itoa(3+len(sandbox.files)), filepath.Join(scratch, input))
+					sandbox.files = append(sandbox.files, file)
+				}
+			}
+		}
+		return append(args, "--chdir", cwd, "--"), plan, nil
 	}
 
 	identityPaths := append(slices.Clone(requiredIdentityPaths), search...)
@@ -1359,7 +1428,7 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 			args = append(args, strconv.Itoa(len(paths)))
 			args = append(args, paths...)
 		}
-		return append(args, program)
+		return append(args, launchProgram)
 	}
 	hostMounts, err := readHostMounts()
 	if err != nil {
@@ -1369,7 +1438,7 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 	if err != nil {
 		return nil, unavailable
 	}
-	preflightArgs, _, err := mountArgs(preflight.masks, preflight.aliases)
+	preflightArgs, _, err := mountArgs(preflight.masks, preflight.aliases, false)
 	if err != nil {
 		return nil, unavailable
 	}
@@ -1396,7 +1465,7 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 	if err != nil {
 		return nil, unavailable
 	}
-	launchArgs, plan, err := mountArgs(launch.masks, launch.aliases)
+	launchArgs, plan, err := mountArgs(launch.masks, launch.aliases, true)
 	if err != nil {
 		return nil, unavailable
 	}
@@ -1421,6 +1490,12 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 		}
 		if !sandboxPathIdentitiesClear(worktree, &tmpInfo, requiredIdentityPaths, search) {
 			return false
+		}
+		if launchProgram != program {
+			current, err := sandboxMountSource(launchProgram, false)
+			if err != nil || current != program {
+				return false
+			}
 		}
 		if configuredPath != "" {
 			current, err := os.Stat(configuredPath)
@@ -1534,13 +1609,20 @@ const bubblewrapAccessCheck = `
 	printf '\001' && exec "$@"
 `
 
-func sandboxConfigPipe() (*os.File, error) {
+func (o Options) opencodeConfig() string {
+	if o.planning != nil {
+		return opencodePlanningConfig
+	}
+	return opencodeReviewConfig
+}
+
+func sandboxConfigPipe(config string) (*os.File, error) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
 	// The fixed config fits in the pipe before bubblewrap starts reading.
-	_, writeErr := io.WriteString(writer, opencodeReviewConfig)
+	_, writeErr := io.WriteString(writer, config)
 	if err := errors.Join(writeErr, writer.Close()); err != nil {
 		_ = reader.Close()
 		return nil, err

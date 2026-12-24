@@ -28,6 +28,7 @@ import (
 	"github.com/uuta/sushisoup/internal/reviewprocess"
 	"github.com/uuta/sushisoup/internal/reviewservice"
 	"github.com/uuta/sushisoup/internal/runtimeenv"
+	"github.com/uuta/sushisoup/internal/slicer"
 	"github.com/uuta/sushisoup/internal/store"
 	"github.com/uuta/sushisoup/internal/up"
 	"github.com/uuta/sushisoup/internal/version"
@@ -133,7 +134,7 @@ func databaseCommand(args []string, load runtimeenv.Loader, out, errout io.Write
 	return 0
 }
 
-const usage = "usage: sushisoup {version|init|herdr-server|up|doctor|db|check-identity|launcher|pr-watcher|issue-label-projector|workflow-monitor|escape-observer|run-evidence|review-service|pm-step-service|engineer-result|mark-pr-open|record-ci-failure-classification|record-review-comment-resolution|base-sync|mark-blocked|resume|model-settings|provision-labels}"
+const usage = "usage: sushisoup {version|slice|init|herdr-server|up|doctor|db|check-identity|launcher|pr-watcher|issue-label-projector|workflow-monitor|escape-observer|run-evidence|review-service|pm-step-service|engineer-result|mark-pr-open|record-ci-failure-classification|record-review-comment-resolution|base-sync|mark-blocked|resume|model-settings|provision-labels}"
 
 func run(args []string, out, errout io.Writer) int {
 	return runWithEnvironment(args, runtimeenv.Load, out, errout)
@@ -149,6 +150,8 @@ func runWithEnvironment(args []string, load runtimeenv.Loader, out, errout io.Wr
 	case "--help", "-h":
 		fmt.Fprintln(out, usage)
 		return 0
+	case "slice":
+		return slicer.Command(args, load, out, errout)
 	case "run-evidence":
 		return runEvidence(args, out, errout, runtimeenv.Configure(load, errout, func(env runtimeenv.Environment) openEvidenceStore {
 			return func(ctx context.Context) (evidenceStore, error) { return store.OpenWithLookup(ctx, env.Get) }

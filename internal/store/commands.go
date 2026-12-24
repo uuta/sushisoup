@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -333,4 +334,23 @@ func (tx *ReviewTx) ReviewOptions() (json.RawMessage, error) {
 		return nil, err
 	}
 	return pyjson.Encode(options, pyjson.Unicode)
+}
+
+// ReadPMModel resolves the planner policy without a runner identity or workflow writes.
+func ReadPMModel(ctx context.Context, databaseURL string) (ReviewModelPolicy, error) {
+	policy := ReviewModelPolicy{Engine: DefaultPMEngine, Model: DefaultPMModel, Effort: DefaultPMEffort}
+	if databaseURL == "" {
+		return policy, nil
+	}
+	conn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		return policy, errors.New("connect to PostgreSQL to read the PM model setting")
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	err = conn.QueryRow(ctx, "SELECT engine, model, effort FROM model_role_settings WHERE role = 'pm'").
+		Scan(&policy.Engine, &policy.Model, &policy.Effort)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return policy, fmt.Errorf("read the PM model setting: %w", err)
+	}
+	return policy, nil
 }

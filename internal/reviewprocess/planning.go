@@ -1,0 +1,198 @@
+package reviewprocess
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/uuta/sushisoup/internal/pyjson"
+	"github.com/uuta/sushisoup/internal/runtimeenv"
+)
+
+type PlanOptions struct {
+	Checkout, Engine, Model, Effort, Prompt string
+	Schema                                  []byte
+	Deadline                                time.Time
+	Environment                             runtimeenv.Environment
+	Cancelled                               func() bool
+}
+
+// planningInvocation stages only the schema and provider state in private
+// scratch. The checkout is supplied independently as committed source excerpts and a tracked path inventory.
+type planningInvocation struct {
+	directory string
+	inputs    []string
+}
+
+func (r *Runner) Plan(p PlanOptions) (any, error) {
+	if p.Engine == "sakana" {
+		return nil, errors.New("slice planning cannot isolate Sakana file reads; select a different PM engine or override the model triple")
+	}
+	parent, err := filepath.EvalSymlinks("/tmp")
+	if err != nil {
+		return nil, err
+	}
+	tree, err := os.Stat(p.Checkout)
+	if err != nil {
+		return nil, err
+	}
+	for candidate := parent; ; candidate = filepath.Dir(candidate) {
+		stat, err := os.Stat(candidate)
+		if err != nil {
+			return nil, err
+		}
+		if os.SameFile(stat, tree) {
+			return nil, errors.New("planner scratch must be outside the checkout")
+		}
+		if filepath.Dir(candidate) == candidate {
+			break
+		}
+	}
+	scratch, err := os.MkdirTemp(parent, "sushisoup-slice-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(scratch)
+	schemaPath := filepath.Join(scratch, "schema.json")
+	if err := os.WriteFile(schemaPath, p.Schema, 0600); err != nil {
+		return nil, err
+	}
+	home, err := p.Environment.Home()
+	if err != nil || !filepath.IsAbs(home) {
+		return nil, errors.New("slice planner requires an absolute home directory")
+	}
+	argv, err := CLIArgv(p.Engine, p.Model, p.Effort, schemaPath)
+	if err != nil {
+		return nil, err
+	}
+	planning := &planningInvocation{directory: scratch}
+	switch p.Engine {
+	case "codex":
+		if err := os.Mkdir(filepath.Join(scratch, "codex"), 0700); err != nil {
+			return nil, err
+		}
+		// Disable local reads, execution and connected tools. The clean
+		// workspace and isolated CODEX_HOME also exclude project instructions,
+		// user plugins, hooks, MCP servers, and user command approvals.
+		argv = []string{"codex", "-a", "never", "exec", "--ignore-user-config", "--ephemeral", "--json",
+			"--skip-git-repo-check", "-s", "read-only", "-m", p.Model,
+			"-c", "model_reasoning_effort=" + strconv.Quote(p.Effort),
+			"-c", "features.shell_tool=false", "-c", "features.view_image=false",
+			"-c", "features.apps=false", "-c", "features.plugins=false",
+			"-c", "features.multi_agent=false",
+			"-c", "features.browser_use=false", "-c", "features.in_app_browser=false",
+			"-c", "features.image_generation=false", "-c", "mcp_servers={}",
+			"-c", `web_search="disabled"`, "--output-schema", schemaPath, "-"}
+		planning.inputs = []string{"schema.json"}
+		codexHome := p.Environment.Get("CODEX_HOME")
+		if codexHome == "" {
+			codexHome = filepath.Join(home, ".codex")
+		}
+		if !filepath.IsAbs(codexHome) {
+			return nil, errors.New("slice planner requires an absolute CODEX_HOME")
+		}
+		auth, err := ReadArtifact(filepath.Join(codexHome, "auth.json"))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, errors.New("read Codex login for the isolated planner")
+		}
+		if err == nil {
+			if err := os.WriteFile(filepath.Join(scratch, "codex", "auth.json"), auth, 0600); err != nil {
+				return nil, err
+			}
+			planning.inputs = append(planning.inputs, "codex/auth.json")
+		}
+	case "claude":
+		argv = []string{"claude", "-p", "--model", p.Model, "--effort", p.Effort, "--output-format", "stream-json",
+			"--verbose", "--json-schema", string(p.Schema), "--permission-mode", "dontAsk",
+			"--tools", "", "--setting-sources", "", "--disable-slash-commands",
+			"--settings", `{"disableAllHooks":true}`, "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
+			"--no-session-persistence"}
+	case "agy":
+		// Headless requests cannot approve commands. Deny rules also win over
+		// an account-level allow rule.
+		argv[len(argv)-1] = `{"agentMode":"","toolPermission":"request-review","historySize":0,"permissions":{"allow":[],"deny":["command(*)","read_file(*)","write_file(*)","read_url(*)","execute_url(*)","download_url(*)","mcp(*)"]}}`
+	case "opencode":
+		dataHome := p.Environment.Get("XDG_DATA_HOME")
+		if dataHome == "" {
+			dataHome = filepath.Join(home, ".local", "share")
+		}
+		if !filepath.IsAbs(dataHome) {
+			return nil, errors.New("slice planner requires an absolute XDG_DATA_HOME")
+		}
+		input := "data/opencode/auth.json"
+		auth, err := ReadArtifact(filepath.Join(dataHome, "opencode", "auth.json"))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, errors.New("read opencode login for the isolated planner")
+		}
+		if err == nil {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(scratch, input)), 0700); err != nil {
+				return nil, err
+			}
+			if err := os.WriteFile(filepath.Join(scratch, input), auth, 0600); err != nil {
+				return nil, err
+			}
+			planning.inputs = append(planning.inputs, input)
+		}
+		p.Prompt += "\n\nReturn only JSON matching this schema:\n" + string(p.Schema)
+	}
+	lookup := func(name string) (string, bool) {
+		if name == "HOME" {
+			return home, true
+		}
+		return p.Environment.ChildLookup(name)
+	}
+	return r.Run(Options{
+		Argv: argv, Prompt: p.Prompt, Engine: p.Engine, Worktree: p.Checkout,
+		LogDir: filepath.Join(scratch, "logs"), Deadline: p.Deadline,
+		LookupEnv: lookup, RuntimeEnvFile: p.Environment.LoadedFile(), SakanaHome: p.Environment.SakanaHome,
+		Cancelled: p.Cancelled, Validate: func(any) error { return nil }, planning: planning,
+	})
+}
+
+func planningSandboxArgv(o Options, argv []string, scratch, platform, sandbox string) ([]string, error) {
+	if platform != "darwin" || sandbox == "" {
+		return nil, sandboxUnavailable(o.Engine)
+	}
+	quoted, err := pyjson.Encode(scratch, pyjson.ASCII)
+	if err != nil {
+		return nil, err
+	}
+	profile := `(version 1)(allow default)(deny file-write*)(allow file-write* (literal "/dev/null") (subpath ` + string(quoted) + `))`
+	if o.Engine == "agy" {
+		profile += `(allow file-write* (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))`
+	}
+	home, _ := o.LookupEnv("HOME")
+	explicit, _ := o.LookupEnv(runtimeenv.FileKey)
+	secrets, err := runtimeEnvCandidates(o, home, true, explicit)
+	if err != nil {
+		return nil, sandboxUnavailable(o.Engine)
+	}
+	if identity := o.RuntimeEnvFile; identity != nil {
+		if identity.Path == "" {
+			return nil, sandboxUnavailable(o.Engine)
+		}
+		secrets = append(secrets, identity.Path)
+	}
+	for _, secret := range secrets {
+		quoted, err := pyjson.Encode(secret, pyjson.ASCII)
+		if err != nil {
+			return nil, err
+		}
+		profile += fmt.Sprintf("(deny file-read* (literal %s))", quoted)
+	}
+	return append([]string{sandbox, "-p", profile}, argv...), nil
+}
+
+const opencodePlanningConfig = `{"update":"disable","agents":{"sushisoup-review":{"mode":"primary","permissions":[{"action":"*","resource":"*","effect":"deny"}]}}}`
+
+func (p *planningInvocation) childArgs(argv []string, scratch string) []string {
+	result := make([]string, len(argv))
+	for i, arg := range argv {
+		result[i] = strings.ReplaceAll(arg, p.directory+"/schema.json", scratch+"/schema.json")
+	}
+	return result
+}

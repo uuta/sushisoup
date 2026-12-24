@@ -37,7 +37,13 @@ func TestRoleDefaults(t *testing.T) {
 }
 
 func TestModelSettings(t *testing.T) {
-	s, _ := testStore(t)
+	s, databaseURL := testStore(t)
+	defaultPM := ReviewModelPolicy{DefaultPMEngine, DefaultPMModel, DefaultPMEffort}
+	for _, url := range []string{"", databaseURL} {
+		resolved, err := ReadPMModel(t.Context(), url)
+		require.NoError(t, err)
+		require.Equal(t, defaultPM, resolved)
+	}
 	call := func(command string, args ...string) *ModelSettingsSnapshot {
 		t.Helper()
 		r, e := s.ModelSettings(t.Context(), command, args)
@@ -76,7 +82,10 @@ func TestModelSettings(t *testing.T) {
 	show(&ReviewModelPolicy{"codex", "模型", "low"})
 	call("set", "pm", "codex", "模型", "medium")
 	show(&ReviewModelPolicy{"codex", "模型", "medium"})
-	_, err := s.ModelSettings(t.Context(), "catalog-remove", []string{"codex", "模型"})
+	resolved, err := ReadPMModel(t.Context(), databaseURL)
+	require.NoError(t, err)
+	require.Equal(t, ReviewModelPolicy{"codex", "模型", "medium"}, resolved)
+	_, err = s.ModelSettings(t.Context(), "catalog-remove", []string{"codex", "模型"})
 	require.Error(t, err)
 	show(&ReviewModelPolicy{"codex", "模型", "medium"})
 	call("reset", "pm")
