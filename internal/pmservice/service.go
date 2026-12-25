@@ -26,7 +26,6 @@ import (
 	"github.com/uuta/sushisoup/internal/pathutil"
 	"github.com/uuta/sushisoup/internal/pmprotocol"
 	"github.com/uuta/sushisoup/internal/pyjson"
-	"github.com/uuta/sushisoup/internal/redact"
 	"github.com/uuta/sushisoup/internal/reviewprocess"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
 	"github.com/uuta/sushisoup/internal/runnotify"
@@ -47,7 +46,6 @@ type Store interface {
 	PMFailures(string, int) ([]*store.PMStep, error)
 	PMRetryBeforeStart(string) (bool, error)
 	PMFail(string, string, string, string, bool) error
-	PMRejectPRDescription(string, string, string, string, string) error
 	PMComplete(string, string, string, json.RawMessage) (*store.PMStep, error)
 	PMCompletePlanning(string, string, string, json.RawMessage, store.PlanningCandidates) (*store.PMStep, error)
 	PMCheckPlanningOwnership(string, string, string) error
@@ -576,8 +574,6 @@ func (w *worker) execute(job *store.PMStep, wt string) (err error) {
 		var e error
 		challenger := pmprotocol.ChallengerPolicy(kind, input, job.Policy)
 		switch {
-		case job.RetryReason != "" && !w.prCorrectionCurrent(job, wt, input):
-			return &reviewprotocol.Error{Code: string(reviewprotocol.CodeRequestOrHeadChanged)}
 		case kind == "triage":
 			value, e = pmprotocol.Triage(input)
 		case challenger != nil:
@@ -614,41 +610,12 @@ func (w *worker) execute(job *store.PMStep, wt string) (err error) {
 			code = execution.Code
 			uncertain = execution.Uncertain
 		}
-		if kind == "pr_preparation" && code == string(reviewprotocol.CodeInvalidFinalResult) && !uncertain {
-			reason := execution.Message
-			if reason == "" {
-				reason = "PM step result must be a valid JSON object"
-			}
-			if e = w.db.PMRejectPRDescription(id, w.owner, generation, job.ReviewRequestSHA256, reason); e != nil {
-				return e
-			}
-			return err
-		}
 		if e = w.db.PMFail(id, w.owner, generation, code, uncertain); e != nil {
 			return e
 		}
 	}
 	return err
 }
-
-// A copied input still requires the current reviewed commit and request on disk.
-func (w *worker) prCorrectionCurrent(job *store.PMStep, wt string, input *pyjson.Object) bool {
-	if job.ReviewRequestSHA256 == "" || job.ReviewRequestSHA256 != job.RetryRequestSHA256 {
-		return false
-	}
-	head, err := gittext.CheckedHeadContext(w.d.cliContext(), w.d.Git, w.d.Environment, wt)
-	if err != nil || head != text(input, "head_sha") {
-		return false
-	}
-	relative := "tmp/review-executions/" + job.SourceReviewID
-	dir, err := reviewprocess.ExecutionArtifactDir(wt, job.SourceReviewID, relative)
-	if err != nil {
-		return false
-	}
-	raw, err := reviewprocess.ReadArtifact(pathutil.Join(dir, "request.json"))
-	return err == nil && reviewprocess.Digest(raw) == job.ReviewRequestSHA256
-}
-
 func (w *worker) runModel(job *store.PMStep, wt string, remaining time.Duration) (any, error) {
 	return w.runModelCall(job, wt, time.Now().Add(remaining), job.Kind, job.Kind, protocolDocument(job.Input), job.Policy())
 }
@@ -679,9 +646,6 @@ func (w *worker) runModelCall(job *store.PMStep, wt string, deadline time.Time, 
 	prompt, e := pmprotocol.Prompt(kind, input)
 	if e != nil {
 		return nil, e
-	}
-	if job.RetryReason != "" {
-		prompt += "\n\nThe previous PR description was rejected for the following rule. Correct the result using the same reviewed input.\n" + pyjson.Repr(job.RetryReason)
 	}
 	prompt, e = reviewprocess.ProviderPrompt(w.tipsCheckout, prompt, policy[0], schemaPath)
 	if e != nil {
@@ -722,14 +686,8 @@ func (w *worker) runModelCall(job *store.PMStep, wt string, deadline time.Time, 
 		LogDir: pathutil.Join(root, id), ServiceDir: w.serviceCwd, Deadline: deadline,
 		LookupEnv: w.d.Lookup, SakanaHome: w.d.sakanaHome, RuntimeEnvFile: w.d.runtimeEnvFile,
 		PlanningCompetition: competition, OnStarted: started,
-		OnUsage: func(u reviewprocess.Usage) { usage = &u; observed = time.Now() },
-		Validate: func(value any) error {
-			_, err := pmprotocol.Validate(kind, value, input)
-			if kind == "pr_preparation" && err != nil {
-				return &reviewprotocol.Error{Class: string(reviewprotocol.ClassReviewExecutionError), Code: string(reviewprotocol.CodeInvalidFinalResult), Message: redact.Credentials(err.Error())}
-			}
-			return err
-		},
+		OnUsage:  func(u reviewprocess.Usage) { usage = &u; observed = time.Now() },
+		Validate: func(value any) error { _, e := pmprotocol.Validate(kind, value, input); return e },
 	})
 }
 

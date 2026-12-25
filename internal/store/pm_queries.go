@@ -27,19 +27,10 @@ const pmClaim1SQL = `WITH candidate AS (
                      AND r.runner_id=$1 AND r.machine_id=$2
                      AND r.status NOT IN ('done','cancelled')
                    ORDER BY s.enqueued_at FOR UPDATE SKIP LOCKED LIMIT 1
-               ), claimed AS (UPDATE pm_step_executions s
+               ) UPDATE pm_step_executions s
                  SET state='running',owner_token=$3,started_at=now()
                FROM candidate WHERE s.step_execution_id=candidate.step_execution_id
-               RETURNING s.*)
-               SELECT row_to_json(q) FROM (SELECT s.*, CASE WHEN r.status='reviewing' THEN ` + currentPRRequest + ` END AS review_request_sha256,
-                 prior.result->>'rejection_reason' AS retry_reason,
-                 prior.result->>'review_request_sha256' AS retry_request_sha256
-               FROM claimed s JOIN agent_runs r ON r.run_id=s.agent_run_id
-               LEFT JOIN LATERAL (` + prFormatOrigin + `
-                 OR s.dedupe_key IN ('resume:'||prior.step_execution_id::text,
-                                     'resume:'||prior.step_execution_id::text||':retry'))
-                 ORDER BY prior.effect_applied_at DESC LIMIT 1
-               ) prior ON true) q`
+               RETURNING s.*`
 
 // app/pm_steps.py:867; arguments: pid, pgid, id, owner, generation
 const pmRecordProcess1SQL = `UPDATE pm_step_executions SET process_pid=$1,
@@ -55,8 +46,8 @@ const pmComplete1SQL = `UPDATE pm_step_executions SET state='completed',result=$
                  AND owner_token=$4
                  AND run_generation=$5 RETURNING *`
 
-// app/pm_steps.py:901; arguments: state, code, id, owner, generation, failure details
-const pmFail1SQL = `UPDATE pm_step_executions SET state=$1,error_code=$2,result=$6::jsonb,
+// app/pm_steps.py:901; arguments: state, code, id, owner, generation
+const pmFail1SQL = `UPDATE pm_step_executions SET state=$1,error_code=$2,
                    completed_at=now()
                WHERE step_execution_id=$3 AND state='running'
                  AND owner_token=$4

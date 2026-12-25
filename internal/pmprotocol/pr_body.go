@@ -489,14 +489,9 @@ type verificationCheck struct {
 	prose            string
 }
 
-// ValidateSubmissionEvidence checks the same command records used to build the PR drawer.
-func ValidateSubmissionEvidence(evidence *pyjson.Object) error {
-	_, err := submittedCommandChecks(evidence)
-	return err
-}
-
-func submittedCommandChecks(evidence *pyjson.Object) ([]verificationCheck, error) {
+func submittedChecks(input *pyjson.Object) ([]verificationCheck, error) {
 	var checks []verificationCheck
+	evidence := Object(input.Get("submission_evidence"))
 	if pyjson.Truthy(evidence.Get("commands")) {
 		commands, ok := evidence.Get("commands").([]any)
 		if !ok {
@@ -540,7 +535,7 @@ func submittedCommandChecks(evidence *pyjson.Object) ([]verificationCheck, error
 				return nil, fmt.Errorf("open_pr submitted verification requires a concrete command")
 			}
 			outcome = redact.Credentials(outcome)
-			group = group || !concreteRecordedOutcome(outcome)
+			group = group || !concreteOutcome(outcome)
 			checks = append(checks, verificationCheck{command: safeCommand, outcome: outcome})
 		}
 		if group {
@@ -548,14 +543,6 @@ func submittedCommandChecks(evidence *pyjson.Object) ([]verificationCheck, error
 				return nil, err
 			}
 		}
-	}
-	return checks, nil
-}
-
-func submittedChecks(input *pyjson.Object) ([]verificationCheck, error) {
-	checks, err := submittedCommandChecks(Object(input.Get("submission_evidence")))
-	if err != nil {
-		return nil, err
 	}
 	reviews, _ := input.Get("verification").([]any)
 	for _, entry := range reviews {

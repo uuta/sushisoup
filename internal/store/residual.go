@@ -111,7 +111,6 @@ JOIN review_results rr ON rr.execution_id=e.execution_id
 WHERE s.agent_run_id=$1 AND s.run_generation::text=r.metadata->>'orchestration_generation'
   AND s.source_review_execution_id::text=r.metadata->>'review_execution_id'
   AND s.step_kind='pr_preparation' AND s.error_code IS NOT NULL
-  AND NOT (s.state='failed' AND s.error_code='invalid_final_result' AND s.effect_state='applied')
   AND `+residualReview, runID)
 	if err != nil || job == nil {
 		return nil, err

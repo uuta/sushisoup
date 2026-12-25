@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/uuta/sushisoup/internal/pmprotocol"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/pytext"
 	"github.com/uuta/sushisoup/internal/pyuuid"
@@ -173,12 +172,6 @@ func (s *Store) submitEngineer(a engineerSubmission, replayOnly bool) (submissio
 			}
 			submission = existing
 			return nil
-		}
-		// Apply new admission rules only after checking for a committed receipt.
-		if a.Kind == "candidate" {
-			if err := pmprotocol.ValidateSubmissionEvidence(reviewObject(payload.Get("verification_evidence"))); err != nil {
-				return EngineerMalformed(fmt.Sprintf("verification evidence rejected: %s. Include a recorded outcome, for example %s", err, `{"commands":["go test ./..."],"outcomes":["passed"]}`))
-			}
 		}
 		if replayOnly {
 			return nil

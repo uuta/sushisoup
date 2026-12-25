@@ -53,7 +53,7 @@ func Validate(kind string, value any, input *pyjson.Object) (*pyjson.Object, err
 	}
 	action := Text(result, "action")
 	if !slices.Contains(actions, action) {
-		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, fmt.Sprintf("invalid %s action. Expected %s", kind, strings.Join(actions, " or ")))
+		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, fmt.Sprintf("invalid %s action %s", kind, pyjson.Repr(result.Get("action"))))
 	}
 	nonempty := func(key string) bool { s, ok := result.Get(key).(string); return ok && pytext.Strip(s) != "" }
 	if !nonempty("summary") {

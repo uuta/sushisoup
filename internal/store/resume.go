@@ -71,23 +71,14 @@ func (s *Store) CommandResume(repo string, issue int, reset bool, actor, reason 
 	status := "ready"
 	var preview *PMStep
 	if !cancelled && run.Get("pr_number") == nil {
-		preparationID, err := resumePRDescription(tx, run)
+		preview, err = residualPreviewToResume(tx, run)
 		if err != nil {
 			return nil, err
 		}
-		if preparationID == "" {
-			preview, err = residualPreviewToResume(tx, run)
-			if err != nil {
-				return nil, err
-			}
-			if preview != nil {
-				preparationID = preview.ID
-			}
-		}
-		if preparationID != "" {
+		if preview != nil {
 			status = "reviewing"
 			details.Set("resumed_status", status)
-			details.Set("resumed_pr_preparation_step_id", preparationID)
+			details.Set("resumed_pr_preparation_step_id", preview.ID)
 		}
 	}
 	auditRaw, err := reviewJSON(audit)
