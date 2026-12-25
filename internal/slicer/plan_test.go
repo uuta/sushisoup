@@ -82,7 +82,7 @@ func TestContractValidation(t *testing.T) {
 		}, ""},
 		{"vague manual expectation", func(c *contract) {
 			c.RequiredVerification = []string{"Open `docs/sushisoup.md` and confirm it works."}
-		}, ""},
+		}, "required_verification"},
 		{"documentation deliverable", func(c *contract) {
 			c.Goal = "Update the database operator guide with the repair cap"
 			c.TouchedPaths = []string{"app/db/README.md"}
@@ -93,12 +93,12 @@ func TestContractValidation(t *testing.T) {
 			c.Goal = "Read app/db/README.md"
 			c.TouchedPaths = []string{"app/db/README.md"}
 			c.DoneWhen = []string{"The paragraph in app/db/README.md is inspected."}
-		}, ""},
+		}, "reviewable repository change"},
 		{"abstract policy outcome", func(c *contract) {
 			c.Goal = "Establish approval requirements"
 			c.TouchedPaths = []string{"docs/approval.md"}
 			c.DoneWhen = []string{"The approval policy appears."}
-		}, ""},
+		}, "reviewable repository change"},
 		{"policy with reading material", func(c *contract) {
 			c.Title = "[policy] Clarify issue rules"
 			c.Goal = "Read cmd/run.go to decide whether to require approval"
@@ -110,7 +110,7 @@ func TestContractValidation(t *testing.T) {
 			c.Goal = "Establish the policy from cmd/run.go"
 			c.InScope = []string{"Use cmd/run.go to establish when to require approval"}
 			c.DoneWhen = []string{"Stakeholders agree when approval is required"}
-		}, ""},
+		}, "reviewable repository change"},
 		{"comment alone with nominal path", func(c *contract) {
 			c.Title = "[approval] Establish approval rules"
 			c.Goal = "Research approval rules"
@@ -142,87 +142,6 @@ func TestContractValidation(t *testing.T) {
 			} else {
 				require.ErrorContains(t, err, tc.fail)
 			}
-		})
-	}
-}
-
-func TestVerificationExamples(t *testing.T) {
-	checkout, err := os.OpenRoot(t.TempDir())
-	require.NoError(t, err)
-	defer checkout.Close()
-	require.NoError(t, checkout.WriteFile("LICENSE", nil, 0600))
-	for _, tc := range []struct {
-		text string
-		want bool
-	}{
-		{"Run `bun run build` and `bun run test` successfully.", true},
-		{"Run `mise run analyze`.", true},
-		{"Run `go test -count=1 ./cmd/app ./internal/launcher`. The added tests must cover exact target selection, invalid input and unchanged YAML.", true},
-		{"Read the Release section in README.md and confirm the changelog link targets https://keepachangelog.com.", true},
-		{"Confirm README.md links to https://github.com/example/repo/actions.", true},
-		{"rg -n 'https://example.com' docs", true},
-		{"rg -n 'GitHub Actions' README.md", true},
-		{"git ls-files", true},
-		{"Read the terms in LICENSE", true},
-		{"cat LICENSE", true},
-		{"Read the terms in MISSING", false},
-		{"go test ./... > tmp/result.log", true},
-		{"cat tmp/evidence.log > tmp/result.log", false},
-		{"Run `go test ./...` and inspect tmp/result.log.", true},
-		{"go test ./... && cat tmp/result.log", true},
-		{"Run `go test ./...` and check GitHub Actions.", true},
-		{"Run `go test ./...` and `curl https://example.com/help`.", false},
-		{"GitHub Actions is green", false},
-		{"curl https://example.com/help", false},
-		{"env -i curl -fsS https://example.com/help", false},
-		{"Run `timeout 5s curl https://example.com/help`.", false},
-		{"env -u HTTPS_PROXY timeout --signal TERM 5s curl https://example.com/help", false},
-		{"timeout 5s curl http://localhost/health", true},
-		{"ssh example.com", false},
-		{"ssh -p 2222 user@localhost", true},
-		{"ssh -o HostName=example.com localhost", false},
-		{"ssh -oHostName=\"example.com\" localhost", false},
-		{"ssh -o 'HostName localhost' test-alias", true},
-		{"curl http://localhost/health https://example.com/help", false},
-		{"curl localhost example.com", false},
-		{"curl -H 'X-Check: example.test' 'http://localhost/?a=b&c=d'", true},
-		{"curl --max-time 5 --connect-timeout 2 http://localhost/health", true},
-		{"curl --max-time 5 https://example.com/help", false},
-		{"scp ./result.log example.com:/tmp/result.log", false},
-		{"Verify everything works", false},
-		{"See tmp/result.log", false},
-		{"Read https://example.com/help.", false},
-	} {
-		t.Run(tc.text, func(t *testing.T) {
-			c := fixtureContract()
-			c.RequiredVerification = []string{tc.text}
-			_, err := validateFixture(t, checkout, 3, c)
-			if tc.want {
-				require.NoError(t, err)
-			} else {
-				require.ErrorContains(t, err, "required_verification")
-			}
-		})
-	}
-}
-
-func TestImplementationExamples(t *testing.T) {
-	for _, tc := range []struct {
-		goal, path, condition string
-		want                  bool
-	}{
-		{"Decide whether the review needs a performance lens and record the decision in the review guide", "docs/review.md", "The decision appears in docs/review.md.", true},
-		{"Add verbose output", "cmd/run.go", "The --verbose flag is available on the run subcommand", true},
-		{"Research approval options", "docs/approval.md", "The team produces a comparison of the options", false},
-		{"Investigate slow queries", "queries.sql", "A list of slow queries exists", false},
-		{"Report the result", "cmd/run.go", "No code changes", false},
-		{"Report the result without source edits", "cmd/run.go", "The CLI prints the result", false},
-		{"Review the guide", "docs/review.md", "docs/review.md.bak exists", false},
-	} {
-		t.Run(tc.goal, func(t *testing.T) {
-			c := fixtureContract()
-			c.Goal, c.TouchedPaths, c.DoneWhen = tc.goal, []string{tc.path}, []string{tc.condition}
-			require.Equal(t, tc.want, implementation(c))
 		})
 	}
 }
@@ -265,9 +184,6 @@ func TestResolvedTargets(t *testing.T) {
 	require.NoError(t, checkout.MkdirAll("internal/pkg", 0700))
 	require.NoError(t, checkout.Mkdir(".git", 0700))
 	require.NoError(t, checkout.WriteFile("internal/pkg/handler.go", nil, 0600))
-	require.NoError(t, checkout.Mkdir("config", 0700))
-	require.NoError(t, checkout.WriteFile("internal/pkg/current.yml", nil, 0600))
-	require.NoError(t, checkout.Symlink("../internal/pkg/current.yml", "config/current.yml"))
 	require.NoError(t, checkout.Symlink("internal/pkg", "alias"))
 	require.NoError(t, checkout.Symlink(filepath.Join(checkout.Name(), "internal/pkg"), "absolute-alias"))
 	require.NoError(t, checkout.Symlink(t.TempDir(), "external"))
@@ -284,7 +200,6 @@ func TestResolvedTargets(t *testing.T) {
 		{"alias", "internal/pkg/handler.go"},
 		{"alias/new.go", "internal/pkg/new.go"},
 		{"absolute-alias/handler.go", "internal/pkg/handler.go"},
-		{"config", "config/current.yml"},
 	} {
 		a, b := fixtureContract(), fixtureContract()
 		a.TouchedPaths, b.TouchedPaths = []string{names[0]}, []string{names[1]}

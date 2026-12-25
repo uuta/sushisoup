@@ -44,11 +44,11 @@ func TestSliceCLI(t *testing.T) {
 		return string(out)
 	}
 	git("init", "-q")
-	require.NoError(t, os.WriteFile(filepath.Join(checkout, "summary.go"), []byte("package base\n\nfunc summarySourceFixture() {}\n"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(checkout, "base.go"), []byte("package base\n\nfunc summarySourceFixture() {}\n"), 0600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "outside.txt"), []byte("unrelatedSourceFixture"), 0600))
 	require.NoError(t, os.Symlink(filepath.Join(dir, "outside.txt"), filepath.Join(checkout, "outside-link")))
-	require.NoError(t, os.WriteFile(filepath.Join(checkout, "summary_test.go"), []byte("package base\n\nfunc summaryTestFixture() {}\n"), 0600))
-	git("add", "summary.go", "summary_test.go", "outside-link")
+	require.NoError(t, os.WriteFile(filepath.Join(checkout, "base_test.go"), []byte("package base\n\nfunc summaryTestFixture() {}\n"), 0600))
+	git("add", "base.go", "base_test.go", "outside-link")
 	git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "initial")
 	write := func(path, text string, mode os.FileMode) {
 		t.Helper()
@@ -82,7 +82,7 @@ case " $* " in *'features.shell_tool=false'*'features.view_image=false'*'mcp_ser
 [ -z "$(cat %q 2>/dev/null || true)" ]
 if (printf unexpected > %q) 2>/dev/null; then exit 11; fi
 prompt=$(cat)
-case "$prompt" in *summary.go*summarySourceFixture*) ;; *) exit 12;; esac
+case "$prompt" in *base.go*summarySourceFixture*) ;; *) exit 12;; esac
 case "$prompt" in *summaryTestFixture*) ;; *) exit 17;; esac
 case "$prompt" in *unrelatedSourceFixture*|*uncommittedSourceFixture*) exit 16;; esac
 if printf '%%s' "$prompt" | grep -q 'invalid-plan-fixture'; then
@@ -90,7 +90,7 @@ if printf '%%s' "$prompt" | grep -q 'invalid-plan-fixture'; then
   exit 0
 fi
 cat <<'OUTPUT'
-{"type":"item.completed","item":{"type":"agent_message","text":"{\"slices\":[{\"title\":\"[cli] Expose summary\",\"goal\":\"Expose the summary through the CLI\",\"touched_paths\":[\"cmd.go\"],\"in_scope\":[\"Wire the CLI\"],\"out_of_scope\":[\"Deployment\"],\"done_when\":[\"The CLI prints the summary\"],\"not_done_if\":[\"The CLI prints an empty summary\"],\"required_verification\":[\"go test ./...\"],\"depends_on\":[1]},{\"title\":\"[core] Compute summary\",\"goal\":\"Compute the summary in summary.go\",\"touched_paths\":[\"summary.go\"],\"in_scope\":[\"Summary logic\"],\"out_of_scope\":[\"CLI\"],\"done_when\":[\"The summary includes all entries\"],\"not_done_if\":[\"An entry is skipped\"],\"required_verification\":[\"go test ./...\"],\"depends_on\":[]}]}"}}
+{"type":"item.completed","item":{"type":"agent_message","text":"{\"slices\":[{\"title\":\"[cli] Expose summary\",\"goal\":\"Expose the summary through the CLI\",\"touched_paths\":[\"cmd.go\"],\"in_scope\":[\"Wire the CLI\"],\"out_of_scope\":[\"Deployment\"],\"done_when\":[\"The CLI prints the summary\"],\"not_done_if\":[\"The CLI prints an empty summary\"],\"required_verification\":[\"go test ./...\"],\"depends_on\":[1]},{\"title\":\"[core] Compute summary\",\"goal\":\"Compute the summary in base.go\",\"touched_paths\":[\"base.go\"],\"in_scope\":[\"Summary logic\"],\"out_of_scope\":[\"CLI\"],\"done_when\":[\"The summary includes all entries\"],\"not_done_if\":[\"An entry is skipped\"],\"required_verification\":[\"go test ./...\"],\"depends_on\":[]}]}"}}
 {"type":"turn.completed"}
 OUTPUT
 `, envFile, filepath.Join(checkout, "unexpected")), 0700)
@@ -145,9 +145,9 @@ esac
 	t.Chdir(caller)
 
 	git("config", "core.fsmonitor", hook)
-	committedSource, err := os.ReadFile(filepath.Join(checkout, "summary.go"))
+	committedSource, err := os.ReadFile(filepath.Join(checkout, "base.go"))
 	require.NoError(t, err)
-	write(filepath.Join(checkout, "summary.go"), string(committedSource)+"// uncommittedSourceFixture\n", 0600)
+	write(filepath.Join(checkout, "base.go"), string(committedSource)+"// uncommittedSourceFixture\n", 0600)
 	code, out, diag := invoke("--goal", "Show a summary", "--dry-run")
 	require.NoFileExists(t, hook+".called")
 	git("config", "--unset", "core.fsmonitor")
@@ -155,11 +155,11 @@ esac
 	require.Contains(t, out, "## Required verification")
 	require.Less(t, strings.Index(out, "# [core]"), strings.Index(out, "# [cli]"))
 	require.NoFileExists(t, calls)
-	require.Equal(t, " M summary.go\n", git("status", "--porcelain", "--untracked-files=all"))
-	write(filepath.Join(checkout, "summary.go"), string(committedSource), 0600)
+	require.Equal(t, " M base.go\n", git("status", "--porcelain", "--untracked-files=all"))
+	write(filepath.Join(checkout, "base.go"), string(committedSource), 0600)
 	require.Empty(t, git("status", "--porcelain", "--untracked-files=all"))
 
-	code, out, diag = invoke("--create", "--goal", "invalid-plan-fixture summary")
+	code, out, diag = invoke("--create", "--goal", "invalid-plan-fixture")
 	require.Equal(t, 1, code, diag)
 	require.Empty(t, out)
 	require.Contains(t, diag, "expected 1–3 slices")

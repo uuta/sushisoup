@@ -89,18 +89,10 @@ func resolveTarget(root *os.Root, name string) (sliceTarget, error) {
 }
 
 func pathsOverlap(a, b sliceTarget, fold bool) bool {
-	return pathPrefixOverlap(a.name, b.name, fold) || pathPrefixOverlap(a.resolved, b.resolved, fold) ||
-		a.info != nil && b.info != nil && os.SameFile(a.info, b.info)
-}
-
-func pathPrefixOverlap(a, b string, fold bool) bool {
-	if a == "" || b == "" {
-		return false
-	}
-	left, right := strings.Split(a, "/"), strings.Split(b, "/")
+	left, right := strings.Split(a.resolved, "/"), strings.Split(b.resolved, "/")
 	for i := range min(len(left), len(right)) {
 		if left[i] != right[i] && (!fold || !strings.EqualFold(left[i], right[i])) {
-			return false
+			return a.info != nil && b.info != nil && os.SameFile(a.info, b.info)
 		}
 	}
 	return true
