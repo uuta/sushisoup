@@ -83,9 +83,6 @@ func TestWorktreeCleanupWithGit(t *testing.T) {
 			}
 			var children []childProcess
 			var interactivePID int
-			removeLocal := func() (worktree.Removal, error) {
-				return worktree.Remove(repo, target, "feat/1", head, nil)
-			}
 			if scenario == "removed" || scenario == "terminal" {
 				detached := exec.Command("sh", "-c", "printf ready; read line")
 				detached.Dir = wt
@@ -110,35 +107,33 @@ os.execv("/bin/sh", ["sh", "-c", "read line"])
 				children = append(children, childProcess{interactive, startCleanupTestProcess(t, interactive)})
 				interactivePID = interactive.Process.Pid
 			}
-			if len(children) > 0 {
-				pids := make([]string, 0, len(children))
-				for _, child := range children {
-					pids = append(pids, strconv.Itoa(child.cmd.Process.Pid))
-				}
-				terminals, err := exec.Command("ps", "-p", strings.Join(pids, ","), "-o", "pid=,tty=").Output()
-				require.NoError(t, err)
-				cwd, err := filepath.EvalSymlinks(wt)
-				require.NoError(t, err)
-				removeLocal = func() (worktree.Removal, error) {
-					return worktree.RemoveWithProcessReader(repo, target, "feat/1", head, func(name string, _ ...string) ([]byte, error) {
-						switch name {
-						case "lsof":
-							var output []byte
-							for _, child := range children {
-								select {
-								case <-child.exited:
-								default:
-									output = fmt.Appendf(output, "p%d\x00\nn%s\x00\n", child.cmd.Process.Pid, cwd)
-								}
-							}
-							return output, nil
-						case "ps":
-							// Exited fixtures have no cwd entry and are ignored by the scan.
-							return terminals, nil
+			// Include the test runner so ps output has a row even without child fixtures.
+			// Only children can get a cwd entry for the worktree below.
+			pids := []string{strconv.Itoa(os.Getpid())}
+			for _, child := range children {
+				pids = append(pids, strconv.Itoa(child.cmd.Process.Pid))
+			}
+			terminals, err := exec.Command("ps", "-p", strings.Join(pids, ","), "-o", "pid=,tty=").Output()
+			require.NoError(t, err)
+			cwd, err := filepath.EvalSymlinks(wt)
+			require.NoError(t, err)
+			readProcesses := func(name string, _ ...string) ([]byte, error) {
+				switch name {
+				case "lsof":
+					var output []byte
+					for _, child := range children {
+						select {
+						case <-child.exited:
 						default:
-							return nil, fmt.Errorf("unexpected process scan command %q", name)
+							output = fmt.Appendf(output, "p%d\x00\nn%s\x00\n", child.cmd.Process.Pid, cwd)
 						}
-					})
+					}
+					return output, nil
+				case "ps":
+					// Exited fixtures have no cwd entry and are ignored by the scan.
+					return terminals, nil
+				default:
+					return nil, fmt.Errorf("unexpected process scan command %q", name)
 				}
 			}
 			calls := 0
@@ -151,7 +146,7 @@ os.execv("/bin/sh", ["sh", "-c", "read line"])
 						local.RemainingProcesses = 1
 						err = fmt.Errorf("injected stop failure (1 remaining)")
 					} else {
-						local, err = removeLocal()
+						local, err = worktree.RemoveWithProcessReader(repo, target, "feat/1", head, readProcesses)
 					}
 					if fault {
 						require.NoError(t, err, "local worktree removal failed")
@@ -168,7 +163,7 @@ os.execv("/bin/sh", ["sh", "-c", "read line"])
 				}
 			}
 			observed := watcherRun(t, s)
-			err := s.CleanupFinishedWorktree(fixtureAs[WatcherRun](observed), cleanup)
+			err = s.CleanupFinishedWorktree(fixtureAs[WatcherRun](observed), cleanup)
 			if fault {
 				if scenario == "connection_loss" {
 					require.Error(t, err)
