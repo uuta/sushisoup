@@ -76,6 +76,12 @@ func TestPRPreparationMasksQuotedArgvCredentials(t *testing.T) {
 			[]string{"Command: bash -c 'deploy --token [REDACTED] --env test'\nOutcome: Passed"}},
 		{"following quoted argument", "command", []any{"bash", "-c", "deploy --token 'example-secret' && echo 'done ok'"}, false, false,
 			[]string{`Command: bash -c 'deploy --token [REDACTED] && echo '"'"'done ok'"'"''`, "Outcome: Passed"}},
+		{"adjacent quote fragments in another operand", "command", []any{"bash", "-c", `deploy --token 'example-secret' && echo '[REDACTED]'"suffix"`}, false, false,
+			[]string{`Command: bash -c 'deploy --token [REDACTED] && echo '"'"'[REDACTED]'"'"'"suffix"'`, "Outcome: Passed"}},
+		{"literal marker in label", "command", []any{"bash", "-c", `deploy --token example-secret --label "'[REDACTED]'"`}, false, false,
+			[]string{`Command: bash -c 'deploy --token [REDACTED] --label "'"'"'[REDACTED]'"'"'"'`, "Outcome: Passed"}},
+		{"nested unquoted token before another command", "command", []any{"bash", "-c", `bash -c "deploy --token example-secret" && echo "done ok"`}, false, false,
+			[]string{`Command: bash -c 'bash -c "deploy --token [REDACTED] " && echo "done ok"'`, "Outcome: Passed"}},
 		{"nested shell", "command", []any{"bash", "-c", nested}, false, false,
 			[]string{`Command: bash -c 'bash -c "deploy --token [REDACTED] "'`, "Outcome: Passed"}},
 		{"separate password argument", "command", []any{"deploy", "--password", "example-secret"}, false, false,
@@ -97,6 +103,12 @@ func TestPRPreparationMasksQuotedArgvCredentials(t *testing.T) {
 			[]string{`{"cmd": ["bash", "-c", "bash -c \"deploy --token '[REDACTED]' \""]}`, `Command record 1: {"outcome": "Passed"}`}},
 		{"argv", "argv", []any{"bash", "-c", nested}, false, false,
 			[]string{`{"argv": ["bash", "-c", "bash -c \"deploy --token '[REDACTED]' \""]}`, `Command record 1: {"outcome": "Passed"}`}},
+		{"cmd with nested unquoted token", "cmd", []any{"bash", "-c", `bash -c "deploy --token example-secret"`}, false, false,
+			[]string{`{"cmd": ["bash", "-c", "bash -c \"deploy --token [REDACTED] \""]}`, `Command record 1: {"outcome": "Passed"}`}},
+		{"argv with nested unquoted token", "argv", []any{"bash", "-c", `bash -c "deploy --token example-secret"`}, false, false,
+			[]string{`{"argv": ["bash", "-c", "bash -c \"deploy --token [REDACTED] \""]}`, `Command record 1: {"outcome": "Passed"}`}},
+		{"invocation with nested unquoted token", "invocation", []any{"bash", "-c", `bash -c "deploy --token example-secret"`}, false, false,
+			[]string{`{"invocation": ["bash", "-c", "bash -c \"deploy --token [REDACTED] \""]}`, `Command record 1: {"outcome": "Passed"}`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			record := pyjson.O(tc.key, tc.argv)

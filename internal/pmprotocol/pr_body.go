@@ -637,12 +637,30 @@ func publicationArgv(args []any) []any {
 		if strings.HasPrefix(previous, "--") {
 			redacted = redactArgValue(previous+" ", value, redacted)
 		}
-		if redacted != value {
-			// Separate a masked quoted value from the enclosing script quote.
-			// Shells ignore this separator, and the drawer scan stops at it.
-			redacted = strings.NewReplacer(`'[REDACTED]'"`, `'[REDACTED]' "`, `"[REDACTED]"'`, `"[REDACTED]" '`).Replace(redacted)
+		// A masked shell value needs a separator before an enclosing quote,
+		// or the joined command can absorb that quote and later arguments.
+		// Ask the same redactor whether the marker is a credential value
+		// before inserting a separator. Literal markers are ordinary text.
+		const marker = "[REDACTED]"
+		var separated strings.Builder
+		for remaining := redacted; ; {
+			prefix, suffix, found := strings.Cut(remaining, marker)
+			separated.WriteString(prefix)
+			if !found {
+				break
+			}
+			quotes := suffix[:len(suffix)-len(strings.TrimLeft(suffix, `"'`))]
+			closing := ""
+			if quotes != "" && strings.HasSuffix(prefix, quotes[:1]) {
+				closing = quotes[:1]
+			}
+			separated.WriteString(marker + closing)
+			if len(quotes) > len(closing) && redact.Credentials(prefix+"x"+closing) == prefix+marker+closing {
+				separated.WriteByte(' ')
+			}
+			remaining = suffix[len(closing):]
 		}
-		safe[i] = redacted
+		safe[i] = separated.String()
 		previous = value
 	}
 	return safe
