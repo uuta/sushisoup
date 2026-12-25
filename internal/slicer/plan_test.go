@@ -3,6 +3,7 @@ package slicer
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/pyjson"
+	"github.com/uuta/sushisoup/internal/runtimeenv"
 )
 
 func fixtureContract() contract {
@@ -48,24 +50,9 @@ func TestContractValidation(t *testing.T) {
 		{"empty check", func(c *contract) { c.RequiredVerification = []string{" "} }, "required_verification"},
 		{"vague check", func(c *contract) { c.RequiredVerification = []string{"Verify that everything works"} }, "required_verification"},
 		{"hosted CI command", func(c *contract) { c.RequiredVerification = []string{"`gh pr checks 123`"} }, "required_verification"},
-		{"external CI URL", func(c *contract) { c.RequiredVerification = []string{"curl -fsS https://ci.example.com/builds/latest"} }, "required_verification"},
 		{"CI URL variable", func(c *contract) { c.RequiredVerification = []string{"`curl -fsS \"$CI_URL\"`"} }, "required_verification"},
-		{"implicit remote fetch", func(c *contract) { c.RequiredVerification = []string{"wget -q \"$BUILD_SERVER\""} }, "required_verification"},
 		{"local file predicate", func(c *contract) { c.RequiredVerification = []string{"test -f cmd/run.go"} }, ""},
-		{"local grep with literal URL", func(c *contract) {
-			c.RequiredVerification = []string{"grep -F 'https://example.com/help' README.md"}
-		}, ""},
-		{"formatted local grep with literal URL", func(c *contract) {
-			c.RequiredVerification = []string{"`grep -F \"https://example.com/help\" README.md`"}
-		}, ""},
-		{"remote fetch chained to local grep", func(c *contract) {
-			c.RequiredVerification = []string{"grep -F 'https://example.com/help' README.md && curl -fsS https://ci.example.com/builds/latest"}
-		}, "required_verification"},
-		{"remote substitution in grep arguments", func(c *contract) {
-			c.RequiredVerification = []string{"grep -F 'https://example.com/help' \"$(curl -fsS https://ci.example.com/builds/latest)\""}
-		}, "required_verification"},
-		{"local server", func(c *contract) { c.RequiredVerification = []string{"curl -fsS http://127.0.0.1:3000/health"} }, ""},
-		{"hosted CI manual", func(c *contract) { c.RequiredVerification = []string{"Verify `review.yml` passes in GitHub Actions"} }, "required_verification"},
+		{"hosted CI manual", func(c *contract) { c.RequiredVerification = []string{"Verify `review.yml` passes in GitHub Actions"} }, ""},
 		{"temporary evidence", func(c *contract) { c.RequiredVerification = []string{"cat tmp/evidence.txt"} }, "required_verification"},
 		{"merge owner", func(c *contract) { c.BeforeMergeChecks = []mergeCheck{{Check: "Canary", Timing: "After CI"}} }, "owner and timing"},
 		{"manual local inspection", func(c *contract) {
@@ -82,7 +69,7 @@ func TestContractValidation(t *testing.T) {
 		}, ""},
 		{"vague manual expectation", func(c *contract) {
 			c.RequiredVerification = []string{"Open `docs/sushisoup.md` and confirm it works."}
-		}, "required_verification"},
+		}, ""},
 		{"documentation deliverable", func(c *contract) {
 			c.Goal = "Update the database operator guide with the repair cap"
 			c.TouchedPaths = []string{"app/db/README.md"}
@@ -93,12 +80,12 @@ func TestContractValidation(t *testing.T) {
 			c.Goal = "Read app/db/README.md"
 			c.TouchedPaths = []string{"app/db/README.md"}
 			c.DoneWhen = []string{"The paragraph in app/db/README.md is inspected."}
-		}, "reviewable repository change"},
+		}, ""},
 		{"abstract policy outcome", func(c *contract) {
 			c.Goal = "Establish approval requirements"
 			c.TouchedPaths = []string{"docs/approval.md"}
 			c.DoneWhen = []string{"The approval policy appears."}
-		}, "reviewable repository change"},
+		}, ""},
 		{"policy with reading material", func(c *contract) {
 			c.Title = "[policy] Clarify issue rules"
 			c.Goal = "Read cmd/run.go to decide whether to require approval"
@@ -110,7 +97,7 @@ func TestContractValidation(t *testing.T) {
 			c.Goal = "Establish the policy from cmd/run.go"
 			c.InScope = []string{"Use cmd/run.go to establish when to require approval"}
 			c.DoneWhen = []string{"Stakeholders agree when approval is required"}
-		}, "reviewable repository change"},
+		}, ""},
 		{"comment alone with nominal path", func(c *contract) {
 			c.Title = "[approval] Establish approval rules"
 			c.Goal = "Research approval rules"
@@ -144,6 +131,119 @@ func TestContractValidation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSliceVerification(t *testing.T) {
+	for _, tc := range []struct {
+		check  string
+		accept bool
+	}{
+		{"Run `bun run build` and `bun run test` successfully.", true},
+		{"Run `mise run analyze`.", true},
+		{"Run `go test -count=1 ./cmd/app ./internal/launcher`. The added tests must cover exact target selection, invalid input and unchanged YAML.", true},
+		{"Read the Release section in README.md and confirm the changelog link targets https://keepachangelog.com.", true},
+		{"rg -n 'https://example.com' docs", true},
+		{"mise run analyze", true},
+		{"git ls-files", true},
+		{"rg -n TODO docs", true},
+		{"go test", true},
+		{"pytest", true},
+		{"Inspect LICENSE", true},
+		{"Inspect docs/review", true},
+		{"Review the result", false},
+		{"Verify everything works", false},
+		{"GitHub Actions is green", false},
+		{"Read `GitHub Actions` and `tmp/result.log`", false},
+		{"Run `printf \"%s\" \"$CI_URL\"`", false},
+		{"See tmp/result.log", false},
+		{"See `tmp/result.log`", false},
+		{"Run `go test ./...` to reproduce the GitHub Actions check locally.", true},
+		{"Run `go test ./...` and see tmp/result.log", true},
+		{"Run `cat tmp/result.log` or check `docs/README.md`", true},
+		{"curl https://example.com", true},
+		{"run ``curl https://example.com/help``", true},
+	} {
+		t.Run(tc.check, func(t *testing.T) {
+			require.Equal(t, tc.accept, validVerification([]string{tc.check}))
+		})
+	}
+}
+
+func TestSliceVerificationList(t *testing.T) {
+	const manual = "With Dark selected, flip the emulated system preference and confirm the page stays dark. Select Light while the system is dark and confirm that Light applies immediately."
+	const command = "go test ./..."
+	checkout, err := os.OpenRoot(t.TempDir())
+	require.NoError(t, err)
+	defer checkout.Close()
+	for _, tc := range []struct {
+		name   string
+		checks []string
+		accept bool
+	}{
+		{"manual check alongside a command", []string{manual, command}, true},
+		{"manual check alone", []string{manual}, false},
+		{"vague despite a command", []string{command, "Verify everything works"}, false},
+		{"hosted CI despite a command", []string{command, "GitHub Actions is green"}, false},
+		{"temporary evidence despite a command", []string{command, "See tmp/result.log"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := fixtureContract()
+			c.RequiredVerification = tc.checks
+			_, err := validateFixture(t, checkout, 3, c)
+			if tc.accept {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "required_verification")
+			}
+		})
+	}
+}
+
+func TestImplementationOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		goal, outcome string
+		accept        bool
+	}{
+		{"Decide whether the review needs a performance lens and record the decision in the review guide", "docs/review.md records the decision", true},
+		{"Add verbose output", "The --verbose flag is available on the run subcommand", true},
+		{"Research approval options", "The team produces a comparison of the options", false},
+		{"Investigate slow queries", "A list of slow queries exists", false},
+		{"Investigate slow queries", "docs/review.md.bak lists the slow queries", false},
+		{"Add verbose output", "No code changes", false},
+		{"Improve output without code changes", "docs/review.md records the decision", false},
+	} {
+		t.Run(tc.goal+"/"+tc.outcome, func(t *testing.T) {
+			c := fixtureContract()
+			c.Goal, c.DoneWhen, c.TouchedPaths = tc.goal, []string{tc.outcome}, []string{"docs/review.md"}
+			require.Equal(t, tc.accept, implementation(c))
+		})
+	}
+}
+
+func TestCheckoutContext(t *testing.T) {
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+	}
+	git("init", "--quiet")
+	tracked := []string{".env", "AGENTS.md", "README.md", "docs/README.md", "docs/unrelated.md", "ui/view.go", "widget/.env.sample", "widget/fixture.pem", "widget/signing.key", "widget/widget.go"}
+	for _, name := range tracked {
+		file := filepath.Join(dir, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
+		require.NoError(t, os.WriteFile(file, []byte(name), 0600))
+	}
+	git("add", "--force", ".")
+	git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--quiet", "-m", "Add files")
+	paths, excerpts, err := checkoutContext(t.Context(), dir, runtimeenv.Environment{}, "Fix UI and update the widget")
+	require.NoError(t, err)
+	require.ElementsMatch(t, tracked, paths)
+	require.ElementsMatch(t, []sourceExcerpt{
+		{"AGENTS.md", "AGENTS.md"}, {"README.md", "README.md"}, {"docs/README.md", "docs/README.md"}, {"widget/widget.go", "widget/widget.go"}, {"ui/view.go", "ui/view.go"},
+	}, excerpts)
 }
 
 func TestDependencyValidation(t *testing.T) {
@@ -189,6 +289,8 @@ func TestResolvedTargets(t *testing.T) {
 	require.NoError(t, checkout.Symlink(t.TempDir(), "external"))
 	require.NoError(t, checkout.Symlink(".git", "metadata"))
 	require.NoError(t, checkout.Symlink("cycle", "cycle"))
+	require.NoError(t, checkout.Mkdir("config", 0700))
+	require.NoError(t, checkout.Symlink("../internal/pkg/handler.go", "config/current.yml"))
 	for _, name := range []string{"external/new.go", "metadata/config", "cycle/file"} {
 		c := fixtureContract()
 		c.TouchedPaths = []string{name}
@@ -196,6 +298,7 @@ func TestResolvedTargets(t *testing.T) {
 		require.ErrorContains(t, err, "touched_paths", name)
 	}
 	for _, names := range [][2]string{
+		{"config", "config/current.yml"},
 		{"alias/handler.go", "internal/pkg/handler.go"},
 		{"alias", "internal/pkg/handler.go"},
 		{"alias/new.go", "internal/pkg/new.go"},
