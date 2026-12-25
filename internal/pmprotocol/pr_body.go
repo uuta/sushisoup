@@ -502,10 +502,10 @@ func submittedChecks(input *pyjson.Object) ([]verificationCheck, error) {
 		group := false
 		for i, entry := range commands {
 			record := Object(entry)
-			command := recordedCommand(entry)
 			if _, ok := entry.(*pyjson.Object); ok {
-				command = recordedCommand(record.Get("command"))
+				entry = record.Get("command")
 			}
+			command := recordedCommand(entry)
 			if command == "" {
 				alternate, err := alternateCommand(record)
 				if err != nil {
@@ -524,9 +524,11 @@ func submittedChecks(input *pyjson.Object) ([]verificationCheck, error) {
 					outcome = strings.TrimSpace(result)
 				}
 			}
-			safeCommand := redact.Credentials(command)
-			if argv, ok := record.Get("command").([]any); ok {
+			var safeCommand string
+			if argv, ok := entry.([]any); ok {
 				safeCommand = recordedCommand(publicationArgv(argv))
+			} else {
+				safeCommand = redact.Credentials(command)
 			}
 			if onlyArtifact(safeCommand) {
 				return nil, fmt.Errorf("open_pr submitted verification requires a concrete command")
@@ -579,15 +581,20 @@ func recordedCommand(value any) string {
 
 // Mask whole argument values before shell quoting can split them into pieces.
 func publicationArgv(args []any) []any {
+	words := make([]string, len(args))
+	for i, arg := range args {
+		words[i], _ = arg.(string)
+	}
+	words = redact.CurlArgv(words)
 	safe := make([]any, len(args))
 	var previous string
 	for i, arg := range args {
-		value, ok := arg.(string)
-		if !ok {
+		if _, ok := arg.(string); !ok {
 			safe[i] = publicationValue(arg)
 			previous = ""
 			continue
 		}
+		value := words[i]
 		redacted := redact.Credentials(value)
 		if key, assigned, ok := strings.Cut(value, "="); ok {
 			redacted = redactArgValue(key+"=", assigned, redacted)
@@ -933,6 +940,16 @@ func publicationValue(value any) any {
 					switch field.Key {
 					case "command", "cmd", "argv", "invocation":
 						safe = publicationArgv(value)
+					case "commands":
+						commands := make([]any, len(value))
+						for i, entry := range value {
+							if argv, ok := entry.([]any); ok {
+								commands[i] = publicationArgv(argv)
+							} else {
+								commands[i] = publicationValue(entry)
+							}
+						}
+						safe = commands
 					default:
 						safe = publicationValue(value)
 					}

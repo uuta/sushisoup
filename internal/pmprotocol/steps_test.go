@@ -368,6 +368,65 @@ func TestPRPreparationBody(t *testing.T) {
 	}
 }
 
+func TestPRPreparationCurlCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		entry       any
+		safeCommand string
+	}{
+		{"string", "curl --user bob:fixture-command-secret https://x.dev/a", "curl --user bob:[REDACTED] https://x.dev/a"},
+		{"record", pyjson.O("command", `curl -u bob:'fixture-command-secret with spaces'`, "outcome", "exit 0"), `curl -u bob:'[REDACTED]'`},
+		{"argv", []any{"curl", "-u", `bob:fixture-command-secret with a 'quote'`, "https://x.dev/a"}, "curl -u 'bob:[REDACTED]' https://x.dev/a"},
+		{"record with argv", pyjson.O("command", []any{"curl", "--user=bob:fixture-command-secret"}, "outcome", "exit 0"), "curl '--user=bob:[REDACTED]'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const outcome = "exit 0 after `curl -sSu bob:fixture-outcome-secret`"
+			const reviewer = "Ran `curl --proxy-user bob:fixture-review-secret https://x.dev/a`; exit 0."
+			entry := tc.entry
+			if record, ok := entry.(*pyjson.Object); ok {
+				record.Set("outcome", outcome)
+			}
+			input := pyjson.O("submission_evidence", pyjson.O("commands", []any{entry}, "outcomes", []any{outcome}), "verification", []any{reviewer})
+			prPrompt, err := Prompt("pr_preparation", input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixPrompt, err := Prompt("fix_handoff", input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const safeOutcome = "exit 0 after `curl -sSu bob:[REDACTED]`"
+			const safeReviewer = "Ran `curl --proxy-user bob:[REDACTED] https://x.dev/a`; exit 0."
+			model := result("open_pr")
+			model.Set("title", "Protect curl evidence")
+			model.Set("body", "Reviewers can see verification commands without passwords.\n\n"+verificationDrawer([]verificationCheck{
+				{command: tc.safeCommand, outcome: safeOutcome},
+				{prose: safeReviewer},
+			}))
+			validated, err := Validate("pr_preparation", model, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := Text(validated, "body")
+			for _, published := range []string{prPrompt, fixPrompt, body} {
+				for _, secret := range []string{"fixture-command-secret", "fixture-outcome-secret", "fixture-review-secret"} {
+					if strings.Contains(published, secret) {
+						t.Fatal("literal curl password survived redaction")
+					}
+				}
+				for _, safe := range []string{safeOutcome, safeReviewer} {
+					if !strings.Contains(published, safe) {
+						t.Errorf("missing masked evidence %q", safe)
+					}
+				}
+			}
+			if body != Text(model, "body") {
+				t.Errorf("published body differs from the model's masked drawer: %s", body)
+			}
+		})
+	}
+}
+
 func TestPlanningSynthesisProofMatrix(t *testing.T) {
 	proofRow := func(surface, proof string) *pyjson.Object {
 		return pyjson.O("surface", surface, "required_behavioral_proof", proof, "regression_anchor", "Compare base and worktree")

@@ -71,6 +71,20 @@ func TestPMPR(t *testing.T) {
 				body += "\n\n" + "```go\nexample()"
 			}
 			result := pyjson.O("action", "open_pr", "title", "Fixture PR 日本語", "body", body)
+			if name == "create" {
+				input := object(job.Get("input"))
+				input.Set("submission_evidence", pyjson.O("commands", []any{"curl -u bob:fixture-curl-secret https://x.dev/a"}, "outcomes", []any{"exit 0"}))
+				result.Set("summary", "Ready for maintainer review")
+				result.Set("instructions", nil)
+				result.Set("human_attention_reason", nil)
+				const command = "curl -u bob:[REDACTED] https://x.dev/a"
+				body += "\n\n<details>\n<summary>Verification evidence</summary>\n\n- `" + command + "` — exit 0\n\n</details>"
+				result.Set("body", body)
+				result, err = pmprotocol.Validate("pr_preparation", result, input)
+				require.NoError(t, err)
+				body = strings.Replace(body, "- `"+command+"` — exit 0", "```\nCommand: "+command+"\nOutcome: exit 0\n```", 1)
+				require.Equal(t, body, text(result, "body"))
+			}
 			if name == "residual" {
 				const before = "![Before](https://example.test/before.png?key=desktop)"
 				const after = "![After](https://example.test/after.png?key=mobile)"
