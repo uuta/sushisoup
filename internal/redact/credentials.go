@@ -204,20 +204,29 @@ var (
 	contraction = regexp.MustCompile(`(?i)^'(?:s|t|re|ve|d|ll|m)(?:\s|[,!.?:;]\s)`)
 	possessive  = regexp.MustCompile(`(?i)^s'(?:\s|[,!.?:;]\s)`)
 	variable    = regexp.MustCompile(`^\$(?:[a-zA-Z_][a-zA-Z_0-9]*|\{[a-zA-Z_][a-zA-Z_0-9]*\})$`)
+	proseValue  = regexp.MustCompile(`^(\pL+[\p{Pe}\p{Pf}.,!?;:"']*)(?:\s|$)`)
 )
 
 // Credentials preserves command syntax and environment-variable references
 // while masking literal credentials before evidence is used as PR Markdown.
 func Credentials(s string) string {
-	s = maskCurl(s)
-	s = privateKey.ReplaceAllString(s, masked)
-	s = userInfo.ReplaceAllString(s, "${1}"+masked+"@")
-	s = authValue.ReplaceAllString(s, "${1}"+masked)
-	s = maskValues(s)
-	return KnownTokens(s)
+	return CredentialsWithProse(s, nil)
 }
 
-func maskValues(s string) string {
+// CredentialsWithProse masks rendered text. proseCodeStarts maps each
+// candidate prose value offset to the start of its preceding inline code.
+func CredentialsWithProse(s string, proseCodeStarts map[int]int) string {
+	maskedText := maskCurl(s)
+	maskedText = privateKey.ReplaceAllString(maskedText, masked)
+	maskedText = userInfo.ReplaceAllString(maskedText, "${1}"+masked+"@")
+	maskedText = authValue.ReplaceAllString(maskedText, "${1}"+masked)
+	if maskedText != s {
+		proseCodeStarts = nil // Masking may have shifted the offsets.
+	}
+	return KnownTokens(maskValues(maskedText, proseCodeStarts))
+}
+
+func maskValues(s string, proseCodeStarts map[int]int) string {
 	prefixes := valuePrefix.FindAllStringSubmatchIndex(s, -1)
 	if len(prefixes) == 0 {
 		return s
@@ -279,6 +288,13 @@ func maskValues(s string) string {
 		}
 		if length == 0 {
 			continue
+		}
+		if codeStart, ok := proseCodeStarts[start]; ok && prefix[0] >= codeStart {
+			// The shell scanner can stop inside the word or consume a quoted
+			// fragment beyond it. The entire value must fit the prose word.
+			if word := proseValue.FindStringSubmatchIndex(s[start:]); word != nil && length <= word[3] {
+				continue
+			}
 		}
 		value := s[start : start+length]
 		close := 0

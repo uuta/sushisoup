@@ -336,8 +336,9 @@ func voidPRTag(tag string) bool {
 // not appear literally in the source. Check the same rendered tree used for
 // body validation so those forms fail closed instead of reaching GitHub.
 func credentialInRenderedEvidence(node *html.Node) bool {
-	text := evidenceText(node)
-	if redact.Credentials(text) != text {
+	proseCodeStarts := make(map[int]int)
+	text := renderedText(node, false, proseCodeStarts)
+	if redact.CredentialsWithProse(text, proseCodeStarts) != text {
 		return true
 	}
 	checkLink := func(n *html.Node) bool {
@@ -373,13 +374,14 @@ func hiddenHTML(node *html.Node) bool {
 }
 
 func evidenceText(node *html.Node) string {
-	return renderedText(node, false)
+	return renderedText(node, false, nil)
 }
 
-func renderedText(node *html.Node, useLocalPaths bool) string {
+func renderedText(node *html.Node, useLocalPaths bool, proseCodeStarts map[int]int) string {
 	var text strings.Builder
-	var visit func(*html.Node)
-	visit = func(n *html.Node) {
+	codeStart := -1
+	var visit func(*html.Node, bool)
+	visit = func(n *html.Node, inPre bool) {
 		if hiddenHTML(n) || n.Type == html.CommentNode {
 			return
 		}
@@ -389,17 +391,30 @@ func renderedText(node *html.Node, useLocalPaths bool) string {
 				return
 			}
 		}
+		start := text.Len()
 		if n.Type == html.TextNode {
+			if codeStart >= 0 {
+				if match := proseAfterCode.FindStringSubmatchIndex(n.Data); match != nil {
+					proseCodeStarts[start+match[3]] = codeStart
+				}
+			}
 			text.WriteString(n.Data)
 		}
+		codeStart = -1
 		if n.DataAtom == atom.Br {
 			text.WriteByte('\n')
 		}
+		inPre = inPre || n.DataAtom == atom.Pre
 		for child := range n.ChildNodes() {
-			visit(child)
+			visit(child, inPre)
+		}
+		// Keep the boundary through enclosing elements such as emphasis, so
+		// plain text on either side of their closing tags is handled alike.
+		if proseCodeStarts != nil && n.DataAtom == atom.Code && !inPre && text.Len() > start {
+			codeStart = start
 		}
 	}
-	visit(node)
+	visit(node, false)
 	return text.String()
 }
 
@@ -429,6 +444,7 @@ func isVerificationHeading(node *html.Node, visible string) bool {
 }
 
 var (
+	proseAfterCode      = regexp.MustCompile(`^([ \t]+)\pL`)
 	verificationHeading = regexp.MustCompile(`(?i)^(?:(?:local|automated|manual) )?(?:verification|validation|tests?|checks?|testing)(?: (?:commands|results|evidence|logs|run))?\s*:?$`)
 	localArtifact       = regexp.MustCompile(`^(?:\.{1,2}/)*/?tmp/\S+`)
 	artifactPointer     = regexp.MustCompile(`!?\[[^\]]*\]\(<?((?:\./)?tmp/[^) >]+)>?\)`)
@@ -486,7 +502,7 @@ func pointerOnlyBlock(node *html.Node) bool {
 	if !hiddenHTML(node) {
 		switch node.DataAtom {
 		case atom.P, atom.Li, atom.Pre, 0:
-			if onlyArtifact(strings.TrimSpace(renderedText(node, true))) {
+			if onlyArtifact(strings.TrimSpace(renderedText(node, true, nil))) {
 				return true
 			}
 		}
