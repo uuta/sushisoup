@@ -336,7 +336,7 @@ func voidPRTag(tag string) bool {
 // not appear literally in the source. Check the same rendered tree used for
 // body validation so those forms fail closed instead of reaching GitHub.
 func credentialInRenderedEvidence(node *html.Node) bool {
-	text := evidenceText(node)
+	text := renderedText(node, credentialText)
 	if redact.Credentials(text) != text {
 		return true
 	}
@@ -373,17 +373,29 @@ func hiddenHTML(node *html.Node) bool {
 }
 
 func evidenceText(node *html.Node) string {
-	return renderedText(node, false)
+	return renderedText(node, visibleText)
 }
 
-func renderedText(node *html.Node, useLocalPaths bool) string {
+type renderedTextMode int
+
+const (
+	visibleText renderedTextMode = iota
+	localPathText
+	credentialText
+)
+
+var proseAfterCode = regexp.MustCompile(`^([\s\p{Z}\x{0085}]+\pL+)[.!?,;:]*(?:[\s\p{Z}\x{0085}]|$)`)
+
+func renderedText(node *html.Node, mode renderedTextMode) string {
 	var text strings.Builder
+	type codeEnd struct{ offset, plainLength int }
+	var codeEnds []codeEnd
 	var visit func(*html.Node)
 	visit = func(n *html.Node) {
 		if hiddenHTML(n) || n.Type == html.CommentNode {
 			return
 		}
-		if useLocalPaths {
+		if mode == localPathText {
 			if path := localLink(n); path != "" {
 				text.WriteString(path)
 				return
@@ -398,9 +410,27 @@ func renderedText(node *html.Node, useLocalPaths bool) string {
 		for child := range n.ChildNodes() {
 			visit(child)
 		}
+		if next := n.NextSibling; mode == credentialText && n.DataAtom == atom.Code && next != nil && next.Type == html.TextNode {
+			codeEnds = append(codeEnds, codeEnd{text.Len(), len(next.Data)})
+		}
 	}
 	visit(node)
-	return text.String()
+	joined := text.String()
+	var checked strings.Builder
+	start := 0
+	for _, end := range codeEnds {
+		// Check the joined text so markup cannot hide a continuation of the word.
+		if match := proseAfterCode.FindStringSubmatchIndex(joined[end.offset:]); match != nil && match[3] <= end.plainLength {
+			checked.WriteString(joined[start:end.offset])
+			checked.WriteByte('`')
+			start = end.offset
+		}
+	}
+	if checked.Len() == 0 {
+		return joined
+	}
+	checked.WriteString(joined[start:])
+	return checked.String()
 }
 
 func hasLeadProse(node *html.Node) bool {
@@ -486,7 +516,7 @@ func pointerOnlyBlock(node *html.Node) bool {
 	if !hiddenHTML(node) {
 		switch node.DataAtom {
 		case atom.P, atom.Li, atom.Pre, 0:
-			if onlyArtifact(strings.TrimSpace(renderedText(node, true))) {
+			if onlyArtifact(strings.TrimSpace(renderedText(node, localPathText))) {
 				return true
 			}
 		}
