@@ -24,7 +24,7 @@ func (s *Store) PMRunID(id string) (*PMRun, error) {
 	return reviewTyped[PMRun](s.conn, `SELECT repository_full_name,github_issue_number,worktree_basename FROM agent_runs WHERE run_id=$1`, id)
 }
 func (s *Store) pmClaim(owner string) (*pyjson.Object, error) {
-	return reviewOne(s.conn, pmClaim1SQL, s.Identity.Runner, s.Identity.Machine, owner)
+	return reviewOneRaw(s.conn, pmClaim1SQL, s.Identity.Runner, s.Identity.Machine, owner)
 }
 func (s *Store) PMRecover() error {
 	_, err := reviewAll(s.conn, pmRecoverInterrupted1SQL, s.Identity.Runner, s.Identity.Machine)
@@ -94,7 +94,7 @@ func (s *Store) PMFail(id, owner, generation, code string, uncertain bool) error
 	if uncertain {
 		state = "uncertain"
 	}
-	_, err := reviewOne(s.conn, pmFail1SQL, state, code, id, owner, generation)
+	_, err := reviewOne(s.conn, pmFail1SQL, state, code, id, owner, generation, nil)
 	return err
 }
 
@@ -258,7 +258,7 @@ func (s *Store) PMFinishEngineer(id, generation, blocker string) (applied bool, 
 	return applied, err
 }
 
-// PMRetryBeforeStart handles a failure without replaying any recorded process.
+// PMRetryBeforeStart retries pre-start failures and handles rejected PR descriptions.
 // A changed fence is handled without writes, so callers must not fall through to PMBlock.
 func (s *Store) PMRetryBeforeStart(id string) (handled bool, err error) {
 	err = s.pmTransaction(func(tx *ReviewTx) error {
@@ -271,19 +271,14 @@ func (s *Store) PMRetryBeforeStart(id string) (handled bool, err error) {
 			return nil
 		}
 		handled = false
+		if rejectedPRDescription(row) {
+			handled = true
+			return retryPRDescription(tx.tx, row)
+		}
 		if row.Get("state") != "failed" || row.Get("process_pid") != nil || !reviewMember(row.Get("step_kind"), "planning", "triage", "fix_handoff", "pr_preparation") || !reviewMember(row.Get("error_code"), string(reviewprotocol.CodeQueueDeadlineExceeded), string(reviewprotocol.CodeServiceShutdownBeforeStart), string(reviewprotocol.CodeDeadlineExceededBeforeStart)) || strings.HasSuffix(pyjson.Str(row.Get("dedupe_key")), ":retry") {
 			return nil
 		}
-		retry, e := UUID()
-		if e != nil {
-			return e
-		}
-		// Copy nullable policy columns directly; InsertFiniteStep resolves live overrides.
-		_, e = tx.tx.Exec(reviewContext, `INSERT INTO pm_step_executions
-   (step_execution_id,agent_run_id,run_generation,step_kind,dedupe_key,input,input_sha256,source_review_execution_id,parent_step_execution_id,engine,model,effort,state,deadline_at)
-   SELECT $1::uuid,agent_run_id,run_generation,step_kind,dedupe_key||':retry',input,input_sha256,source_review_execution_id,parent_step_execution_id,engine,model,effort,'queued',now()+interval '900 seconds'
-   FROM pm_step_executions WHERE step_execution_id=$2 ON CONFLICT DO NOTHING`, retry, id)
-		if e != nil {
+		if _, e = copyPMStep(tx.tx, id, pyjson.Str(row.Get("dedupe_key"))+":retry"); e != nil {
 			return e
 		}
 		tag, e := tx.tx.Exec(reviewContext, `UPDATE pm_step_executions SET effect_state='applied',effect_applied_at=now() WHERE step_execution_id=$1 AND effect_state='pending'`, id)
@@ -297,6 +292,19 @@ func (s *Store) PMRetryBeforeStart(id string) (handled bool, err error) {
 		return nil
 	})
 	return
+}
+
+// copyPMStep preserves nullable policy columns without resolving live overrides.
+func copyPMStep(db reviewDB, id, key string) (string, error) {
+	retry, err := UUID()
+	if err != nil {
+		return "", err
+	}
+	_, err = db.Exec(reviewContext, `INSERT INTO pm_step_executions
+   (step_execution_id,agent_run_id,run_generation,step_kind,dedupe_key,input,input_sha256,source_review_execution_id,parent_step_execution_id,engine,model,effort,state,deadline_at)
+   SELECT $1::uuid,agent_run_id,run_generation,step_kind,$3,input,input_sha256,source_review_execution_id,parent_step_execution_id,engine,model,effort,'queued',now()+interval '900 seconds'
+   FROM pm_step_executions WHERE step_execution_id=$2 ON CONFLICT DO NOTHING`, retry, id, key)
+	return retry, err
 }
 
 func (s *Store) PMClaim(owner string) (*PMStep, error) {

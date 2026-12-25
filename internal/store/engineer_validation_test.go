@@ -71,3 +71,44 @@ func TestEngineerInvalidUUIDBeforePayload(t *testing.T) {
 		}
 	})
 }
+
+func TestCandidateVerificationOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		name, evidence string
+		rejected       bool
+	}{
+		{"paired", `{"commands":[{"command":"go test ./...","outcome":"passed"}]}`, false},
+		{"summarized", `{"commands":["go build ./...","go test ./..."],"outcomes":"Both commands passed"}`, false},
+		{"missing", `{"commands":["go test ./..."],"evidence_paths":["tmp/test.log"]}`, true},
+		{"pointers only", `{"commands":["go test ./..."],"outcomes":["See [results](tmp/test.log)"]}`, true},
+		{"no commands", `{"summary":"Inspected the rendered result"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := EngineerReport{Step: submissionStep, Generation: submissionStep, Base: strings.Repeat("a", 40), Head: CurrentEngineerHead, Kind: "candidate", Evidence: []byte(tc.evidence), Details: []byte("{}")}
+			err := report.ValidateArguments()
+			if tc.rejected {
+				require.ErrorContains(t, err, "requires a concrete outcome")
+				require.ErrorContains(t, err, `{"commands":["go test ./..."],"outcomes":["passed"]}`)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestEngineerCorrectsCandidateOutcomes(t *testing.T) {
+	s, _ := testStore(t)
+	a := seedEngineerSubmission(t, s, false)
+	corrected := a.Evidence
+	a.Evidence = pyjson.O("commands", []any{"fixture check"})
+	row, created, err := s.submitEngineer(a, false)
+	require.ErrorContains(t, err, "requires a concrete outcome")
+	require.Nil(t, row)
+	require.False(t, created)
+	require.Zero(t, engineerCount(t, s, "engineer_submissions"))
+	a.Evidence = corrected
+	row, created, err = s.submitEngineer(a, false)
+	require.NoError(t, err)
+	require.NotNil(t, row)
+	require.True(t, created)
+}

@@ -98,6 +98,10 @@ type PMStep struct {
 	Effort         string          `json:"effort"`
 	Input          json.RawMessage `json:"input"`
 	Result         json.RawMessage `json:"result"`
+
+	ReviewRequestSHA256 string `json:"review_request_sha256"`
+	RetryRequestSHA256  string `json:"retry_request_sha256"`
+	RetryReason         string `json:"retry_reason"`
 }
 
 func (s PMStep) Policy() []string {

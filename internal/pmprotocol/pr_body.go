@@ -489,9 +489,14 @@ type verificationCheck struct {
 	prose            string
 }
 
-func submittedChecks(input *pyjson.Object) ([]verificationCheck, error) {
+// ValidateSubmissionEvidence checks the same command records used to build the PR drawer.
+func ValidateSubmissionEvidence(evidence *pyjson.Object) error {
+	_, err := submittedCommandChecks(evidence)
+	return err
+}
+
+func submittedCommandChecks(evidence *pyjson.Object) ([]verificationCheck, error) {
 	var checks []verificationCheck
-	evidence := Object(input.Get("submission_evidence"))
 	if pyjson.Truthy(evidence.Get("commands")) {
 		commands, ok := evidence.Get("commands").([]any)
 		if !ok {
@@ -543,6 +548,14 @@ func submittedChecks(input *pyjson.Object) ([]verificationCheck, error) {
 				return nil, err
 			}
 		}
+	}
+	return checks, nil
+}
+
+func submittedChecks(input *pyjson.Object) ([]verificationCheck, error) {
+	checks, err := submittedCommandChecks(Object(input.Get("submission_evidence")))
+	if err != nil {
+		return nil, err
 	}
 	reviews, _ := input.Get("verification").([]any)
 	for _, entry := range reviews {
