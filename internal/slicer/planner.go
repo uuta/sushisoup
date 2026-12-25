@@ -54,7 +54,7 @@ type sourceExcerpt struct {
 	Text string `json:"text"`
 }
 
-var goalWord = regexp.MustCompile(`[a-z0-9]{3,}`)
+var goalWord = regexp.MustCompile(`[a-z0-9]+`)
 
 func checkoutContext(ctx context.Context, checkout string, env runtimeenv.Environment, goal string) ([]string, []sourceExcerpt, error) {
 	// Read committed blobs by object ID. This avoids working-tree symlinks,

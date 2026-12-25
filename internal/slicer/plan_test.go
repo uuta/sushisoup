@@ -149,6 +149,7 @@ func TestContractValidation(t *testing.T) {
 }
 
 func TestSliceVerification(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
 	checkout, err := os.OpenRoot(t.TempDir())
 	require.NoError(t, err)
 	defer checkout.Close()
@@ -159,6 +160,7 @@ func TestSliceVerification(t *testing.T) {
 	}{
 		{"Run `bun run build` and `bun run test` successfully.", true},
 		{"Run `mise run analyze`.", true},
+		{"mise run analyze", true},
 		{"Run `go test -count=1 ./cmd/app ./internal/launcher`. The added tests must cover exact target selection, invalid input and unchanged YAML.", true},
 		{"Read the Release section in README.md and confirm the changelog link targets https://keepachangelog.com.", true},
 		{"rg -n 'https://example.com' docs", true},
@@ -173,17 +175,34 @@ func TestSliceVerification(t *testing.T) {
 		{"go test ./... && cat tmp/result.log", true},
 		{"ssh -o HostName=127.0.0.1 service-alias 'echo ok'", true},
 		{"GitHub Actions is green", false},
+		{"`GitHub Actions is green`", false},
+		{"`github actions is green`", false},
+		{"verify `GitHub Actions is green`", false},
+		{"Run `go test ./...` to reproduce the GitHub Actions check locally.", true},
+		{"If the GitHub Actions job doesn't pass, reproduce it with `go test ./...`.", true},
+		{"nc -z localhost 8080", true},
+		{"ncat -z 127.0.0.1 8080", true},
+		{"nc -z example.com 8080", false},
+		{"ncat 8080", false},
 		{"curl https://example.com/help", false},
 		{"Verify everything works", false},
 		{"See tmp/result.log", false},
 		{"cat < tmp/result.log", false},
+		{"cat <tmp/result.log", false},
+		{"go test ./... && cat <tmp/result.log", true},
 		{"env CHECK=1 timeout 5 curl https://example.com/help", false},
+		{"/usr/bin/timeout 5 curl https://example.com/help", false},
 		{"ssh -o HostName=example.com localhost", false},
 		{"ssh localhost -o HostName=example.com", false},
 		{"ssh example.com 'ssh -o HostName=localhost target'", false},
 		{"ssh -J gateway.example.com -o HostName=localhost alias", false},
 		{"ssh -o ProxyJump=gateway.example.com -o HostName=localhost alias", false},
 		{"timeout 5 curl --proxy https://example.com http://localhost:3000/health", false},
+		{"http_proxy=http://example.com:3128 curl --noproxy '' http://localhost:3000/health", false},
+		{"http_proxy=http://localhost:3128 curl --noproxy '' http://localhost:3000/health", true},
+		{"env https_proxy=http://example.com:3128 curl --noproxy '' https://localhost:3000/health", false},
+		{`HTTPS_PROXY=http://example.com:3128 sh -c 'curl --noproxy "" https://localhost:3000/health'`, false},
+		{"rg -n 'http_proxy=http://example.com:3128' docs", true},
 		{"curl --data '--proxy=https://example.com' http://localhost:3000/health", true},
 		{"command curl -fsSxhttps://example.com http://localhost:3000/health", false},
 		{"sh -c 'gh run view --exit-status'", false},
@@ -234,7 +253,7 @@ func TestCheckoutContext(t *testing.T) {
 		require.NoError(t, err, "%s", out)
 	}
 	git("init", "--quiet")
-	tracked := []string{".env", "AGENTS.md", "README.md", "docs/README.md", "docs/unrelated.md", "widget/.env.sample", "widget/fixture.pem", "widget/signing.key", "widget/widget.go"}
+	tracked := []string{".env", "AGENTS.md", "README.md", "docs/README.md", "docs/unrelated.md", "ui/view.go", "widget/.env.sample", "widget/fixture.pem", "widget/signing.key", "widget/widget.go"}
 	for _, name := range tracked {
 		file := filepath.Join(dir, name)
 		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
@@ -242,11 +261,11 @@ func TestCheckoutContext(t *testing.T) {
 	}
 	git("add", "--force", ".")
 	git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--quiet", "-m", "Add files")
-	paths, excerpts, err := checkoutContext(t.Context(), dir, runtimeenv.Environment{}, "Update the widget")
+	paths, excerpts, err := checkoutContext(t.Context(), dir, runtimeenv.Environment{}, "Fix UI and update the widget")
 	require.NoError(t, err)
 	require.ElementsMatch(t, tracked, paths)
 	require.ElementsMatch(t, []sourceExcerpt{
-		{"AGENTS.md", "AGENTS.md"}, {"README.md", "README.md"}, {"docs/README.md", "docs/README.md"}, {"widget/widget.go", "widget/widget.go"},
+		{"AGENTS.md", "AGENTS.md"}, {"README.md", "README.md"}, {"docs/README.md", "docs/README.md"}, {"widget/widget.go", "widget/widget.go"}, {"ui/view.go", "ui/view.go"},
 	}, excerpts)
 }
 

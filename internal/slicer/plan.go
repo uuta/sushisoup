@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"os/exec"
 	"path"
 	"regexp"
 	"slices"
@@ -68,34 +67,29 @@ var hostedCheck = regexp.MustCompile(`(?i)\b(?:github actions|github checks?|hos
 var ciVariable = regexp.MustCompile(`(?i)\$\{?(?:[A-Z0-9_]*CI(?:_|[A-Z0-9_]*(?:URL|HOST|TOKEN))|[A-Z0-9_]*(?:PIPELINE|WORKFLOW|BUILD)_(?:URL|HOST|TOKEN))`)
 var tmpEvidence = regexp.MustCompile(`^(?:\./|/)?tmp(?:/|$)`)
 var codeSpans = regexp.MustCompile("\x60+([^\x60]+)\x60+")
+var commandWord = regexp.MustCompile(`^(?:[\w./-]+/)?[a-z_][\w+-]*$`)
 
 func validVerification(text string, checkout *os.Root) bool {
-	text = strings.TrimSpace(text)
-	if text == "" || vagueTarget.MatchString(text) {
+	if vagueTarget.MatchString(strings.TrimSpace(text)) {
 		return false
 	}
-	first := strings.Fields(text)[0]
-	if _, err := exec.LookPath(first); err == nil || strings.HasPrefix(first, "./") || !strings.ContainsRune(text, '`') {
-		if local, blocked := shellCheck(text, false); local || blocked {
-			return local && !blocked
+	local, blocked := shellCheck(text, false)
+	if !blocked && (!local || hostedCheck.MatchString(text) && codeSpans.MatchString(text)) {
+		local = false
+		for _, span := range codeSpans.FindAllStringSubmatch(text, -1) {
+			ok, bad := shellCheck(span[1], false)
+			local, blocked = local || ok, blocked || bad
 		}
 	}
-	local, blocked := false, false
-	prose := codeSpans.ReplaceAllStringFunc(text, func(span string) string {
-		ok, bad := shellCheck(strings.Trim(span, "`"), true)
-		local, blocked = local || ok, blocked || bad
-		return ""
-	})
-	return !blocked && !hostedCheck.MatchString(prose) && !ciVariable.MatchString(prose) &&
-		(local || slices.ContainsFunc(strings.Fields(text), func(word string) bool {
-			name := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(strings.Trim(word, "`'\"()[],:;!?"), "./"), "."), "/")
-			_, err := checkout.Stat(name)
-			return validPath(name) && !tmpEvidence.MatchString(name) && (strings.ContainsAny(name, "/.") || err == nil)
-		}))
+	return !blocked && (local || !hostedCheck.MatchString(text) && !ciVariable.MatchString(text) && slices.ContainsFunc(strings.Fields(text), func(word string) bool {
+		name := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(strings.Trim(word, "`'\"()[]<>,:;!?"), "./"), "."), "/")
+		_, err := checkout.Stat(name)
+		return validPath(name) && !tmpEvidence.MatchString(name) && (strings.ContainsAny(name, "/.") || err == nil)
+	}))
 }
 
 // The shell AST visits substitutions and expansions without interpreting quoted search data.
-func shellCheck(text string, explicit bool) (local, blocked bool) {
+func shellCheck(text string, remoteProxy bool) (local, blocked bool) {
 	tree, err := syntax.NewParser().Parse(strings.NewReader(text), "")
 	if err != nil {
 		return
@@ -110,16 +104,16 @@ func shellCheck(text string, explicit bool) (local, blocked bool) {
 			if !ok {
 				break
 			}
-			args := make([]string, len(call.Args))
-			for i, word := range call.Args {
-				args[i], err = expand.Literal(cfg, word)
-				if err != nil {
-					args[i] = "$unknown"
-				}
+			args := make([]string, 0, len(call.Assigns)+len(call.Args))
+			for _, a := range call.Assigns {
+				args = append(args, a.Name.Value+"="+literal(cfg, a.Value))
 			}
-			command, bad := invocation(strings.Join(args, "\x00"), explicit)
+			for _, word := range call.Args {
+				args = append(args, literal(cfg, word))
+			}
+			command, bad := invocation(strings.Join(args, "\x00"), remoteProxy)
 			temporary := slices.ContainsFunc(args, tmpEvidence.MatchString) || slices.ContainsFunc(n.Redirs, func(r *syntax.Redirect) bool {
-				return r.Op == syntax.RdrIn && tmpEvidence.MatchString(strings.Trim(text[r.Word.Pos().Offset():r.Word.End().Offset()], "'\""))
+				return r.Op == syntax.RdrIn && tmpEvidence.MatchString(literal(cfg, r.Word))
 			})
 			local, blocked = local || command && !temporary, blocked || bad
 		}
@@ -128,27 +122,37 @@ func shellCheck(text string, explicit bool) (local, blocked bool) {
 	return
 }
 
+func literal(cfg *expand.Config, word *syntax.Word) string {
+	value, err := expand.Literal(cfg, word)
+	if err != nil {
+		return "$unknown"
+	}
+	return value
+}
+
 // Match wrapper prefixes on argv boundaries, including timeout's duration.
-var wrapper = regexp.MustCompile(`^(?:[^\x00]*/)?(?:(?:env|command|exec|nohup|nice|sudo|stdbuf)\x00(?:(?:-u|-g|-C|--unset|--chdir|--user|--group)\x00[^\x00]*\x00|-[^\x00]*\x00|\w+=[^\x00]*\x00)*|timeout\x00(?:(?:-k|-s|--kill-after|--signal)\x00[^\x00]*\x00|-[^\x00]*\x00)*[^\x00]+\x00)`)
+var wrapper = regexp.MustCompile(`^(?:(?:(?i:(?:https?|ftp|all)_proxy)=([^\x00]*)|\w+=[^\x00]*)\x00|(?:[^\x00]*/)?(?:(?:env|command|exec|nohup|nice|sudo|stdbuf)\x00(?:(?:-u|-g|-C|--unset|--chdir|--user|--group)\x00[^\x00]*\x00|-[^\x00]*\x00)*|timeout\x00(?:(?:-k|-s|--kill-after|--signal)\x00[^\x00]*\x00|-[^\x00]*\x00)*[^\x00]+\x00))`)
 var shellPayload = regexp.MustCompile(`^(?:sh|bash|dash|zsh|ksh)\x00(?:-[a-zA-Z]+\x00)*-[a-zA-Z]*c[a-zA-Z]*\x00([^\x00]*)`)
 var hostedCommand = regexp.MustCompile(`^gh\x00(?:run|workflow|api|pr|issue|release)(?:\x00|$)`)
-var network = regexp.MustCompile(`^(?:curl|wget|httpie|http|https|fetch|nc|ncat|ssh|scp|sftp)$`)
 
-func invocation(argv string, explicit bool) (bool, bool) {
-	for prefix := wrapper.FindString(argv); prefix != ""; prefix = wrapper.FindString(argv) {
-		argv = argv[len(prefix):]
+func invocation(argv string, remoteProxy bool) (bool, bool) {
+	for prefix := wrapper.FindStringSubmatch(argv); prefix != nil; prefix = wrapper.FindStringSubmatch(argv) {
+		remoteProxy = remoteProxy || prefix[1] != "" && !loopback(prefix[1])
+		argv = argv[len(prefix[0]):]
 	}
-	command, args, hasArgs := strings.Cut(argv, "\x00")
+	command, args, _ := strings.Cut(argv, "\x00")
 	name := path.Base(command)
 	argv = name + "\x00" + args
+	switch name {
+	case "curl", "wget", "httpie", "http", "https", "fetch", "nc", "ncat", "ssh", "scp", "sftp":
+		return true, remoteProxy || !localNetwork(name, args)
+	}
 	if payload := shellPayload.FindStringSubmatch(argv); payload != nil {
-		return shellCheck(payload[1], true)
+		return shellCheck(payload[1], remoteProxy)
 	}
-	if network.MatchString(name) {
-		return true, !localNetwork(name, args)
-	}
-	_, err := exec.LookPath(command)
-	return err == nil || strings.HasPrefix(command, "./") || explicit && hasArgs, hostedCommand.MatchString(argv)
+	// Spaces inside argv words are data. Only join across argument boundaries.
+	plain := strings.NewReplacer(" ", "\x01", "\x00", " ").Replace(argv)
+	return (commandWord.MatchString(command) || strings.HasPrefix(command, "./") && args != "") && !hostedCheck.MatchString(plain), hostedCommand.MatchString(argv)
 }
 
 // Both option scans use NUL separators to preserve argv boundaries.
@@ -160,10 +164,9 @@ func localNetwork(client, args string) bool {
 	if client == "ssh" || client == "sftp" {
 		prefix := sshPrefix.FindString(args)
 		host, rest, _ := strings.Cut(args[len(prefix):], "\x00")
-		// OpenSSH also accepts options immediately following the host.
-		options := prefix + "\x00" + sshPrefix.FindString(rest+"\x00")
 		override := ""
-		for _, route := range sshRoute.FindAllStringSubmatch(options, -1) {
+		// OpenSSH also accepts options immediately following the host.
+		for _, route := range sshRoute.FindAllStringSubmatch(prefix+"\x00"+sshPrefix.FindString(rest+"\x00"), -1) {
 			if strings.EqualFold(route[1], "hostname") {
 				override = cmp.Or(override, route[3])
 			} else if !strings.EqualFold(route[3], "none") && (route[2] == "F" || strings.EqualFold(route[1], "proxycommand") || !loopback(route[3])) {
@@ -172,17 +175,18 @@ func localNetwork(client, args string) bool {
 		}
 		return host != "" && loopback(cmp.Or(override, host))
 	}
+	hostSeen := false
 	return !slices.ContainsFunc(webArg.FindAllStringSubmatch("\x00"+args, -1), func(arg []string) bool {
 		target := cmp.Or(arg[2], arg[3])
-		return arg[1] != "" || target != "" && !loopback(target)
+		port := (client == "nc" || client == "ncat") && hostSeen && arg[3] != "" && strings.Trim(arg[3], "0123456789") == ""
+		hostSeen = hostSeen || arg[3] != ""
+		return arg[1] != "" || target != "" && !port && !loopback(target)
 	})
 }
 
 func loopback(address string) bool {
-	if !strings.Contains(address, "://") {
-		address = "//" + address
-	}
-	target, err := url.Parse(address)
+	bare, qualified, _ := strings.Cut(address, "://")
+	target, err := url.Parse("//" + cmp.Or(qualified, bare))
 	return err == nil && (strings.EqualFold(target.Hostname(), "localhost") || net.ParseIP(target.Hostname()).IsLoopback())
 }
 
