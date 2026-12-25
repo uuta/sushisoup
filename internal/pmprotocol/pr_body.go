@@ -46,7 +46,7 @@ func normalizePRBody(body string, input *pyjson.Object) (string, error) {
 	if err != nil {
 		return badBody(err.Error())
 	}
-	layout, err := readPRBody(body, checks...)
+	layout, err := readPRBody(body, false, checks...)
 	if err != nil {
 		return badBody(err.Error())
 	}
@@ -75,7 +75,7 @@ func normalizePRBody(body string, input *pyjson.Object) (string, error) {
 		body += "\n\n" + section
 	}
 	if buildDrawer || section != "" {
-		layout, err = readPRBody(body, checks...)
+		layout, err = readPRBody(body, buildDrawer, checks...)
 		if err != nil {
 			return badBody(err.Error())
 		}
@@ -160,7 +160,7 @@ var prMarkdown = goldmark.New(
 
 // Render before checking structure so comments, fences, reference definitions,
 // and inline code have the same role here as they do in the published Markdown.
-func readPRBody(body string, checks ...verificationCheck) (prBodyLayout, error) {
+func readPRBody(body string, generatedDrawer bool, checks ...verificationCheck) (prBodyLayout, error) {
 	marker := "pm-body-end"
 	for strings.Contains(body, marker) {
 		marker += "-"
@@ -182,7 +182,8 @@ func readPRBody(body string, checks ...verificationCheck) (prBodyLayout, error) 
 			atEnd = true
 			break
 		}
-		if !layout.supervisor && credentialInRenderedEvidence(node) {
+		// The runner masks each record before rendering its own drawer.
+		if !layout.supervisor && !(generatedDrawer && node.DataAtom == atom.Details) && credentialInRenderedEvidence(node) {
 			return prBodyLayout{}, fmt.Errorf("open_pr body contains a credential in rendered text or a link")
 		}
 		if node.DataAtom == atom.Details {
@@ -1017,6 +1018,11 @@ func publicationValue(value any) any {
 					}
 				default:
 					safe = publicationValue(value)
+				}
+				// Credential fields can contain values other than text.
+				probe := field.Key + "=x"
+				if _, text := field.Value.(string); !text && redact.Credentials(probe) != probe {
+					safe = "[REDACTED]"
 				}
 				copy.Fields = append(copy.Fields, pyjson.Field{Key: redact.Credentials(field.Key), Value: safe})
 			}
