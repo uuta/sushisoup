@@ -200,9 +200,9 @@ The existing finite inputs carry it into PR preparation, and the ready-to-merge
 notifier reads the authoritative list for Supervisor/human verification before
 merge. External-only criteria do not consume local verification repair rounds.
 
-Active local review allows five repair handoffs (the initial review plus up to
-five repaired-candidate reviews). Consumption of the same result never spends
-twice; a clean result is accepted even after all five repairs. Existing used
+Active local review allows three repair handoffs (the initial review plus up to
+three repaired-candidate reviews). Consumption of the same result never spends
+twice; a clean result is accepted even after all three repairs. Existing used
 counts are preserved. Historical three-round reset records keep their original
 format. PR-comment repair and CI retry allowances are independent.
 
@@ -278,7 +278,7 @@ therefore converge to the final committed row on a later pass.
 ## Blocked recovery and completion
 
 Completed reviews blocked only on verification return to Engineer using the same
-five-round repair allowance. The reviewer result stays `blocked`; its applied
+three-round repair allowance. The reviewer result stays `blocked`; its applied
 `next_step=fix` authorizes the current-generation verification handoff. Feasible
 checks do not require human attention just because reviewers are read-only.
 Product, permission, budget and uncertain-writer blocks remain human-controlled.
