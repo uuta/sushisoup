@@ -4,7 +4,6 @@ package redact
 import (
 	"encoding/json"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 )
@@ -205,7 +204,7 @@ var (
 	contraction = regexp.MustCompile(`(?i)^'(?:s|t|re|ve|d|ll|m)(?:\s|[,!.?:;]\s)`)
 	possessive  = regexp.MustCompile(`(?i)^s'(?:\s|[,!.?:;]\s)`)
 	variable    = regexp.MustCompile(`^\$(?:[a-zA-Z_][a-zA-Z_0-9]*|\{[a-zA-Z_][a-zA-Z_0-9]*\})$`)
-	proseValue  = regexp.MustCompile(`^\pL+[\p{Pe}\p{Pf}.,!?;:"']*$`)
+	proseValue  = regexp.MustCompile(`^(\pL+[\p{Pe}\p{Pf}.,!?;:"']*)(?:\s|$)`)
 )
 
 // Credentials preserves command syntax and environment-variable references
@@ -214,21 +213,20 @@ func Credentials(s string) string {
 	return CredentialsWithProse(s, nil)
 }
 
-// CredentialsWithProse masks rendered text. Sorted proseValueStarts mark
-// candidate value offsets after inline code, where a letters-only word
-// with optional sentence punctuation is allowed.
-func CredentialsWithProse(s string, proseValueStarts []int) string {
+// CredentialsWithProse masks rendered text. proseCodeStarts maps each
+// candidate prose value offset to the start of its preceding inline code.
+func CredentialsWithProse(s string, proseCodeStarts map[int]int) string {
 	maskedText := maskCurl(s)
 	maskedText = privateKey.ReplaceAllString(maskedText, masked)
 	maskedText = userInfo.ReplaceAllString(maskedText, "${1}"+masked+"@")
 	maskedText = authValue.ReplaceAllString(maskedText, "${1}"+masked)
 	if maskedText != s {
-		proseValueStarts = nil // Masking may have shifted the offsets.
+		proseCodeStarts = nil // Masking may have shifted the offsets.
 	}
-	return KnownTokens(maskValues(maskedText, proseValueStarts))
+	return KnownTokens(maskValues(maskedText, proseCodeStarts))
 }
 
-func maskValues(s string, proseValueStarts []int) string {
+func maskValues(s string, proseCodeStarts map[int]int) string {
 	prefixes := valuePrefix.FindAllStringSubmatchIndex(s, -1)
 	if len(prefixes) == 0 {
 		return s
@@ -291,10 +289,14 @@ func maskValues(s string, proseValueStarts []int) string {
 		if length == 0 {
 			continue
 		}
-		value := s[start : start+length]
-		if _, atBoundary := slices.BinarySearch(proseValueStarts, start); atBoundary && proseValue.MatchString(value) {
-			continue
+		if codeStart, ok := proseCodeStarts[start]; ok && prefix[0] >= codeStart {
+			// The shell scanner can stop inside the word or consume a quoted
+			// fragment beyond it. The entire value must fit the prose word.
+			if word := proseValue.FindStringSubmatchIndex(s[start:]); word != nil && length <= word[3] {
+				continue
+			}
 		}
+		value := s[start : start+length]
 		close := 0
 		if width > 0 {
 			close = 1

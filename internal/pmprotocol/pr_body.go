@@ -336,9 +336,9 @@ func voidPRTag(tag string) bool {
 // not appear literally in the source. Check the same rendered tree used for
 // body validation so those forms fail closed instead of reaching GitHub.
 func credentialInRenderedEvidence(node *html.Node) bool {
-	var proseValueStarts []int
-	text := renderedText(node, false, &proseValueStarts)
-	if redact.CredentialsWithProse(text, proseValueStarts) != text {
+	proseCodeStarts := make(map[int]int)
+	text := renderedText(node, false, proseCodeStarts)
+	if redact.CredentialsWithProse(text, proseCodeStarts) != text {
 		return true
 	}
 	checkLink := func(n *html.Node) bool {
@@ -377,10 +377,11 @@ func evidenceText(node *html.Node) string {
 	return renderedText(node, false, nil)
 }
 
-func renderedText(node *html.Node, useLocalPaths bool, proseValueStarts *[]int) string {
+func renderedText(node *html.Node, useLocalPaths bool, proseCodeStarts map[int]int) string {
 	var text strings.Builder
-	var visit func(*html.Node)
-	visit = func(n *html.Node) {
+	codeStart := -1
+	var visit func(*html.Node, bool)
+	visit = func(n *html.Node, inPre bool) {
 		if hiddenHTML(n) || n.Type == html.CommentNode {
 			return
 		}
@@ -390,26 +391,30 @@ func renderedText(node *html.Node, useLocalPaths bool, proseValueStarts *[]int) 
 				return
 			}
 		}
+		start := text.Len()
 		if n.Type == html.TextNode {
+			if codeStart >= 0 {
+				if match := proseAfterCode.FindStringSubmatchIndex(n.Data); match != nil {
+					proseCodeStarts[start+match[3]] = codeStart
+				}
+			}
 			text.WriteString(n.Data)
 		}
+		codeStart = -1
 		if n.DataAtom == atom.Br {
 			text.WriteByte('\n')
 		}
+		inPre = inPre || n.DataAtom == atom.Pre
 		for child := range n.ChildNodes() {
-			visit(child)
+			visit(child, inPre)
 		}
-		// Record where prose immediately after inline code starts, without
-		// disrupting the joined text seen by the other credential patterns.
-		next := n.NextSibling
-		if proseValueStarts != nil && n.DataAtom == atom.Code && next != nil &&
-			next.Type == html.TextNode && n.Parent.DataAtom != atom.Pre {
-			if match := proseAfterCode.FindStringSubmatchIndex(next.Data); match != nil {
-				*proseValueStarts = append(*proseValueStarts, text.Len()+match[3])
-			}
+		// Keep the boundary through enclosing elements such as emphasis, so
+		// plain text on either side of their closing tags is handled alike.
+		if proseCodeStarts != nil && n.DataAtom == atom.Code && !inPre && text.Len() > start {
+			codeStart = start
 		}
 	}
-	visit(node)
+	visit(node, false)
 	return text.String()
 }
 
