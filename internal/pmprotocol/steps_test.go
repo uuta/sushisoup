@@ -470,6 +470,10 @@ func TestPRPreparationBody(t *testing.T) {
 			{"go test ./... passed — full log in tmp/a.log", true},
 			{"go test ./... passed — failure details in tmp/a.log", true},
 			{"go test ./... passed — pass/fail counts in tmp/a.log", true},
+			{"rg 'passed' docs — failure details in tmp/a.log", false},
+			{`rg "a \"passed\" example" docs — pass/fail counts in tmp/a.log`, false},
+			{"rg '結果 passed' docs — passed; full log in tmp/a.log", true},
+			{"rg '結果 passed' docs passed — failure details in tmp/a.log", true},
 		} {
 			t.Run(tc.record, func(t *testing.T) {
 				got, err := validate(lead, nil, tc.record)

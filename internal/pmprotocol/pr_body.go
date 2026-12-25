@@ -439,6 +439,7 @@ var (
 	resultLabel         = regexp.MustCompile(`(?i)\b(?:pass(?:ed)?\s*(?:/|\s+or\s+)\s*fail(?:ed)?|failure details|whether (?:it |they )?(?:pass(?:ed|es)?|fail(?:ed|s)?))\b`)
 	unquotedResult      = regexp.MustCompile(`(?:^.*?\s+[—–→]\s+)?(` + resultLabel.String() + `|` + commandResult.String() + `)`)
 	quotedCommand       = regexp.MustCompile("`([^`]+)`")
+	quotedCommandArg    = regexp.MustCompile(`'[^']*'|"(?:[^"\\]|\\.)*"|\\.`)
 	commandPrefix       = regexp.MustCompile(`(?i)^(?:go|git|rg|make|mise|npm|npx|pnpm|yarn|cargo|pytest|python[0-9.]*|bun|uv|docker|curl|sh|bash|env|rtk|swift|gradle|mvn|dotnet)\b|^[^\s]+[/=-][^\s]*|^\S+\s+-`)
 	proseSeparator      = regexp.MustCompile(`(?i)(?:\s+and(?:\s+(?:it|they))?|\s+with|\s+(?:it|they))$`)
 	artifactReference   = regexp.MustCompile(`(?:^|[^\w/])(?:\.{1,2}/)*/?tmp/[^\s<>()]+`)
@@ -871,7 +872,11 @@ func unquotedOutcomeStart(statement string) int {
 	}
 	start := status[2]
 	// A label after the separator can introduce a log note for an earlier result.
-	if earlier := unquotedResult.FindStringSubmatchIndex(statement[:start]); earlier != nil && resultLabel.MatchString(statement[start:status[3]]) {
+	// Hide quoted arguments while keeping byte offsets into the original statement.
+	prefix := quotedCommandArg.ReplaceAllStringFunc(statement[:start], func(arg string) string {
+		return strings.Repeat(" ", len(arg))
+	})
+	if earlier := unquotedResult.FindStringSubmatchIndex(prefix); earlier != nil && resultLabel.MatchString(statement[start:status[3]]) {
 		start = earlier[2]
 	}
 	return start
