@@ -700,17 +700,22 @@ func alternateCommand(record *pyjson.Object) (verificationCheck, error) {
 }
 
 func groupSubmittedChecks(checks []verificationCheck, commands []any, outcomes any) error {
-	commandLines := make([]string, len(checks))
+	var group strings.Builder
+	group.WriteString("Commands:")
+	spacedCommands := make([]string, len(checks))
 	for i := range checks {
-		command := checks[i].command
-		if checks[i].commandRecord != "" {
-			command = checks[i].commandRecord
+		if record := checks[i].commandRecord; record != "" {
+			group.WriteString("\n" + record)
+			spacedCommands[i] = groupedJSONMaskBoundary.ReplaceAllString(record, `$1[REDACTED]$2 \"`)
+		} else {
+			command := checks[i].command
+			group.WriteString("\n" + command)
+			spacedCommands[i] = groupedShellMaskBoundary.ReplaceAllString(command, `$1[REDACTED] "`)
 		}
-		commandLines[i] = command
 		checks[i].outcome = ""
 	}
-	var recordedOutcomes strings.Builder
-	recordedOutcomes.WriteString("\n\nRecorded outcomes:")
+	outcomesStart := group.Len()
+	group.WriteString("\n\nRecorded outcomes:")
 	concrete := false
 	for i, entry := range commands {
 		record := Object(entry)
@@ -729,7 +734,7 @@ func groupSubmittedChecks(checks []verificationCheck, commands []any, outcomes a
 		if err != nil {
 			return fmt.Errorf("open_pr submitted outcomes must be JSON serializable")
 		}
-		fmt.Fprintf(&recordedOutcomes, "\nCommand record %d: %s", i+1, encoded)
+		fmt.Fprintf(&group, "\nCommand record %d: %s", i+1, encoded)
 		concrete = concrete || concreteRecordedOutcome(safe)
 	}
 	if pyjson.Truthy(outcomes) || concreteRecordedOutcome(outcomes) {
@@ -738,26 +743,19 @@ func groupSubmittedChecks(checks []verificationCheck, commands []any, outcomes a
 		if err != nil {
 			return fmt.Errorf("open_pr submitted outcomes must be JSON serializable")
 		}
-		recordedOutcomes.WriteString("\n" + string(encoded))
+		group.WriteString("\n" + string(encoded))
 		concrete = concrete || concreteRecordedOutcome(safe)
 	}
 	if !concrete {
 		return fmt.Errorf("open_pr submitted verification requires a concrete outcome for the commands")
 	}
-	group := "Commands:\n" + strings.Join(commandLines, "\n") + recordedOutcomes.String()
-	if redact.Credentials(group) != group {
+	prose := group.String()
+	if redact.Credentials(prose) != prose {
 		// Separate masked shell words from closing quotes that could otherwise
 		// pair with quotes in a later record. Keep the original outcome records.
-		for i, command := range commandLines {
-			if checks[i].commandRecord == "" {
-				commandLines[i] = groupedShellMaskBoundary.ReplaceAllString(command, `$1[REDACTED] "`)
-				continue
-			}
-			commandLines[i] = groupedJSONMaskBoundary.ReplaceAllString(command, `$1[REDACTED]$2 \"`)
-		}
-		group = "Commands:\n" + strings.Join(commandLines, "\n") + recordedOutcomes.String()
+		prose = "Commands:\n" + strings.Join(spacedCommands, "\n") + prose[outcomesStart:]
 	}
-	checks[0].prose = group
+	checks[0].prose = prose
 	return nil
 }
 
