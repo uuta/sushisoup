@@ -595,3 +595,33 @@ func TestPlanningCandidateValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestCandidateVerificationOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		name, evidence string
+		valid          bool
+	}{
+		{"paired", `{"commands":[{"command":"go test ./...","exit_code":0}]}`, true},
+		{"summarized", `{"commands":["go build ./...","go vet ./..."],"outcomes":{"checks":"Both commands completed. Manual smoke test was not run."}}`, true},
+		{"descriptive run summary", `{"commands":["fixture check"],"outcomes":["Run 1: 42 fixtures, no results matched the failure filter."]}`, true},
+		{"summary with follow-up", `{"commands":["go test ./..."],"outcomes":["All tests passed, but smoke was not run."]}`, true},
+		{"missing", `{"commands":["go test ./..."]}`, false},
+		{"pointer only", `{"commands":["go test ./..."],"outcomes":["See tmp/test.log."]}`, false},
+		{"never run", `{"commands":["go test ./..."],"outcomes":["The command was never run."]}`, false},
+		{"not recorded", `{"commands":[{"command":"go test ./...","outcome":"The exit status was not recorded."}]}`, false},
+		{"future instruction", `{"commands":["go test ./..."],"outcomes":["Run the tests and confirm they pass."]}`, false},
+		{"pending", `{"commands":["go test ./..."],"outcomes":["Pending."]}`, false},
+		{"no commands", `{"findings":"Observed local behavior"}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			value, err := pyjson.Decode([]byte(tc.evidence))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = ValidateSubmissionEvidence(Object(value))
+			if (err == nil) != tc.valid || err != nil && !strings.Contains(err.Error(), "concrete outcome") {
+				t.Fatalf("ValidateSubmissionEvidence returned %v, valid=%v", err, tc.valid)
+			}
+		})
+	}
+}

@@ -169,7 +169,7 @@ func readPRBody(body string, checks ...verificationCheck) (prBodyLayout, error) 
 	doc := prMarkdown.Parser().Parse(text.NewReader(source))
 	var rendered bytes.Buffer
 	if err := prMarkdown.Renderer().Render(&rendered, source, doc); err != nil {
-		return prBodyLayout{}, err
+		return prBodyLayout{}, fmt.Errorf("open_pr body must render as Markdown")
 	}
 	root, err := prHTMLTree(&rendered)
 	if err != nil {
@@ -444,8 +444,17 @@ var (
 	cleanWorktree       = regexp.MustCompile(`(?i)^(?:clean worktree|(?:the )?worktree (?:is |was )?clean)\b`)
 	recordedTiming      = regexp.MustCompile(`(?i)^median\b[^\n]*:\s*[0-9]+(?:\.[0-9]+)?\s*(?:ns|us|µs|μs|ms|s)(?:[.!])?$`)
 	pendingCheck        = regexp.MustCompile(`(?i)\b(not (?:yet )?(?:run|executed|tested|verified)|pending|will (?:need to |have to )?run|should run|(?:need|required|left|yet|plan) to run|to be (?:run|verified)|must run)\b|^\s*(?:[-*]\s*)?(?:(?:please|then|still)\s+)?(?:run|rerun|repeat|verify|check|todo|pending|will|should|must|need)\b`)
-	unrecordedOutcome   = regexp.MustCompile(`(?i)^(?:all (?:[a-z0-9]+ )?commands (?:should|will|must)\b|(?:outcome|result) not recorded\b|not (?:run|executed|recorded)\b)`)
-	reviewClauses       = regexp.MustCompile(`(?i)([.!?;])[ \t]+((?:please |then |still )?(?:run|rerun|repeat|verify|check|todo|pending|will|should|must|need|not yet)\b)`)
+	unrecordedOutcome   = regexp.MustCompile(`(?i)\b(?:` +
+		`(?:not (?:yet )?|never )(?:run|executed|tested|verified|recorded|available)|` +
+		`no (?:(?:recorded|available|test|verification|command) )*(?:outcomes?|results?) (?:was |were |is |are )?(?:recorded|available|captured)|` +
+		`(?:outcomes?|results?|checks?|tests?|commands?) (?:are |is |was |were |still )?(?:pending|unrecorded|skipped)|` +
+		`all (?:[a-z0-9]+ )?commands (?:should|will|must)|` +
+		`(?:should|will|must|expected to) (?:pass|fail|run|succeed|complete|be (?:run|recorded|verified))|` +
+		`(?:need|required|left|yet|plan) to run|not applicable)\b|` +
+		`^\s*(?:[-*]\s*)?(?:please\s+|todo\b|(?:run|rerun|repeat) (?:the |all |go |pytest\b|\x60))|` +
+		`^\s*(?:pending|skipped|unknown|n/?a|none|tbd|unrecorded|unavailable)\s*[.!]?$`)
+	outcomeClauses = regexp.MustCompile(`(?i)[.!?;][ \t]+|\n+|,?[ \t]+(?:but|while|although|however)[ \t]+`)
+	reviewClauses  = regexp.MustCompile(`(?i)([.!?;])[ \t]+((?:please |then |still )?(?:run|rerun|repeat|verify|check|todo|pending|will|should|must|need|not yet)\b)`)
 )
 
 func onlyArtifact(value string) bool {
@@ -490,8 +499,35 @@ type verificationCheck struct {
 }
 
 func submittedChecks(input *pyjson.Object) ([]verificationCheck, error) {
+	checks, err := submittedCommandChecks(Object(input.Get("submission_evidence")))
+	if err != nil {
+		return nil, err
+	}
+	reviews, _ := input.Get("verification").([]any)
+	for _, entry := range reviews {
+		statement, _ := entry.(string)
+		statement = redact.Credentials(statement)
+		// Review records are prose and may mix completed and future checks.
+		// Preserve each completed statement, including those in mixed entries.
+		for line := range strings.SplitSeq(reviewClauses.ReplaceAllString(statement, "$1\n$2"), "\n") {
+			line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "- "))
+			if check, ok := proseCheck(line); ok {
+				checks = append(checks, check)
+			}
+		}
+	}
+	return checks, nil
+}
+
+// ValidateSubmissionEvidence applies the same command and outcome rules used
+// to render the candidate's verification drawer.
+func ValidateSubmissionEvidence(evidence *pyjson.Object) error {
+	_, err := submittedCommandChecks(evidence)
+	return err
+}
+
+func submittedCommandChecks(evidence *pyjson.Object) ([]verificationCheck, error) {
 	var checks []verificationCheck
-	evidence := Object(input.Get("submission_evidence"))
 	if pyjson.Truthy(evidence.Get("commands")) {
 		commands, ok := evidence.Get("commands").([]any)
 		if !ok {
@@ -535,25 +571,12 @@ func submittedChecks(input *pyjson.Object) ([]verificationCheck, error) {
 				return nil, fmt.Errorf("open_pr submitted verification requires a concrete command")
 			}
 			outcome = redact.Credentials(outcome)
-			group = group || !concreteOutcome(outcome)
+			group = group || !concreteRecordedOutcome(outcome)
 			checks = append(checks, verificationCheck{command: safeCommand, outcome: outcome})
 		}
 		if group {
 			if err := groupSubmittedChecks(checks, commands, evidence.Get("outcomes")); err != nil {
 				return nil, err
-			}
-		}
-	}
-	reviews, _ := input.Get("verification").([]any)
-	for _, entry := range reviews {
-		statement, _ := entry.(string)
-		statement = redact.Credentials(statement)
-		// Review records are prose and may mix completed and future checks.
-		// Preserve each completed statement, including those in mixed entries.
-		for line := range strings.SplitSeq(reviewClauses.ReplaceAllString(statement, "$1\n$2"), "\n") {
-			line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "- "))
-			if check, ok := proseCheck(line); ok {
-				checks = append(checks, check)
 			}
 		}
 	}
@@ -663,8 +686,11 @@ func alternateCommand(record *pyjson.Object) (verificationCheck, error) {
 		return check, fmt.Errorf("open_pr submitted verification requires a concrete command")
 	}
 	encoded, err := pyjson.EncodeEvidence(publicationValue(fields), pyjson.Unicode)
+	if err != nil {
+		return check, fmt.Errorf("open_pr submitted command record must be JSON serializable")
+	}
 	check.commandRecord = string(encoded)
-	return check, err
+	return check, nil
 }
 
 func groupSubmittedChecks(checks []verificationCheck, commands []any, outcomes any) error {
@@ -695,7 +721,7 @@ func groupSubmittedChecks(checks []verificationCheck, commands []any, outcomes a
 		safe := publicationValue(fields)
 		encoded, err := pyjson.EncodeEvidence(safe, pyjson.Unicode)
 		if err != nil {
-			return err
+			return fmt.Errorf("open_pr submitted outcomes must be JSON serializable")
 		}
 		fmt.Fprintf(&group, "\nCommand record %d: %s", i+1, encoded)
 		concrete = concrete || concreteRecordedOutcome(safe)
@@ -704,13 +730,13 @@ func groupSubmittedChecks(checks []verificationCheck, commands []any, outcomes a
 		safe := publicationValue(outcomes)
 		encoded, err := pyjson.EncodeEvidence(safe, pyjson.Unicode)
 		if err != nil {
-			return err
+			return fmt.Errorf("open_pr submitted outcomes must be JSON serializable")
 		}
 		group.WriteString("\n" + string(encoded))
 		concrete = concrete || concreteRecordedOutcome(safe)
 	}
 	if !concrete {
-		return fmt.Errorf("open_pr submitted verification requires a concrete outcome")
+		return fmt.Errorf("open_pr submitted verification requires a concrete outcome for the commands")
 	}
 	checks[0].prose = group.String()
 	return nil
@@ -719,7 +745,18 @@ func groupSubmittedChecks(checks []verificationCheck, commands []any, outcomes a
 func concreteRecordedOutcome(value any) bool {
 	switch value := value.(type) {
 	case string:
-		return !pendingCheck.MatchString(value) && !unrecordedOutcome.MatchString(strings.TrimSpace(value)) && concreteOutcome(value)
+		if !unrecordedOutcome.MatchString(strings.TrimSpace(value)) && concreteOutcome(value) {
+			return true
+		}
+		// A summary can include an omitted check and still record a result
+		// elsewhere. Require a result in a separate clause in that case.
+		for _, clause := range outcomeClauses.Split(value, -1) {
+			if !unrecordedOutcome.MatchString(clause) && concreteOutcome(clause) &&
+				(checkResult.MatchString(clause) || cleanWorktree.MatchString(clause) || recordedTiming.MatchString(clause)) {
+				return true
+			}
+		}
+		return false
 	case bool:
 		return true
 	case []any:

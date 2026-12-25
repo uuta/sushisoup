@@ -9,7 +9,7 @@ import (
 	"github.com/uuta/sushisoup/internal/pyjson"
 )
 
-func seedPREffect(t *testing.T, s *Store) *pyjson.Object {
+func seedPRPreparation(t *testing.T, s *Store) *pyjson.Object {
 	t.Helper()
 	seedCommandResult(t, s, "clean", "")
 	launcherExec(t, s, `UPDATE pm_step_executions SET state='failed',effect_state='applied'`)
@@ -29,8 +29,14 @@ func seedPREffect(t *testing.T, s *Store) *pyjson.Object {
 	job, err = s.pmClaim(selectionOwner)
 	require.NoError(t, err)
 	require.Equal(t, "pr_preparation", job.Get("step_kind"))
-	id = pyjson.Str(job.Get("step_execution_id"))
-	_, err = s.pmComplete(id, selectionOwner, generation, pyjson.O("action", "open_pr", "summary", "Ready", "instructions", nil, "title", "Fixture PR 日本語", "body", "Verified fixture body\n\nCloses #1", "human_attention_reason", nil))
+	return job
+}
+
+func seedPREffect(t *testing.T, s *Store) *pyjson.Object {
+	t.Helper()
+	job := seedPRPreparation(t, s)
+	id, generation := pyjson.Str(job.Get("step_execution_id")), pyjson.Str(job.Get("run_generation"))
+	_, err := s.pmComplete(id, selectionOwner, generation, pyjson.O("action", "open_pr", "summary", "Ready", "instructions", nil, "title", "Fixture PR 日本語", "body", "Verified fixture body\n\nCloses #1", "human_attention_reason", nil))
 	require.NoError(t, err)
 	job, err = s.pmBeginEffect(id)
 	require.NoError(t, err)
@@ -117,6 +123,126 @@ func TestPMPRBlock(t *testing.T) {
 			require.Equal(t, "Inspect PR", run.Get("block_reason"))
 			require.Nil(t, run.Get("pr_number"))
 			require.Nil(t, run.Get("lease_until"))
+		})
+	}
+}
+
+func TestPMPRFormatRetry(t *testing.T) {
+	for _, mode := range []string{"success", "resume", "head changed", "request changed", "generation changed", "uncertain", "request changed after queue", "pre-start retry"} {
+		t.Run(mode, func(t *testing.T) {
+			s, _ := testStore(t)
+			first := fixturePMRow[PMStep](t, seedPRPreparation(t, s))
+			require.NotEmpty(t, first.PRFormatRequest)
+			reject := func(step *PMStep, reason string) {
+				t.Helper()
+				require.NoError(t, s.PMRecordProcess(step.ID, selectionOwner, step.Generation, 200, 200))
+				require.NoError(t, s.PMRejectPRFormat(step.ID, selectionOwner, step.Generation, step.PRFormatRequest, reason))
+			}
+			retry := func(step *PMStep) bool {
+				t.Helper()
+				handled, err := s.PMRetryBeforeStart(step.ID)
+				require.NoError(t, err)
+				return handled
+			}
+			if mode == "pre-start retry" {
+				require.NoError(t, s.PMFail(first.ID, selectionOwner, first.Generation, "deadline_exceeded_before_start", false))
+				require.True(t, retry(first))
+				preStartKey := first.DedupeKey
+				var err error
+				first, err = s.PMClaim(selectionOwner)
+				require.NoError(t, err)
+				require.Equal(t, preStartKey+":retry", first.DedupeKey)
+			}
+			const firstRule = "open_pr requires a visible outcome lead before verification evidence"
+			const secondRule = "open_pr verification evidence must be inside the drawer"
+			reject(first, firstRule)
+			switch mode {
+			case "head changed":
+				launcherExec(t, s, `UPDATE review_executions SET head_sha=repeat('f',40)`)
+			case "request changed":
+				launcherExec(t, s, `UPDATE review_executions SET request_sha256=repeat('f',64)`)
+			case "generation changed":
+				launcherExec(t, s, `UPDATE agent_runs SET metadata=jsonb_set(metadata,'{orchestration_generation}',to_jsonb(gen_random_uuid()))`)
+			case "uncertain":
+				launcherExec(t, s, `UPDATE pm_step_executions SET state='uncertain' WHERE step_execution_id=$1`, first.ID)
+			}
+			handled := retry(first)
+			if mode == "request changed after queue" {
+				launcherExec(t, s, `UPDATE review_executions SET request_sha256=repeat('f',64)`)
+			}
+			second, err := s.PMClaim(selectionOwner)
+			require.NoError(t, err)
+			switch mode {
+			case "generation changed", "uncertain":
+				require.Equal(t, mode != "uncertain", handled)
+				require.Nil(t, second)
+				return
+			case "head changed", "request changed":
+				require.True(t, handled)
+				require.Nil(t, second)
+				run, e := s.ReadPMRun("o/r", 1)
+				require.NoError(t, e)
+				require.Equal(t, "blocked", run.Status)
+				require.Contains(t, *run.BlockReason, firstRule)
+				resumed, e := s.CommandResume("o/r", 1, false, "owner", "Reviewed the mismatch")
+				require.NoError(t, e)
+				require.Equal(t, "ready", resumed.Status)
+				return
+			}
+			require.True(t, handled)
+			require.NotNil(t, second)
+			require.Equal(t, first.DedupeKey+":retry", second.DedupeKey)
+			require.Equal(t, first.Input, second.Input)
+			require.Equal(t, first.Policy(), second.Policy())
+			require.Equal(t, first.SourceReviewID, second.SourceReviewID)
+			if mode == "request changed after queue" {
+				require.NotEqual(t, first.PRFormatRequest, second.PRFormatRequest)
+				require.NoError(t, s.PMFail(second.ID, selectionOwner, second.Generation, "request_or_head_changed", false))
+				require.True(t, retry(second))
+				run, e := s.ReadPMRun("o/r", 1)
+				require.NoError(t, e)
+				require.Equal(t, "blocked", run.Status)
+				require.Contains(t, *run.BlockReason, prFormatStaleSuffix)
+				return
+			}
+			require.Equal(t, first.PRFormatRequest, second.PRFormatRequest)
+			require.Contains(t, string(second.Result), firstRule)
+			failed, err := s.EngineerStep(first.ID)
+			require.NoError(t, err)
+			require.Equal(t, "failed", failed.State)
+			require.Equal(t, "applied", failed.EffectState)
+			require.Contains(t, string(failed.Result), firstRule)
+			if mode == "resume" {
+				reject(second, secondRule)
+				require.True(t, retry(second))
+				run, e := s.ReadPMRun("o/r", 1)
+				require.NoError(t, e)
+				require.Equal(t, "blocked", run.Status)
+				require.Contains(t, *run.BlockReason, secondRule)
+				pending, e := s.PMClaim(selectionOwner)
+				require.NoError(t, e)
+				require.Nil(t, pending)
+				resumed, e := s.CommandResume("o/r", 1, false, "owner", "Retry the PR wording")
+				require.NoError(t, e)
+				require.Equal(t, "reviewing", resumed.Status)
+				second, e = s.PMClaim(selectionOwner)
+				require.NoError(t, e)
+				require.NotNil(t, second)
+				require.Equal(t, first.Input, second.Input)
+				require.Equal(t, first.SourceReviewID, second.SourceReviewID)
+				require.Equal(t, first.Generation, second.Generation)
+				require.Contains(t, string(second.Result), secondRule)
+			}
+			value := pyjson.O("action", "open_pr", "summary", "Ready", "instructions", nil, "title", "Fixture PR", "body", "Visible outcome", "human_attention_reason", nil)
+			completed, err := s.PMComplete(second.ID, selectionOwner, second.Generation, fixtureProtocol(t, value))
+			require.NoError(t, err)
+			require.NotNil(t, completed)
+			_, err = s.PMBeginEffect(second.ID)
+			require.NoError(t, err)
+			require.NoError(t, s.PMFinishPR(second.ID, 7))
+			run, err := s.ReadPMRun("o/r", 1)
+			require.NoError(t, err)
+			require.Equal(t, "pr_open", run.Status)
 		})
 	}
 }

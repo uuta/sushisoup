@@ -83,21 +83,22 @@ type EngineerAssignment struct {
 // PM step input and result are versioned protocol documents. Keep their JSON
 // intact for protocol validation, prompt rendering, and hashing.
 type PMStep struct {
-	ID             string          `json:"step_execution_id"`
-	RunID          string          `json:"agent_run_id"`
-	Generation     string          `json:"run_generation"`
-	Kind           string          `json:"step_kind"`
-	State          string          `json:"state"`
-	EffectState    string          `json:"effect_state"`
-	ErrorCode      string          `json:"error_code"`
-	DedupeKey      string          `json:"dedupe_key"`
-	Deadline       ReviewTimestamp `json:"deadline_at"`
-	SourceReviewID string          `json:"source_review_execution_id"`
-	Engine         string          `json:"engine"`
-	Model          string          `json:"model"`
-	Effort         string          `json:"effort"`
-	Input          json.RawMessage `json:"input"`
-	Result         json.RawMessage `json:"result"`
+	ID              string          `json:"step_execution_id"`
+	RunID           string          `json:"agent_run_id"`
+	Generation      string          `json:"run_generation"`
+	Kind            string          `json:"step_kind"`
+	State           string          `json:"state"`
+	EffectState     string          `json:"effect_state"`
+	ErrorCode       string          `json:"error_code"`
+	DedupeKey       string          `json:"dedupe_key"`
+	Deadline        ReviewTimestamp `json:"deadline_at"`
+	SourceReviewID  string          `json:"source_review_execution_id"`
+	Engine          string          `json:"engine"`
+	Model           string          `json:"model"`
+	Effort          string          `json:"effort"`
+	Input           json.RawMessage `json:"input"`
+	Result          json.RawMessage `json:"result"`
+	PRFormatRequest string          `json:"pr_format_request"`
 }
 
 func (s PMStep) Policy() []string {

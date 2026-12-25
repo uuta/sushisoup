@@ -258,8 +258,8 @@ func (s *Store) PMFinishEngineer(id, generation, blocker string) (applied bool, 
 	return applied, err
 }
 
-// PMRetryBeforeStart handles a failure without replaying any recorded process.
-// A changed fence is handled without writes, so callers must not fall through to PMBlock.
+// PMRetryBeforeStart handles pre-start failures and rejected PR descriptions.
+// A changed ownership fence must not fall through to PMBlock.
 func (s *Store) PMRetryBeforeStart(id string) (handled bool, err error) {
 	err = s.pmTransaction(func(tx *ReviewTx) error {
 		row, e := reviewOne(tx.tx, pmBlockEffectIfCurrent1SQL, id)
@@ -270,28 +270,18 @@ func (s *Store) PMRetryBeforeStart(id string) (handled bool, err error) {
 		if row == nil || row.Get("run_generation") != reviewObject(row.Get("run_metadata")).Get("orchestration_generation") || row.Get("runner_id") != s.Identity.Runner || row.Get("machine_id") != s.Identity.Machine || reviewMember(row.Get("run_status"), "done", "cancelled") || row.Get("effect_state") != "pending" {
 			return nil
 		}
+		if isPRFormatFailure(row) {
+			return retryPRFormat(tx.tx, row)
+		}
 		handled = false
 		if row.Get("state") != "failed" || row.Get("process_pid") != nil || !reviewMember(row.Get("step_kind"), "planning", "triage", "fix_handoff", "pr_preparation") || !reviewMember(row.Get("error_code"), string(reviewprotocol.CodeQueueDeadlineExceeded), string(reviewprotocol.CodeServiceShutdownBeforeStart), string(reviewprotocol.CodeDeadlineExceededBeforeStart)) || strings.HasSuffix(pyjson.Str(row.Get("dedupe_key")), ":retry") {
 			return nil
 		}
-		retry, e := UUID()
-		if e != nil {
+		if _, e = copyPMStep(tx.tx, row, pyjson.Str(row.Get("dedupe_key"))+":retry"); e != nil {
 			return e
 		}
-		// Copy nullable policy columns directly; InsertFiniteStep resolves live overrides.
-		_, e = tx.tx.Exec(reviewContext, `INSERT INTO pm_step_executions
-   (step_execution_id,agent_run_id,run_generation,step_kind,dedupe_key,input,input_sha256,source_review_execution_id,parent_step_execution_id,engine,model,effort,state,deadline_at)
-   SELECT $1::uuid,agent_run_id,run_generation,step_kind,dedupe_key||':retry',input,input_sha256,source_review_execution_id,parent_step_execution_id,engine,model,effort,'queued',now()+interval '900 seconds'
-   FROM pm_step_executions WHERE step_execution_id=$2 ON CONFLICT DO NOTHING`, retry, id)
-		if e != nil {
+		if e = retirePMFailure(tx.tx, id); e != nil {
 			return e
-		}
-		tag, e := tx.tx.Exec(reviewContext, `UPDATE pm_step_executions SET effect_state='applied',effect_applied_at=now() WHERE step_execution_id=$1 AND effect_state='pending'`, id)
-		if e != nil {
-			return e
-		}
-		if tag.RowsAffected() != 1 {
-			return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "PM retry failure retirement changed")
 		}
 		handled = true
 		return nil

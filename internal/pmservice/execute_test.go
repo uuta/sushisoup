@@ -322,3 +322,58 @@ func TestPMSakanaSchemaAtModelBoundary(t *testing.T) {
 		})
 	}
 }
+
+func TestPRFormatCorrection(t *testing.T) {
+	const request = "recorded request"
+	head := strings.Repeat("a", 40)
+	for _, mode := range []string{"rejection", "correction", "local HEAD changed", "request changed"} {
+		t.Run(mode, func(t *testing.T) {
+			w, job, db, model := executeFixture(t, "pr_preparation")
+			input := object(job.Get("input"))
+			input.Set("head_sha", head)
+			job.Set("pr_format_request", request)
+			if mode == "rejection" {
+				bad := executeResult("REJECTED-PROVIDER-TEXT")
+				model.EXPECT().Run(mock.Anything).RunAndReturn(func(o reviewprocess.Options) (any, error) {
+					require.Error(t, o.Validate(bad))
+					return nil, &reviewprotocol.Error{Code: "invalid_final_result"}
+				}).Once()
+				const rule = "PR preparation action must be open_pr or human_attention"
+				db.EXPECT().PMRejectPRFormat(passID, "owner", "generation", request, rule).Return(nil).Once()
+				require.EqualError(t, w.execute(fixtureRow[store.PMStep](t, job), w.serviceCwd), rule)
+				return
+			}
+			const rule = "open_pr requires a visible outcome lead before verification evidence"
+			job.Set("result", pyjson.O("pr_format_reason", rule, "review_request", request))
+			job.Set("dedupe_key", "step:fixture:retry")
+			actual := head
+			if mode == "local HEAD changed" {
+				actual = strings.Repeat("b", 40)
+			}
+			if mode == "request changed" {
+				job.Set("pr_format_request", "changed request")
+			}
+			w.d.Git = filepath.Join(w.serviceCwd, "git-fixture")
+			require.NoError(t, os.WriteFile(w.d.Git, []byte("#!/bin/sh\nprintf '%s\\n' '"+actual+"'\n"), 0700))
+			if mode != "correction" {
+				db.EXPECT().PMFail(passID, "owner", "generation", "request_or_head_changed", false).Return(nil).Once()
+				require.Error(t, w.execute(fixtureRow[store.PMStep](t, job), w.serviceCwd))
+				model.AssertNotCalled(t, "Run", mock.Anything)
+				return
+			}
+			value := executeResult("open_pr")
+			value.Set("title", "Fixture PR")
+			value.Set("body", "Visible outcome")
+			model.EXPECT().Run(mock.Anything).RunAndReturn(func(o reviewprocess.Options) (any, error) {
+				initial, err := pmprotocol.Prompt("pr_preparation", input)
+				require.NoError(t, err)
+				require.True(t, strings.HasPrefix(o.Prompt, initial))
+				require.Contains(t, o.Prompt, rule)
+				require.NoError(t, o.Validate(value))
+				return value, nil
+			}).Once()
+			db.EXPECT().PMComplete(passID, "owner", "generation", fixtureJSON(t, value)).Return(&store.PMStep{ID: passID}, nil).Once()
+			require.NoError(t, w.execute(fixtureRow[store.PMStep](t, job), w.serviceCwd))
+		})
+	}
+}

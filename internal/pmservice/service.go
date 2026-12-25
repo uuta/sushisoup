@@ -46,6 +46,7 @@ type Store interface {
 	PMFailures(string, int) ([]*store.PMStep, error)
 	PMRetryBeforeStart(string) (bool, error)
 	PMFail(string, string, string, string, bool) error
+	PMRejectPRFormat(string, string, string, string, string) error
 	PMComplete(string, string, string, json.RawMessage) (*store.PMStep, error)
 	PMCompletePlanning(string, string, string, json.RawMessage, store.PlanningCandidates) (*store.PMStep, error)
 	PMCheckPlanningOwnership(string, string, string) error
@@ -610,14 +611,26 @@ func (w *worker) execute(job *store.PMStep, wt string) (err error) {
 			code = execution.Code
 			uncertain = execution.Uncertain
 		}
-		if e = w.db.PMFail(id, w.owner, generation, code, uncertain); e != nil {
+		if kind == "pr_preparation" && !uncertain && code == string(reviewprotocol.CodeInvalidFinalResult) {
+			e = w.db.PMRejectPRFormat(id, w.owner, generation, job.PRFormatRequest, execution.Message)
+		} else {
+			e = w.db.PMFail(id, w.owner, generation, code, uncertain)
+		}
+		if e != nil {
 			return e
 		}
 	}
 	return err
 }
 func (w *worker) runModel(job *store.PMStep, wt string, remaining time.Duration) (any, error) {
-	return w.runModelCall(job, wt, time.Now().Add(remaining), job.Kind, job.Kind, protocolDocument(job.Input), job.Policy())
+	input := protocolDocument(job.Input)
+	if receipt := protocolDocument(job.Result); job.Kind == "pr_preparation" && text(receipt, "pr_format_reason") != "" {
+		head, err := gittext.CheckedHeadContext(w.d.cliContext(), w.d.Git, w.d.Environment, wt)
+		if err != nil || head != text(input, "head_sha") || job.PRFormatRequest == "" || text(receipt, "review_request") != job.PRFormatRequest {
+			return nil, &reviewprotocol.Error{Code: string(reviewprotocol.CodeRequestOrHeadChanged)}
+		}
+	}
+	return w.runModelCall(job, wt, time.Now().Add(remaining), job.Kind, job.Kind, input, job.Policy())
 }
 
 func (w *worker) runModelCall(job *store.PMStep, wt string, deadline time.Time, kind, name string, input *pyjson.Object, policy []string) (result any, err error) {
@@ -646,6 +659,9 @@ func (w *worker) runModelCall(job *store.PMStep, wt string, deadline time.Time, 
 	prompt, e := pmprotocol.Prompt(kind, input)
 	if e != nil {
 		return nil, e
+	}
+	if reason := text(protocolDocument(job.Result), "pr_format_reason"); kind == "pr_preparation" && reason != "" {
+		prompt += "\n\nThe previous PR preparation result was rejected. Correct this rule and return a new result: " + reason
 	}
 	prompt, e = reviewprocess.ProviderPrompt(w.tipsCheckout, prompt, policy[0], schemaPath)
 	if e != nil {
@@ -681,14 +697,26 @@ func (w *worker) runModelCall(job *store.PMStep, wt string, deadline time.Time, 
 		}
 		return w.db.PMRecordProcess(id, w.owner, generation, pid, pgid)
 	}
-	return w.d.Model.Run(reviewprocess.Options{
+	var rejection error
+	result, err = w.d.Model.Run(reviewprocess.Options{
 		Argv: argv, Prompt: prompt, Engine: policy[0], Worktree: wt,
 		LogDir: pathutil.Join(root, id), ServiceDir: w.serviceCwd, Deadline: deadline,
 		LookupEnv: w.d.Lookup, SakanaHome: w.d.sakanaHome, RuntimeEnvFile: w.d.runtimeEnvFile,
 		PlanningCompetition: competition, OnStarted: started,
-		OnUsage:  func(u reviewprocess.Usage) { usage = &u; observed = time.Now() },
-		Validate: func(value any) error { _, e := pmprotocol.Validate(kind, value, input); return e },
+		OnUsage: func(u reviewprocess.Usage) { usage = &u; observed = time.Now() },
+		Validate: func(value any) error {
+			_, rejection = pmprotocol.Validate(kind, value, input)
+			return rejection
+		},
 	})
+	if kind == "pr_preparation" && !reviewprotocol.IsUncertain(err) && errorCode(err) == string(reviewprotocol.CodeInvalidFinalResult) {
+		reason := "PR preparation must return one valid JSON result matching the schema"
+		if rejection != nil {
+			reason = rejection.Error()
+		}
+		return nil, &reviewprotocol.Error{Code: string(reviewprotocol.CodeInvalidFinalResult), Message: reason}
+	}
+	return result, err
 }
 
 func (w *worker) notify(run *store.PMRun, reason string) {

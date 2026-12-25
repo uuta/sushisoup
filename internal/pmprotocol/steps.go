@@ -53,6 +53,9 @@ func Validate(kind string, value any, input *pyjson.Object) (*pyjson.Object, err
 	}
 	action := Text(result, "action")
 	if !slices.Contains(actions, action) {
+		if kind == "pr_preparation" {
+			return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "PR preparation action must be open_pr or human_attention")
+		}
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, fmt.Sprintf("invalid %s action %s", kind, pyjson.Repr(result.Get("action"))))
 	}
 	nonempty := func(key string) bool { s, ok := result.Get(key).(string); return ok && pytext.Strip(s) != "" }
