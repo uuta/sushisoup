@@ -436,15 +436,20 @@ var (
 	outcomeLead         = regexp.MustCompile(`(?i)^(?:before|after)\s*[:,—–-]`)
 	executedLead        = regexp.MustCompile(`(?i)^(?:i |we |reviewer )?(?:ran|executed|tested|checked|invoked|verified)\b`)
 	commandResult       = regexp.MustCompile(`(?i)\b(pass(?:ed|es)?|ok|fail(?:ed|ure|ures)?|succeeded|completed successfully|successful(?:ly)?|exit(?:ed)?(?: code| status)? [0-9]+|green|no (?:errors|failures|diagnostics)|without (?:errors|failures|diagnostics))\b`)
+	resultLabel         = regexp.MustCompile(`(?i)\b(?:pass(?:ed)?\s*(?:/|\s+or\s+)\s*fail(?:ed)?|success\s*(?:/|\s+or\s+)\s*failure|failure details|failures?\s*,\s*if any|whether (?:[\w-]+[ \t]+)*?(?:pass(?:ed|es)?|fail(?:ed|s)?))\b`)
+	unquotedResult      = regexp.MustCompile(`(?:^.*?\s+[—–→]\s+)?(` + resultLabel.String() + `|` + commandResult.String() + `)`)
 	quotedCommand       = regexp.MustCompile("`([^`]+)`")
+	quotedCommandArg    = regexp.MustCompile(`'[^']*'|"(?:[^"\\]|\\.)*"|\\.`)
 	commandPrefix       = regexp.MustCompile(`(?i)^(?:go|git|rg|make|mise|npm|npx|pnpm|yarn|cargo|pytest|python[0-9.]*|bun|uv|docker|curl|sh|bash|env|rtk|swift|gradle|mvn|dotnet)\b|^[^\s]+[/=-][^\s]*|^\S+\s+-`)
 	proseSeparator      = regexp.MustCompile(`(?i)(?:\s+and(?:\s+(?:it|they))?|\s+with|\s+(?:it|they))$`)
 	artifactReference   = regexp.MustCompile(`(?:^|[^\w/])(?:\.{1,2}/)*/?tmp/[^\s<>()]+`)
 	pointerCue          = regexp.MustCompile(`(?i)\b(?:see|refer to|inspect|find|open|read|in|at|from)\b`)
 	cleanWorktree       = regexp.MustCompile(`(?i)^(?:clean worktree|(?:the )?worktree (?:is |was )?clean)\b`)
 	recordedTiming      = regexp.MustCompile(`(?i)^median\b[^\n]*:\s*[0-9]+(?:\.[0-9]+)?\s*(?:ns|us|µs|μs|ms|s)(?:[.!])?$`)
+	descriptiveResult   = regexp.MustCompile(`(?i)\b(?:[0-9]+(?:\.[0-9]+)?(?:ns|us|[µμ]s|ms|s|m|h))+\b|\b(?:[0-9]+|no (?:[\w-]+ )?(?:errors|changes|issues)|unchanged|identical|match(?:es|ed)|applied cleanly)\b`)
 	pendingWork         = `\b(?:not (?:yet )?(?:run|executed|tested|verified)|pending|will (?:need to |have to )?run|should run|(?:need|required|left|yet|plan) to run|to be (?:run|verified)|must run)\b`
 	pendingCheck        = regexp.MustCompile(`(?i)` + pendingWork + `|^\s*(?:[-*]\s*)?(?:(?:please|then|still)\s+)?(?:run|rerun|repeat|verify|check|todo|pending|will|should|must|need)\b`)
+	outcomeInstruction  = regexp.MustCompile(`(?i)^\s*(?:[-*]\s*)?(?:(?:please|then|still)\s+)*(?:verify|rerun|run\s+[0-9]+\s+(?:commands?|checks?|tests?))\b`)
 	unrecordedOutcome   = regexp.MustCompile(`(?i)` + pendingWork + `|\b(?:` +
 		`not (?:yet )?(?:recorded|available)|never (?:run|executed|tested|verified|recorded|available)|` +
 		`no (?:(?:recorded|available|test|verification|command) )*(?:outcomes?|results?) (?:was |were |is |are )?(?:recorded|available|captured)|` +
@@ -750,8 +755,10 @@ func concreteRecordedOutcome(value any) bool {
 			return concreteOutcome(value)
 		}
 		// An omitted check can share a summary with a recorded result.
-		// Apply the same rule to each clause so descriptive results still count.
-		return slices.ContainsFunc(outcomeClauses.Split(value, -1), recordedOutcomeClause)
+		return slices.ContainsFunc(outcomeClauses.Split(value, -1), func(clause string) bool {
+			return !unrecordedOutcome.MatchString(strings.TrimSpace(clause)) && !outcomeInstruction.MatchString(clause) &&
+				(checkResult.MatchString(clause) || descriptiveResult.MatchString(clause)) && concreteOutcome(clause)
+		})
 	case bool:
 		return true
 	case []any:
@@ -773,10 +780,6 @@ func concreteRecordedOutcome(value any) bool {
 		_, err := strconv.ParseFloat(pyjson.Str(value), 64)
 		return err == nil
 	}
-}
-
-func recordedOutcomeClause(value string) bool {
-	return !unrecordedOutcome.MatchString(strings.TrimSpace(value)) && concreteOutcome(value)
 }
 
 func namedOutcomes(value any) map[string]string {
@@ -834,7 +837,7 @@ func concreteOutcome(outcome string) bool {
 		return false
 	}
 	if ref := artifactReference.FindStringIndex(outcome); ref != nil {
-		report := outcome[:ref[0]]
+		report := resultLabel.ReplaceAllString(outcome[:ref[0]], "")
 		if cue := pointerCue.FindStringIndex(report); cue != nil {
 			report = report[:cue[0]]
 		}
@@ -852,14 +855,31 @@ func proseCheck(value string) (verificationCheck, bool) {
 	if quoted := quotedCommand.FindStringSubmatchIndex(statement); quoted != nil {
 		command = statement[quoted[2]:quoted[3]]
 		outcome = strings.TrimLeft(statement[quoted[1]:], " :;—–→-")
-	} else if status := commandResult.FindStringIndex(statement); status != nil && commandPrefix.MatchString(statement) {
-		command = strings.TrimRight(statement[:status[0]], " :;—–→-")
+	} else if start := unquotedOutcomeStart(statement); start >= 0 && commandPrefix.MatchString(statement) {
+		command = strings.TrimRight(statement[:start], " :;—–→-")
 		command = proseSeparator.ReplaceAllString(command, "")
-		outcome = statement[status[0]:]
+		outcome = statement[start:]
 	}
 	outcome = strings.TrimSuffix(strings.TrimSpace(outcome), ".")
 	check := verificationCheck{command: command, outcome: outcome, prose: value}
 	return check, command != "" && !onlyArtifact(command) && commandResult.MatchString(outcome) && concreteOutcome(outcome)
+}
+
+func unquotedOutcomeStart(statement string) int {
+	status := unquotedResult.FindStringSubmatchIndex(statement)
+	if status == nil {
+		return -1
+	}
+	start := status[2]
+	// A label after the separator can introduce a log note for an earlier result.
+	// Hide quoted arguments while keeping byte offsets into the original statement.
+	prefix := quotedCommandArg.ReplaceAllStringFunc(statement[:start], func(arg string) string {
+		return strings.Repeat(" ", len(arg))
+	})
+	if earlier := unquotedResult.FindStringSubmatchIndex(prefix); earlier != nil && resultLabel.MatchString(statement[start:status[3]]) {
+		start = earlier[2]
+	}
+	return start
 }
 
 func verificationDrawer(checks []verificationCheck) string {
