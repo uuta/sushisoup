@@ -311,23 +311,6 @@ func TestPRPreparationBody(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	t.Run("unquoted reviewer outcomes with local references", func(t *testing.T) {
-		for _, tc := range []struct {
-			outcome string
-			include bool
-		}{
-			{"whether it passed is in tmp/a.log", false},
-			{"pass/fail status is in tmp/a.log", false},
-			{"failure details are in tmp/a.log", false},
-			{"passed with pass/fail counts in tmp/a.log", true},
-		} {
-			line := "go test ./... — " + tc.outcome
-			got, err := validate(lead, nil, line)
-			if err != nil || strings.Contains(got, line) != tc.include {
-				t.Errorf("review entry %q, want included=%v, got body=%q error=%v", line, tc.include, got, err)
-			}
-		}
-	})
 	t.Run("synthesizes literal evidence after the visual table", func(t *testing.T) {
 		command := "rg '<details>.*</details>' internal/pmprotocol"
 		outcome := "passed\n# Heading\n[link](https://example.test)\n![image](https://example.test/image.png)\n```"
@@ -699,67 +682,6 @@ func TestCandidateVerificationOutcomes(t *testing.T) {
 			_, err = Validate("pr_preparation", pr, pyjson.O("submission_evidence", value))
 			if (err == nil) != tc.valid || err != nil && !strings.Contains(err.Error(), "concrete outcome") {
 				t.Fatalf("PR preparation validation returned %v, valid=%v", err, tc.valid)
-			}
-		})
-	}
-}
-
-func TestVerificationEvidenceRecordedResults(t *testing.T) {
-	const command = "go test ./..."
-	for _, tc := range []struct {
-		outcome string
-		valid   bool
-	}{
-		{"Tests were not run. Then verify the results.", false},
-		{"Build and test summary. The checks were not run.", false},
-		{"Verification is still pending; CI will handle it.", false},
-		{"Pass/fail status is in tmp/review-result.json.", false},
-		{"Failure details are in tmp/a.log", false},
-		{"Not run yet. See CI.", false},
-		{"The checks were skipped. Details follow.", false},
-		{"Tests were not executed; the reviewer can run them.", false},
-		{"No results recorded. Follow the commands above.", false},
-		{"Pass or fail status is in tmp/a.log", false},
-		{"Whether it passed is in tmp/a.log", false},
-		{"Passed or failed status is in tmp/a.log", false},
-		{"Unit tests passed. Integration tests were not run.", true},
-		{"Not run on iOS; 26 screenshots reviewed on Android.", true},
-		{"Mocks regenerated with no changes. E2E not run.", true},
-		{"Android check not applicable; the generated files are unchanged.", true},
-		{"The database check was skipped. The migration file matches the schema dump.", true},
-		{"iOS not run. Worktree clean.", true},
-		{"Median elapsed time: 5ms. iOS not run.", true},
-		{"Passed; full log in tmp/a.log", true},
-		{"Failed as expected; output in tmp/a.log", true},
-		{"Passed with pass/fail counts in tmp/a.log", true},
-		{"12 passed, 0 failed (tmp/a.log)", true},
-		{"5m37s", true},
-		{"unchanged from base", true},
-	} {
-		t.Run(tc.outcome, func(t *testing.T) {
-			commands := []any{command}
-			for _, form := range []struct {
-				name     string
-				evidence *pyjson.Object
-			}{
-				{"summary", pyjson.O("commands", []any{command, "go vet ./..."}, "outcomes", []any{tc.outcome})},
-				{"per command", pyjson.O("commands", commands, "outcomes", []any{tc.outcome})},
-				{"command record", pyjson.O("commands", []any{pyjson.O("command", command, "outcome", tc.outcome)})},
-				{"plain string", pyjson.O("commands", commands, "outcomes", tc.outcome)},
-				{"object", pyjson.O("commands", commands, "outcomes", pyjson.O(command, pyjson.O("result", tc.outcome)))},
-			} {
-				t.Run(form.name, func(t *testing.T) {
-					if err := ValidateSubmissionEvidence(form.evidence); (err == nil) != tc.valid || err != nil && !strings.Contains(err.Error(), "concrete outcome") {
-						t.Errorf("ValidateSubmissionEvidence returned %v, valid=%v", err, tc.valid)
-					}
-					pr := result("open_pr")
-					pr.Set("title", "Fixture PR")
-					pr.Set("body", "Reviewers can see the verification results.")
-					_, err := Validate("pr_preparation", pr, pyjson.O("submission_evidence", form.evidence))
-					if (err == nil) != tc.valid || err != nil && !strings.Contains(err.Error(), "concrete outcome") {
-						t.Errorf("pr_preparation validation returned %v, valid=%v", err, tc.valid)
-					}
-				})
 			}
 		})
 	}

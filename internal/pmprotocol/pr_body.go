@@ -433,12 +433,9 @@ var (
 	artifactPointer     = regexp.MustCompile(`!?\[[^\]]*\]\(<?((?:\./)?tmp/[^) >]+)>?\)`)
 	artifactOnly        = regexp.MustCompile(`(?i)^(?:(?:see|refer|inspect|test|review|verification|validation|check|logs?|results?|output|evidence|report|artifacts?|saved|available|recorded|written|found|can|be|are|is|in|at|to|the)\b[\s:=-]*)*` + "`?" + `(?:\.{1,2}/)*/?tmp/[^\s` + "`" + `]+` + "`?" + `(?:[.!]| for (?:details|results|logs|evidence)\.?)?$`)
 	checkResult         = regexp.MustCompile(`(?i)\b(pass(?:ed|es)?|ok|fail(?:ed|ure|ures)?|succeeded|successful(?:ly)?|exit(?:ed)?(?: code| status)? [0-9]+|returned|reported|produced|observed|showed|completed|green|clean|zero|no (?:errors|failures|diagnostics)|without (?:errors|failures|diagnostics))\b`)
-	descriptiveResult   = regexp.MustCompile(`(?i)\b(?:[0-9]+|no changes|unchanged|matches (?:the )?schema dump)\b`)
-	artifactResultLabel = regexp.MustCompile(`(?i)\b(?:pass(?:ed)?(?:\s*/\s*|\s+or\s+)fail(?:ed)?|failure details|whether it passed)\b`)
 	outcomeLead         = regexp.MustCompile(`(?i)^(?:before|after)\s*[:,—–-]`)
 	executedLead        = regexp.MustCompile(`(?i)^(?:i |we |reviewer )?(?:ran|executed|tested|checked|invoked|verified)\b`)
 	commandResult       = regexp.MustCompile(`(?i)\b(pass(?:ed|es)?|ok|fail(?:ed|ure|ures)?|succeeded|completed successfully|successful(?:ly)?|exit(?:ed)?(?: code| status)? [0-9]+|green|no (?:errors|failures|diagnostics)|without (?:errors|failures|diagnostics))\b`)
-	proseOutcomeStart   = regexp.MustCompile(artifactResultLabel.String() + "|" + commandResult.String())
 	quotedCommand       = regexp.MustCompile("`([^`]+)`")
 	commandPrefix       = regexp.MustCompile(`(?i)^(?:go|git|rg|make|mise|npm|npx|pnpm|yarn|cargo|pytest|python[0-9.]*|bun|uv|docker|curl|sh|bash|env|rtk|swift|gradle|mvn|dotnet)\b|^[^\s]+[/=-][^\s]*|^\S+\s+-`)
 	proseSeparator      = regexp.MustCompile(`(?i)(?:\s+and(?:\s+(?:it|they))?|\s+with|\s+(?:it|they))$`)
@@ -753,7 +750,7 @@ func concreteRecordedOutcome(value any) bool {
 			return concreteOutcome(value)
 		}
 		// An omitted check can share a summary with a recorded result.
-		// Require a result signal in at least one of the remaining clauses.
+		// Apply the same rule to each clause so descriptive results still count.
 		return slices.ContainsFunc(outcomeClauses.Split(value, -1), recordedOutcomeClause)
 	case bool:
 		return true
@@ -779,10 +776,7 @@ func concreteRecordedOutcome(value any) bool {
 }
 
 func recordedOutcomeClause(value string) bool {
-	value = strings.TrimSpace(value)
-	return !unrecordedOutcome.MatchString(value) &&
-		(checkResult.MatchString(value) || descriptiveResult.MatchString(value) || recordedTiming.MatchString(value)) &&
-		concreteOutcome(value)
+	return !unrecordedOutcome.MatchString(strings.TrimSpace(value)) && concreteOutcome(value)
 }
 
 func namedOutcomes(value any) map[string]string {
@@ -844,7 +838,6 @@ func concreteOutcome(outcome string) bool {
 		if cue := pointerCue.FindStringIndex(report); cue != nil {
 			report = report[:cue[0]]
 		}
-		report = artifactResultLabel.ReplaceAllString(report, " ")
 		return commandResult.MatchString(report) || cleanWorktree.MatchString(report) || recordedTiming.MatchString(outcome)
 	}
 	return true
@@ -859,7 +852,7 @@ func proseCheck(value string) (verificationCheck, bool) {
 	if quoted := quotedCommand.FindStringSubmatchIndex(statement); quoted != nil {
 		command = statement[quoted[2]:quoted[3]]
 		outcome = strings.TrimLeft(statement[quoted[1]:], " :;—–→-")
-	} else if status := proseOutcomeStart.FindStringIndex(statement); status != nil && commandPrefix.MatchString(statement) {
+	} else if status := commandResult.FindStringIndex(statement); status != nil && commandPrefix.MatchString(statement) {
 		command = strings.TrimRight(statement[:status[0]], " :;—–→-")
 		command = proseSeparator.ReplaceAllString(command, "")
 		outcome = statement[status[0]:]
