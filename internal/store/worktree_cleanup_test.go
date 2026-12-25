@@ -78,11 +78,16 @@ func TestWorktreeCleanupWithGit(t *testing.T) {
 			}
 			var detached, interactive *exec.Cmd
 			var detachedExited, interactiveExited <-chan struct{}
-			var environment []string
+			removeLocal := func() (worktree.Removal, error) {
+				return worktree.Remove(repo, target, "feat/1", head, nil)
+			}
 			if scenario == "removed" || scenario == "terminal" {
-				detached = exec.Command("sh", "-c", "printf ready; exec sleep 60")
+				detached = exec.Command("sh", "-c", "printf ready; read line")
 				detached.Dir = wt
 				detached.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+				// Keep the detached process alive until signaled or cleaned up.
+				_, err := detached.StdinPipe()
+				require.NoError(t, err)
 				detachedExited = startCleanupTestProcess(t, detached)
 			}
 			if scenario == "terminal" {
@@ -103,18 +108,16 @@ os.execv("/bin/sh", ["sh", "-c", "read line"])
 				require.NoError(t, err)
 				cwd, err := filepath.EvalSymlinks(wt)
 				require.NoError(t, err)
-				// Feed the real TTY data and the fixtures' known cwd through the normal
-				// parsers without enumerating unrelated host processes.
-				bin := t.TempDir()
-				for name, output := range map[string][]byte{
+				processOutput := map[string][]byte{
 					"lsof": fmt.Appendf(nil, "p%d\x00\nn%s\x00\np%d\x00\nn%s\x00\n", detached.Process.Pid, cwd, interactive.Process.Pid, cwd),
 					"ps":   terminals,
-				} {
-					path := filepath.Join(bin, name)
-					require.NoError(t, os.WriteFile(path+".out", output, 0600))
-					require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nexec /bin/cat \"$0.out\"\n"), 0700))
 				}
-				environment = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+				removeLocal = func() (worktree.Removal, error) {
+					return worktree.RemoveWithProcessReader(repo, target, "feat/1", head, func(name string, _ ...string) ([]byte, error) {
+						require.Contains(t, processOutput, name)
+						return processOutput[name], nil
+					})
+				}
 			}
 			calls := 0
 			cleanup := func(run *WatcherRun) (WorktreeCleanup, func() WorktreeCleanup) {
@@ -126,7 +129,7 @@ os.execv("/bin/sh", ["sh", "-c", "read line"])
 						local.RemainingProcesses = 1
 						err = fmt.Errorf("injected stop failure (1 remaining)")
 					} else {
-						local, err = worktree.Remove(repo, target, "feat/1", head, environment)
+						local, err = removeLocal()
 					}
 					if fault {
 						require.NoError(t, err, "local worktree removal failed")
