@@ -440,6 +440,7 @@ var (
 	unquotedResult      = regexp.MustCompile(`(?:^.*?\s+[—–→]\s+)?(` + resultLabel.String() + `|` + commandResult.String() + `)`)
 	quotedCommand       = regexp.MustCompile("`([^`]+)`")
 	quotedCommandArg    = regexp.MustCompile(`'[^']*'|"(?:[^"\\]|\\.)*"|\\.`)
+	leadingArgQuote     = regexp.MustCompile(`^(?:\\"|["'])`)
 	commandPrefix       = regexp.MustCompile(`(?i)^(?:go|git|rg|make|mise|npm|npx|pnpm|yarn|cargo|pytest|python[0-9.]*|bun|uv|docker|curl|sh|bash|env|rtk|swift|gradle|mvn|dotnet)\b|^[^\s]+[/=-][^\s]*|^\S+\s+-`)
 	proseSeparator      = regexp.MustCompile(`(?i)(?:\s+and(?:\s+(?:it|they))?|\s+with|\s+(?:it|they))$`)
 	artifactReference   = regexp.MustCompile(`(?:^|[^\w/])(?:\.{1,2}/)*/?tmp/[^\s<>()]+`)
@@ -645,20 +646,30 @@ func publicationArgv(args []any) []any {
 		var separated strings.Builder
 		for remaining := redacted; ; {
 			prefix, suffix, found := strings.Cut(remaining, marker)
-			separated.WriteString(prefix)
 			if !found {
+				separated.WriteString(prefix)
 				break
 			}
-			quotes := suffix[:len(suffix)-len(strings.TrimLeft(suffix, `"'`))]
+			quote := leadingArgQuote.FindString(suffix)
 			closing := ""
-			if quotes != "" && strings.HasSuffix(prefix, quotes[:1]) {
-				closing = quotes[:1]
+			if quote != "" && strings.HasSuffix(prefix, quote) {
+				closing = quote
+				suffix = suffix[len(closing):]
+				quote = leadingArgQuote.FindString(suffix)
 			}
-			separated.WriteString(marker + closing)
-			if len(quotes) > len(closing) && redact.Credentials(prefix+"x"+closing) == prefix+marker+closing {
+			escaped := closing == `\"`
+			credential := (quote != "" || escaped) && redact.Credentials(prefix+"x"+closing) == prefix+marker+closing
+			if credential && escaped {
+				// JSON would escape the credential's escaped quotes again.
+				// Display just the mask inside the enclosing script.
+				prefix = strings.TrimSuffix(prefix, closing)
+				closing = ""
+			}
+			separated.WriteString(prefix + marker + closing)
+			if credential && quote != "" {
 				separated.WriteByte(' ')
 			}
-			remaining = suffix[len(closing):]
+			remaining = suffix
 		}
 		safe[i] = separated.String()
 		previous = value

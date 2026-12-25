@@ -109,6 +109,8 @@ func TestPRPreparationMasksQuotedArgvCredentials(t *testing.T) {
 			[]string{`{"argv": ["bash", "-c", "bash -c \"deploy --token [REDACTED] \""]}`, `Command record 1: {"outcome": "Passed"}`}},
 		{"invocation with nested unquoted token", "invocation", []any{"bash", "-c", `bash -c "deploy --token example-secret"`}, false, false,
 			[]string{`{"invocation": ["bash", "-c", "bash -c \"deploy --token [REDACTED] \""]}`, `Command record 1: {"outcome": "Passed"}`}},
+		{"invocation with nested escaped quotes", "invocation", []any{"bash", "-c", `bash -c "deploy --token \"example-secret\"" && echo "done ok"`}, false, false,
+			[]string{`{"invocation": ["bash", "-c", "bash -c \"deploy --token [REDACTED] \" && echo \"done ok\""]}`, `Command record 1: {"outcome": "Passed"}`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			record := pyjson.O(tc.key, tc.argv)
