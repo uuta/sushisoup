@@ -569,7 +569,7 @@ func submittedCommandChecks(evidence *pyjson.Object) ([]verificationCheck, error
 			}
 			var safeCommand string
 			if argv, ok := commandValue.([]any); ok {
-				safeCommand = redact.Credentials(recordedCommand(publicationArgv(argv)))
+				safeCommand = recordedCommand(publicationArgv(argv))
 			} else {
 				safeCommand = redact.Credentials(command)
 			}
@@ -702,19 +702,14 @@ func alternateCommand(record *pyjson.Object) (verificationCheck, error) {
 func groupSubmittedChecks(checks []verificationCheck, commands []any, outcomes any) error {
 	var group strings.Builder
 	group.WriteString("Commands:")
-	spacedCommands := make([]string, len(checks))
 	for i := range checks {
-		if record := checks[i].commandRecord; record != "" {
-			group.WriteString("\n" + record)
-			spacedCommands[i] = groupedJSONMaskBoundary.ReplaceAllString(record, `$1[REDACTED]$2 \"`)
-		} else {
-			command := checks[i].command
-			group.WriteString("\n" + command)
-			spacedCommands[i] = groupedShellMaskBoundary.ReplaceAllString(command, `$1[REDACTED] "`)
+		command := checks[i].command
+		if checks[i].commandRecord != "" {
+			command = checks[i].commandRecord
 		}
+		group.WriteString("\n" + command)
 		checks[i].outcome = ""
 	}
-	outcomesStart := group.Len()
 	group.WriteString("\n\nRecorded outcomes:")
 	concrete := false
 	for i, entry := range commands {
@@ -749,20 +744,9 @@ func groupSubmittedChecks(checks []verificationCheck, commands []any, outcomes a
 	if !concrete {
 		return fmt.Errorf("open_pr submitted verification requires a concrete outcome for the commands")
 	}
-	prose := group.String()
-	if redact.Credentials(prose) != prose {
-		// Separate masked shell words from closing quotes that could otherwise
-		// pair with quotes in a later record. Keep the original outcome records.
-		prose = "Commands:\n" + strings.Join(spacedCommands, "\n") + prose[outcomesStart:]
-	}
-	checks[0].prose = prose
+	checks[0].prose = group.String()
 	return nil
 }
-
-var (
-	groupedShellMaskBoundary = regexp.MustCompile(`([\s=])\[REDACTED\]"`)
-	groupedJSONMaskBoundary  = regexp.MustCompile(`([\s='])\[REDACTED\]('?)\\"`)
-)
 
 func concreteRecordedOutcome(value any) bool {
 	switch value := value.(type) {

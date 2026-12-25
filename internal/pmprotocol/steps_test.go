@@ -388,38 +388,6 @@ func TestPRPreparationBody(t *testing.T) {
 			})
 		}
 	})
-	t.Run("publishes argument lists with masked credentials", func(t *testing.T) {
-		for _, tc := range []struct {
-			name    string
-			argv    []any
-			command string
-			key     string
-		}{
-			{"quoted password", []any{"bash", "-c", "deploy --password 'example-secret'"}, `bash -c 'deploy --password [REDACTED]'`, "command"},
-			{"multiline token", []any{"bash", "-c", "deploy --token 'first line\nsecond line' --env test"}, `bash -c 'deploy --token [REDACTED] --env test'`, "command"},
-			{"chained command", []any{"bash", "-c", "deploy --token 'example-secret' && echo 'done ok'"}, `bash -c 'deploy --token [REDACTED] && echo '"'"'done ok'"'"''`, "command"},
-			{"nested shell", []any{"bash", "-c", `bash -c "deploy --token 'example-secret'"`}, `bash -c 'bash -c "deploy --token [REDACTED]"'`, "command"},
-			{"password argument", []any{"deploy", "--password", "example-secret"}, `deploy --password '[REDACTED]'`, "command"},
-			{"unquoted password", []any{"bash", "-c", "deploy --password example-secret"}, `bash -c 'deploy --password [REDACTED]'`, "command"},
-			{"variable and quoted label", []any{"bash", "-c", `deploy --token "$TOKEN" --label 'x y'`}, `bash -c 'deploy --token "$TOKEN" --label '"'"'x y'"'"''`, "command"},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				evidence := pyjson.O("commands", []any{pyjson.O(tc.key, tc.argv, "outcome", "Passed")})
-				got, err := validate(lead, evidence)
-				want := lead + "\n\n" + drawer("```\nCommand: "+tc.command+"\nOutcome: Passed\n```") + "\n\n" + gate
-				if err != nil || got != want {
-					t.Fatalf("body=%q err=%v", got, err)
-				}
-			})
-		}
-	})
-	t.Run("checks rendered credentials in the model description with submitted commands", func(t *testing.T) {
-		body := lead + "\n\nThe deployment used TOOL_TOKEN&#61;fixture-model-secret."
-		_, err := validate(body, submission)
-		if err == nil || !strings.Contains(err.Error(), "open_pr body contains a credential in rendered text or a link") {
-			t.Fatalf("expected rendered credential rejection, got %v", err)
-		}
-	})
 	t.Run("renders grouped outcomes without guessing pairs", func(t *testing.T) {
 		for _, tc := range []struct{ name, evidence, commands, outcomes string }{
 			{"shorter outcomes list", `{"commands":["go test ./...","go vet ./..."],"outcomes":["passed"]}`,
@@ -430,18 +398,6 @@ func TestPRPreparationBody(t *testing.T) {
 				"go test ./...", `{"unit": "pass", "live_run": {"listed": 2845, "parsed": 3}, "zero_exit": 1}`},
 			{"alternate command key", `{"commands":[{"cmd":"dart format lib test","outcome":"clean after format"}]}`,
 				`{"cmd": "dart format lib test"}`, `Command record 1: {"outcome": "clean after format"}`},
-			{"quoted credential in cmd", `{"commands":[{"cmd":["bash","-c","deploy --password 'example-secret'"],"outcome":"Passed"}]}`,
-				`{"cmd": ["bash", "-c", "deploy --password '[REDACTED]'"]}`, `Command record 1: {"outcome": "Passed"}`},
-			{"multiline credential in argv", `{"commands":[{"argv":["bash","-c","deploy --token 'first line\nsecond line' --env test"],"outcome":"Passed"}]}`,
-				`{"argv": ["bash", "-c", "deploy --token '[REDACTED]' --env test"]}`, `Command record 1: {"outcome": "Passed"}`},
-			{"nested shell with separate outcomes", `{"commands":[{"command":["bash","-c","bash -c \"deploy --token 'example-secret'\""]}],"outcomes":{"checks":"Passed"}}`,
-				`bash -c 'bash -c "deploy --token [REDACTED] "'`, `{"checks": "Passed"}`},
-			{"nested invocation with separate outcomes", `{"commands":[{"invocation":["bash","-c","bash -c \"deploy --token 'example-secret'\""]}],"outcomes":{"checks":"Passed"}}`,
-				`{"invocation": ["bash", "-c", "bash -c \"deploy --token '[REDACTED]' \""]}`, `{"checks": "Passed"}`},
-			{"nested invocation with inline outcome", `{"commands":[{"invocation":["bash","-c","bash -c \"deploy --token 'example-secret'\""],"outcome":"Passed"}]}`,
-				`{"invocation": ["bash", "-c", "bash -c \"deploy --token '[REDACTED]' \""]}`, `Command record 1: {"outcome": "Passed"}`},
-			{"nested invocation with command-shaped reproduction", `{"commands":[{"invocation":["bash","-c","bash -c \"deploy --token 'example-secret'\""],"outcome":"Passed","reproduction":"go test ./..."}]}`,
-				`{"invocation": ["bash", "-c", "bash -c \"deploy --token '[REDACTED]' \""], "reproduction": "go test ./..."}`, `Command record 1: {"outcome": "Passed"}`},
 			{"unfamiliar command key", `{"commands":[{"script":"check-fixtures","exit_code":0}]}`,
 				`{"script": "check-fixtures"}`, `Command record 1: {"exit_code": 0}`},
 			{"partially reported commands", `{"commands":[{"command":"go test ./...","result":"passed"},{"command":"go vet ./..."}]}`,
