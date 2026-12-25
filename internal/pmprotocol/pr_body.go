@@ -438,6 +438,7 @@ var (
 	outcomeLead         = regexp.MustCompile(`(?i)^(?:before|after)\s*[:,—–-]`)
 	executedLead        = regexp.MustCompile(`(?i)^(?:i |we |reviewer )?(?:ran|executed|tested|checked|invoked|verified)\b`)
 	commandResult       = regexp.MustCompile(`(?i)\b(pass(?:ed|es)?|ok|fail(?:ed|ure|ures)?|succeeded|completed successfully|successful(?:ly)?|exit(?:ed)?(?: code| status)? [0-9]+|green|no (?:errors|failures|diagnostics)|without (?:errors|failures|diagnostics))\b`)
+	proseOutcomeStart   = regexp.MustCompile(artifactResultLabel.String() + "|" + commandResult.String())
 	quotedCommand       = regexp.MustCompile("`([^`]+)`")
 	commandPrefix       = regexp.MustCompile(`(?i)^(?:go|git|rg|make|mise|npm|npx|pnpm|yarn|cargo|pytest|python[0-9.]*|bun|uv|docker|curl|sh|bash|env|rtk|swift|gradle|mvn|dotnet)\b|^[^\s]+[/=-][^\s]*|^\S+\s+-`)
 	proseSeparator      = regexp.MustCompile(`(?i)(?:\s+and(?:\s+(?:it|they))?|\s+with|\s+(?:it|they))$`)
@@ -778,8 +779,10 @@ func concreteRecordedOutcome(value any) bool {
 }
 
 func recordedOutcomeClause(value string) bool {
-	return !unrecordedOutcome.MatchString(strings.TrimSpace(value)) &&
-		(checkResult.MatchString(value) || descriptiveResult.MatchString(value)) && concreteOutcome(value)
+	value = strings.TrimSpace(value)
+	return !unrecordedOutcome.MatchString(value) &&
+		(checkResult.MatchString(value) || descriptiveResult.MatchString(value) || recordedTiming.MatchString(value)) &&
+		concreteOutcome(value)
 }
 
 func namedOutcomes(value any) map[string]string {
@@ -856,7 +859,7 @@ func proseCheck(value string) (verificationCheck, bool) {
 	if quoted := quotedCommand.FindStringSubmatchIndex(statement); quoted != nil {
 		command = statement[quoted[2]:quoted[3]]
 		outcome = strings.TrimLeft(statement[quoted[1]:], " :;—–→-")
-	} else if status := commandResult.FindStringIndex(statement); status != nil && commandPrefix.MatchString(statement) {
+	} else if status := proseOutcomeStart.FindStringIndex(statement); status != nil && commandPrefix.MatchString(statement) {
 		command = strings.TrimRight(statement[:status[0]], " :;—–→-")
 		command = proseSeparator.ReplaceAllString(command, "")
 		outcome = statement[status[0]:]

@@ -311,6 +311,23 @@ func TestPRPreparationBody(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+	t.Run("unquoted reviewer outcomes with local references", func(t *testing.T) {
+		for _, tc := range []struct {
+			outcome string
+			include bool
+		}{
+			{"whether it passed is in tmp/a.log", false},
+			{"pass/fail status is in tmp/a.log", false},
+			{"failure details are in tmp/a.log", false},
+			{"passed with pass/fail counts in tmp/a.log", true},
+		} {
+			line := "go test ./... — " + tc.outcome
+			got, err := validate(lead, nil, line)
+			if err != nil || strings.Contains(got, line) != tc.include {
+				t.Errorf("review entry %q, want included=%v, got body=%q error=%v", line, tc.include, got, err)
+			}
+		}
+	})
 	t.Run("synthesizes literal evidence after the visual table", func(t *testing.T) {
 		command := "rg '<details>.*</details>' internal/pmprotocol"
 		outcome := "passed\n# Heading\n[link](https://example.test)\n![image](https://example.test/image.png)\n```"
@@ -711,6 +728,7 @@ func TestVerificationEvidenceRecordedResults(t *testing.T) {
 		{"Android check not applicable; the generated files are unchanged.", true},
 		{"The database check was skipped. The migration file matches the schema dump.", true},
 		{"iOS not run. Worktree clean.", true},
+		{"Median elapsed time: 5ms. iOS not run.", true},
 		{"Passed; full log in tmp/a.log", true},
 		{"Failed as expected; output in tmp/a.log", true},
 		{"Passed with pass/fail counts in tmp/a.log", true},
