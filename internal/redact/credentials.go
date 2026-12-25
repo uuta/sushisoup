@@ -177,14 +177,27 @@ func asciiAlnum(b byte) bool {
 	return b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9'
 }
 
-const shellValue = `("(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*'|\[REDACTED\]|[^\s&;,'"` + "`" + `<>()|]+)`
+const (
+	shellEscape = `\\(?:\r\n|(?s:.))`
+	doubleQuote = `"(?:[^"\\]|` + shellEscape + `)*"`
+	shellQuote  = `(?:'[^']*'|\$?` + doubleQuote + `)`
+	ansiQuote   = `\$'(?:[^'\\]|` + shellEscape + `)*'`
+	quotedPart  = `(?:\\"(?:\\{3}"|\\[^"]|[^"\\])*\\"|` + ansiQuote + `|` + shellQuote + `)`
+	barePart    = `(?:` + shellEscape + `|[^\s\\$&;,'"` + "`" + `<>()|]+|\$)`
+	valueGap    = `(?:\\\r?\n[ \t]*)*`
+)
 
 var (
-	privateKey = regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----.*?-----END (?:[A-Z]+ )*PRIVATE KEY-----`)
-	userInfo   = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s"'<>@` + "`" + `]+@`)
-	authValue  = regexp.MustCompile(`(?i)\b((?:bearer|authorization[ \t]*:[ \t]*(?:basic|token))[ \t]+)[a-z0-9._~+\-/=]+`)
-	assignment = regexp.MustCompile(`(?i)(\b(?:[a-z0-9]+[_-])*(?:token|secret|password|pgpassword|mysql_pwd|passwd|api[_-]?key|private[_-]?key)(?:[_-][a-z0-9]+)*["']?(?:\*\*|__)?[ \t]*[:=](?:\*\*|__)?[ \t]*|\B--(?:token|secret|password|passwd|api-key|private-key)[ \t]+)` + shellValue)
-	queryValue = regexp.MustCompile(`(?i)([?&](?:token|secret|password|signature|sig|x-amz-credential|x-amz-signature|x-amz-security-token)=)` + shellValue)
+	privateKey  = regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----.*?-----END (?:[A-Z]+ )*PRIVATE KEY-----`)
+	userInfo    = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s"'<>@` + "`" + `]+@`)
+	authValue   = regexp.MustCompile(`(?i)\b((?:bearer|authorization[ \t]*:[ \t]*(?:basic|token))[ \t]+)[a-z0-9._~+\-/=]+`)
+	valuePrefix = regexp.MustCompile(`(?i)([?&](?:(token|secret|password)|signature|sig|x-amz-credential|x-amz-signature|x-amz-security-token)=)|` +
+		`\b(?:[a-z0-9]+[_-])*(?:token|secret|password|pgpassword|mysql_pwd|passwd|api[_-]?key|private[_-]?key)(?:[_-][a-z0-9]+)*` +
+		`(?:(["'][ \t]*:)|["']?(?:\*\*|__)?[ \t]*[:=])(?:\*\*|__)?[ \t]*` + valueGap +
+		`|\B--(?:token|secret|password|passwd|api-key|private-key)[ \t]+` + valueGap)
+	shellValue = regexp.MustCompile(`^(?:(` + quotedPart + `)|` + barePart + `)(?:` + quotedPart + `|` + barePart + `)*`)
+	queryValue = regexp.MustCompile(`^(?:"(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*'|\[REDACTED\]|[^\s&;,'"` + "`" + `<>()|]+)`)
+	quoteSpans = regexp.MustCompile(`(` + ansiQuote + `|` + shellQuote + `)|` + shellEscape)
 	variable   = regexp.MustCompile(`^\$(?:[a-zA-Z_][a-zA-Z_0-9]*|\{[a-zA-Z_][a-zA-Z_0-9]*\})$`)
 )
 
@@ -195,21 +208,86 @@ func Credentials(s string) string {
 	s = privateKey.ReplaceAllString(s, masked)
 	s = userInfo.ReplaceAllString(s, "${1}"+masked+"@")
 	s = authValue.ReplaceAllString(s, "${1}"+masked)
-	s = maskValues(s, queryValue)
-	s = maskValues(s, assignment)
+	s = maskValues(s)
 	return KnownTokens(s)
 }
 
-func maskValues(s string, pattern *regexp.Regexp) string {
-	return pattern.ReplaceAllStringFunc(s, func(match string) string {
-		parts := pattern.FindStringSubmatch(match)
-		value := parts[2]
-		if variable.MatchString(strings.Trim(value, "\"'")) {
-			return match
+func maskValues(s string) string {
+	prefixes := valuePrefix.FindAllStringSubmatchIndex(s, -1)
+	if len(prefixes) == 0 {
+		return s
+	}
+	quotes := quoteSpans.FindAllStringSubmatchIndex(s, -1)
+	var out strings.Builder
+	end := 0
+	for _, prefix := range prefixes {
+		start := prefix[1]
+		if prefix[0] < end {
+			continue
 		}
-		if value[0] == '"' || value[0] == '\'' {
-			return parts[1] + value[:1] + masked + value[:1]
+		for len(quotes) > 0 && quotes[0][1] <= start {
+			quotes = quotes[1:]
 		}
-		return parts[1] + masked
-	})
+		limit := len(s)
+		// An enclosing command's closing quote cannot start another value part.
+		if len(quotes) > 0 && quotes[0][2] >= 0 && quotes[0][0] < prefix[0] && start < quotes[0][1]-1 {
+			limit = quotes[0][1] - 1
+		}
+		length, width := 0, 0
+		query := prefix[2] >= 0
+		if !query || prefix[4] >= 0 {
+			match := shellValue.FindStringSubmatchIndex(s[start:limit])
+			// A quote in prose can appear to enclose the name and end
+			// inside its value. Prefer a complete match in that case.
+			if limit < len(s) && (match == nil || match[1] < limit-start) {
+				match = shellValue.FindStringSubmatchIndex(s[start:])
+			}
+			if match != nil {
+				length = match[1]
+				// A quoted object property ends with its first complete value.
+				if prefix[6] >= 0 && match[3] >= 0 {
+					length = match[3]
+				}
+				if match[3] == length {
+					width = 1
+					if s[start] == '$' || s[start] == '\\' {
+						width = 2
+					}
+				}
+			}
+		}
+		if query {
+			// Keep the legacy query match when it covers the value. A named
+			// assignment can extend farther, for example across quoted lines.
+			legacy := queryValue.FindString(s[start:])
+			if len(legacy) >= length && legacy != "" {
+				length, width = len(legacy), 0
+				if legacy[0] == '"' || legacy[0] == '\'' {
+					width = 1
+				}
+			}
+		}
+		if length == 0 {
+			continue
+		}
+		value := s[start : start+length]
+		close := 0
+		if width > 0 {
+			close = 1
+			if value[0] == '\\' {
+				close = 2
+			}
+		}
+		out.WriteString(s[end:start])
+		if !strings.HasPrefix(value, `$'`) && variable.MatchString(value[width:len(value)-close]) {
+			out.WriteString(value)
+		} else {
+			out.WriteString(value[:width])
+			out.WriteString(masked)
+			out.WriteString(value[len(value)-close:])
+		}
+		end = start + length
+	}
+	out.WriteString(s[end:])
+	return out.String()
 }

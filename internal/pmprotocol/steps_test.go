@@ -12,6 +12,54 @@ func result(action string) *pyjson.Object {
 	return pyjson.O("action", action, "summary", "Fixture", "instructions", nil, "title", nil, "body", nil, "human_attention_reason", nil)
 }
 
+func TestPRPreparationMasksMultilineNamedCredentials(t *testing.T) {
+	const command = "tool --token \"command-first\ncommand-last\" --dry-run"
+	const outcome = "Exit 0 after `tool --token 'outcome-first\noutcome-last' --dry-run`."
+	const safeCommand = `tool --token "[REDACTED]" --dry-run`
+	const safeOutcome = "Exit 0 after `tool --token '[REDACTED]' --dry-run`."
+	const safeArgv = "tool --token '[REDACTED]' --dry-run"
+	for _, tc := range []struct {
+		name, command, promptValue string
+		evidence                   *pyjson.Object
+	}{
+		{"string", safeCommand, strconv.Quote(safeCommand),
+			pyjson.O("commands", []any{command}, "outcomes", []any{outcome})},
+		{"record", safeCommand, strconv.Quote(safeCommand),
+			pyjson.O("commands", []any{pyjson.O("command", command, "outcome", outcome)})},
+		{"argv", safeArgv, `["tool", "--token", "[REDACTED]", "--dry-run"]`,
+			pyjson.O("commands", []any{[]any{"tool", "--token", "command-first\ncommand-last", "--dry-run"}}, "outcomes", []any{outcome})},
+		{"outcome map", safeCommand, strconv.Quote(safeCommand),
+			pyjson.O("commands", []any{command}, "outcomes", pyjson.O(command, outcome))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := pyjson.O("submission_evidence", tc.evidence)
+			prompt, err := Prompt("pr_preparation", input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			value := result("open_pr")
+			value.Set("title", "Mask multiline credentials")
+			value.Set("body", "The fixture completed.")
+			validated, err := Validate("pr_preparation", value, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := Text(validated, "body")
+			for _, secret := range []string{"command-first", "command-last", "outcome-first", "outcome-last"} {
+				if strings.Contains(prompt, secret) || strings.Contains(body, secret) {
+					t.Errorf("literal %s survived publication", secret)
+				}
+			}
+			if !strings.Contains(prompt, tc.promptValue) || !strings.Contains(prompt, strconv.Quote(safeOutcome)) {
+				t.Error("PM prompt is missing the masked command or outcome")
+			}
+			if !strings.Contains(body, "Command: "+tc.command+"\nOutcome: "+safeOutcome+"\n") {
+				t.Errorf("verification drawer is missing the masked command or outcome: %q", body)
+			}
+		})
+	}
+}
+
 func TestPRPreparationMasksCurlEvidence(t *testing.T) {
 	const outcome = `Smoke check passed after "curl -u bob:outcome-fixture https://x.dev/a"`
 	const safeOutcome = `Smoke check passed after "curl -u bob:[REDACTED] https://x.dev/a"`
