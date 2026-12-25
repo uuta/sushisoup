@@ -436,7 +436,7 @@ var (
 	outcomeLead         = regexp.MustCompile(`(?i)^(?:before|after)\s*[:,—–-]`)
 	executedLead        = regexp.MustCompile(`(?i)^(?:i |we |reviewer )?(?:ran|executed|tested|checked|invoked|verified)\b`)
 	commandResult       = regexp.MustCompile(`(?i)\b(pass(?:ed|es)?|ok|fail(?:ed|ure|ures)?|succeeded|completed successfully|successful(?:ly)?|exit(?:ed)?(?: code| status)? [0-9]+|green|no (?:errors|failures|diagnostics)|without (?:errors|failures|diagnostics))\b`)
-	resultLabel         = regexp.MustCompile(`(?i)\b(?:pass(?:ed)?\s*(?:/|\s+or\s+)\s*fail(?:ed)?|failure details|whether (?:it |they )?(?:pass(?:ed|es)?|fail(?:ed|s)?))\b`)
+	resultLabel         = regexp.MustCompile(`(?i)\b(?:pass(?:ed)?\s*(?:/|\s+or\s+)\s*fail(?:ed)?|success\s*(?:/|\s+or\s+)\s*failure|failure details|failures?\s*,\s*if any|whether (?:[\w-]+[ \t]+)*?(?:pass(?:ed|es)?|fail(?:ed|s)?))\b`)
 	unquotedResult      = regexp.MustCompile(`(?:^.*?\s+[—–→]\s+)?(` + resultLabel.String() + `|` + commandResult.String() + `)`)
 	quotedCommand       = regexp.MustCompile("`([^`]+)`")
 	quotedCommandArg    = regexp.MustCompile(`'[^']*'|"(?:[^"\\]|\\.)*"|\\.`)
@@ -446,10 +446,10 @@ var (
 	pointerCue          = regexp.MustCompile(`(?i)\b(?:see|refer to|inspect|find|open|read|in|at|from)\b`)
 	cleanWorktree       = regexp.MustCompile(`(?i)^(?:clean worktree|(?:the )?worktree (?:is |was )?clean)\b`)
 	recordedTiming      = regexp.MustCompile(`(?i)^median\b[^\n]*:\s*[0-9]+(?:\.[0-9]+)?\s*(?:ns|us|µs|μs|ms|s)(?:[.!])?$`)
-	descriptiveResult   = regexp.MustCompile(`(?i)\b(?:[0-9]+(?:\.[0-9]+)?(?:ns|us|[µμ]s|ms|s|m|h))+\b|\b(?:[0-9]+|no changes|unchanged|matches the schema dump)\b`)
+	descriptiveResult   = regexp.MustCompile(`(?i)\b(?:[0-9]+(?:\.[0-9]+)?(?:ns|us|[µμ]s|ms|s|m|h))+\b|\b(?:[0-9]+|no (?:[\w-]+ )?(?:errors|changes|issues)|unchanged|identical|match(?:es|ed)|applied cleanly)\b`)
 	pendingWork         = `\b(?:not (?:yet )?(?:run|executed|tested|verified)|pending|will (?:need to |have to )?run|should run|(?:need|required|left|yet|plan) to run|to be (?:run|verified)|must run)\b`
 	pendingCheck        = regexp.MustCompile(`(?i)` + pendingWork + `|^\s*(?:[-*]\s*)?(?:(?:please|then|still)\s+)?(?:run|rerun|repeat|verify|check|todo|pending|will|should|must|need)\b`)
-	verifyInstruction   = regexp.MustCompile(`(?i)^\s*(?:[-*]\s*)?(?:(?:please|then|still)\s+)*verify\b`)
+	outcomeInstruction  = regexp.MustCompile(`(?i)^\s*(?:[-*]\s*)?(?:(?:please|then|still)\s+)*(?:verify|rerun|run\s+[0-9]+\s+(?:commands?|checks?|tests?))\b`)
 	unrecordedOutcome   = regexp.MustCompile(`(?i)` + pendingWork + `|\b(?:` +
 		`not (?:yet )?(?:recorded|available)|never (?:run|executed|tested|verified|recorded|available)|` +
 		`no (?:(?:recorded|available|test|verification|command) )*(?:outcomes?|results?) (?:was |were |is |are )?(?:recorded|available|captured)|` +
@@ -756,7 +756,7 @@ func concreteRecordedOutcome(value any) bool {
 		}
 		// An omitted check can share a summary with a recorded result.
 		return slices.ContainsFunc(outcomeClauses.Split(value, -1), func(clause string) bool {
-			return !unrecordedOutcome.MatchString(strings.TrimSpace(clause)) && !verifyInstruction.MatchString(clause) &&
+			return !unrecordedOutcome.MatchString(strings.TrimSpace(clause)) && !outcomeInstruction.MatchString(clause) &&
 				(checkResult.MatchString(clause) || descriptiveResult.MatchString(clause)) && concreteOutcome(clause)
 		})
 	case bool:
