@@ -209,23 +209,15 @@ var (
 // Credentials preserves command syntax and environment-variable references
 // while masking literal credentials before evidence is used as PR Markdown.
 func Credentials(s string) string {
-	return KnownTokens(maskValues(maskCredentialFormats(s), nil))
-}
-
-// HasRenderedCredentials checks joined Markdown text. The sorted byte offsets
-// of code spans followed by prose only exempt named values at those boundaries.
-func HasRenderedCredentials(s string, proseBoundaries []int) bool {
-	return maskCredentialFormats(s) != s || maskValues(s, proseBoundaries) != s || KnownTokens(s) != s
-}
-
-func maskCredentialFormats(s string) string {
 	s = maskCurl(s)
 	s = privateKey.ReplaceAllString(s, masked)
 	s = userInfo.ReplaceAllString(s, "${1}"+masked+"@")
-	return authValue.ReplaceAllString(s, "${1}"+masked)
+	s = authValue.ReplaceAllString(s, "${1}"+masked)
+	s = maskValues(s)
+	return KnownTokens(s)
 }
 
-func maskValues(s string, proseBoundaries []int) string {
+func maskValues(s string) string {
 	prefixes := valuePrefix.FindAllStringSubmatchIndex(s, -1)
 	if len(prefixes) == 0 {
 		return s
@@ -236,8 +228,7 @@ func maskValues(s string, proseBoundaries []int) string {
 	end := 0
 	for _, prefix := range prefixes {
 		start := prefix[1]
-		boundary := sort.SearchInts(proseBoundaries, prefix[0])
-		if prefix[0] < end || boundary < len(proseBoundaries) && proseBoundaries[boundary] <= start {
+		if prefix[0] < end {
 			continue
 		}
 		for len(quotes) > 0 && quotes[0][1] <= start {

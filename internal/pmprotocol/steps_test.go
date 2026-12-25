@@ -205,51 +205,6 @@ func TestPRPreparationRejectsCredentialInModelDescription(t *testing.T) {
 	}
 }
 
-func TestPRPreparationOptionMentionsInModelDescription(t *testing.T) {
-	for _, tc := range []struct {
-		name, body string
-		reject     bool
-	}{
-		{"quoted option", "The script passes a quoted `--token` argument as a single value.", false},
-		{"new option", "The command has a new `--password` option.", false},
-		{"caller flag", "Reads the `--api-key` flag from the caller.", false},
-		{"two options", "Adds `--token` and `--password` to the command.", false},
-		{"assignment name", "Checks that `API_KEY=` is set.", false},
-		{"option list", "- `--token` supplies a credential.\n- `--password` configures access.", false},
-		{"closing punctuation", "The command accepts one credential (the `--token` option).", false},
-		{"code value", "The command uses `--token` `fixture7`.", true},
-		{"plain value", "The command uses `--token` fixture7.", true},
-		{"bold value", "The command uses `--token` **fixture7**.", true},
-		{"bold option", "The command uses **--token** fixture7.", true},
-		{"colon assignment", "The configuration contains `password`: fixture7.", true},
-		{"adjacent value", "The command sets `API_KEY=`fixture7.", true},
-		{"assignment with code value", "The command sets `API_KEY=` `fixture7`.", true},
-		{"split option", "The command uses --tok<b></b>en fixture7.", true},
-		{"split value", "The command uses `--token` fixture<b></b>7.", true},
-		{"authorization header", "The header is `Authorization:` Basic Zml4dHVyZTc=.", true},
-		{"private key header", "The example contains `-----BEGIN` PRIVATE KEY-----\nfixture7\n-----END PRIVATE KEY-----.", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			value := result("open_pr")
-			value.Set("title", "Document command options")
-			value.Set("body", tc.body)
-			validated, err := Validate("pr_preparation", value, pyjson.O())
-			if tc.reject {
-				if err == nil || !strings.Contains(err.Error(), "open_pr body contains a credential in rendered text or a link") {
-					t.Fatalf("expected rendered credential rejection, got %v", err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if body := Text(validated, "body"); body != tc.body {
-				t.Errorf("published body = %q, want %q", body, tc.body)
-			}
-		})
-	}
-}
-
 func TestPRPreparationRejectsCredentialInModelDrawer(t *testing.T) {
 	value := result("open_pr")
 	value.Set("title", "Publish masked verification evidence")
