@@ -555,7 +555,7 @@ func submittedCommandChecks(evidence *pyjson.Object) ([]verificationCheck, error
 					return nil, err
 				}
 				checks = append(checks, alternate)
-				group = true
+				group = group || !concreteRecordedOutcome(alternate.outcome)
 				continue
 			}
 			outcome := recordedOutcome(record)
@@ -569,7 +569,7 @@ func submittedCommandChecks(evidence *pyjson.Object) ([]verificationCheck, error
 			}
 			var safeCommand string
 			if argv, ok := commandValue.([]any); ok {
-				safeCommand = recordedCommand(publicationArgv(argv))
+				safeCommand = redact.Credentials(recordedCommand(publicationArgv(argv)))
 			} else {
 				safeCommand = redact.Credentials(command)
 			}
@@ -665,7 +665,7 @@ func alternateCommand(record *pyjson.Object) (verificationCheck, error) {
 	var check verificationCheck
 	var candidate string
 	candidates := 0
-	for _, field := range record.Fields {
+	for _, field := range Object(publicationValue(record)).Fields {
 		switch field.Key {
 		case "command", "outcome", "result", "exit", "exit_code":
 			continue
@@ -691,11 +691,16 @@ func alternateCommand(record *pyjson.Object) (verificationCheck, error) {
 	if check.command == "" {
 		return check, fmt.Errorf("open_pr submitted verification requires a concrete command")
 	}
-	encoded, err := pyjson.EncodeEvidence(publicationValue(fields), pyjson.Unicode)
+	encoded, err := pyjson.EncodeEvidence(fields, pyjson.Unicode)
 	if err != nil {
 		return check, fmt.Errorf("open_pr submitted command record must be JSON serializable")
 	}
-	check.commandRecord = string(encoded)
+	// Keep the literal record when JSON quoting survives the rendered credential check.
+	if literal := string(encoded); redact.Credentials(literal) == literal {
+		check.commandRecord = literal
+	} else {
+		check.outcome = redact.Credentials(recordedOutcome(record))
+	}
 	return check, nil
 }
 
