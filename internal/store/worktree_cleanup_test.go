@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -76,22 +77,26 @@ func TestWorktreeCleanupWithGit(t *testing.T) {
 				}
 				watcherExec(t, s, trigger)
 			}
-			var detached, interactive *exec.Cmd
-			var detachedExited, interactiveExited <-chan struct{}
+			type childProcess struct {
+				cmd    *exec.Cmd
+				exited <-chan struct{}
+			}
+			var children []childProcess
+			var interactivePID int
 			removeLocal := func() (worktree.Removal, error) {
 				return worktree.Remove(repo, target, "feat/1", head, nil)
 			}
 			if scenario == "removed" || scenario == "terminal" {
-				detached = exec.Command("sh", "-c", "printf ready; read line")
+				detached := exec.Command("sh", "-c", "printf ready; read line")
 				detached.Dir = wt
 				detached.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 				// Keep the detached process alive until signaled or cleaned up.
 				_, err := detached.StdinPipe()
 				require.NoError(t, err)
-				detachedExited = startCleanupTestProcess(t, detached)
+				children = append(children, childProcess{detached, startCleanupTestProcess(t, detached)})
 			}
 			if scenario == "terminal" {
-				interactive = exec.Command("python3", "-c", `import os, fcntl, termios
+				interactive := exec.Command("python3", "-c", `import os, fcntl, termios
 master, slave = os.openpty()
 os.setsid()
 fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
@@ -102,20 +107,37 @@ for fd in (0, 1, 2):
 os.execv("/bin/sh", ["sh", "-c", "read line"])
 `)
 				interactive.Dir = wt
-				interactiveExited = startCleanupTestProcess(t, interactive)
-				pids := fmt.Sprintf("%d,%d", detached.Process.Pid, interactive.Process.Pid)
-				terminals, err := exec.Command("ps", "-p", pids, "-o", "pid=,tty=").Output()
+				children = append(children, childProcess{interactive, startCleanupTestProcess(t, interactive)})
+				interactivePID = interactive.Process.Pid
+			}
+			if len(children) > 0 {
+				pids := make([]string, 0, len(children))
+				for _, child := range children {
+					pids = append(pids, strconv.Itoa(child.cmd.Process.Pid))
+				}
+				terminals, err := exec.Command("ps", "-p", strings.Join(pids, ","), "-o", "pid=,tty=").Output()
 				require.NoError(t, err)
 				cwd, err := filepath.EvalSymlinks(wt)
 				require.NoError(t, err)
-				processOutput := map[string][]byte{
-					"lsof": fmt.Appendf(nil, "p%d\x00\nn%s\x00\np%d\x00\nn%s\x00\n", detached.Process.Pid, cwd, interactive.Process.Pid, cwd),
-					"ps":   terminals,
-				}
 				removeLocal = func() (worktree.Removal, error) {
 					return worktree.RemoveWithProcessReader(repo, target, "feat/1", head, func(name string, _ ...string) ([]byte, error) {
-						require.Contains(t, processOutput, name)
-						return processOutput[name], nil
+						switch name {
+						case "lsof":
+							var output []byte
+							for _, child := range children {
+								select {
+								case <-child.exited:
+								default:
+									output = fmt.Appendf(output, "p%d\x00\nn%s\x00\n", child.cmd.Process.Pid, cwd)
+								}
+							}
+							return output, nil
+						case "ps":
+							// Exited fixtures have no cwd entry and are ignored by the scan.
+							return terminals, nil
+						default:
+							return nil, fmt.Errorf("unexpected process scan command %q", name)
+						}
 					})
 				}
 			}
@@ -205,15 +227,10 @@ os.execv("/bin/sh", ["sh", "-c", "read line"])
 				require.NoError(t, exec.Command("git", "-C", main, "show-ref", "--verify", "refs/heads/feat/1").Run())
 			}
 			if scenario == "terminal" {
-				require.Contains(t, result.Get("reason"), fmt.Sprintf("PID %d has a controlling terminal", interactive.Process.Pid))
+				require.Contains(t, result.Get("reason"), fmt.Sprintf("PID %d has a controlling terminal", interactivePID))
 				require.True(t, pyjson.Equal(0, result.Get("stopped_processes")))
 				require.True(t, pyjson.Equal(2, result.Get("remaining_processes")))
-				for _, child := range []struct {
-					cmd    *exec.Cmd
-					exited <-chan struct{}
-				}{
-					{detached, detachedExited}, {interactive, interactiveExited},
-				} {
+				for _, child := range children {
 					require.NoError(t, child.cmd.Process.Signal(syscall.Signal(0)))
 					select {
 					case <-child.exited:
