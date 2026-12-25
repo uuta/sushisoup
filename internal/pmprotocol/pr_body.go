@@ -569,7 +569,7 @@ func submittedCommandChecks(evidence *pyjson.Object) ([]verificationCheck, error
 			}
 			var safeCommand string
 			if argv, ok := commandValue.([]any); ok {
-				safeCommand = recordedCommand(publicationArgv(argv))
+				safeCommand = redact.Credentials(recordedCommand(publicationArgv(argv)))
 			} else {
 				safeCommand = redact.Credentials(command)
 			}
@@ -636,6 +636,11 @@ func publicationArgv(args []any) []any {
 		}
 		if strings.HasPrefix(previous, "--") {
 			redacted = redactArgValue(previous+" ", value, redacted)
+		}
+		if redacted != value {
+			// Separate a masked quoted value from the enclosing script quote.
+			// Shells ignore this separator, and the drawer scan stops at it.
+			redacted = strings.NewReplacer(`'[REDACTED]'"`, `'[REDACTED]' "`, `"[REDACTED]"'`, `"[REDACTED]" '`).Replace(redacted)
 		}
 		safe[i] = redacted
 		previous = value
