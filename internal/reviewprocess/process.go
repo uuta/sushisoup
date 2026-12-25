@@ -59,7 +59,6 @@ type Options struct {
 	MaxOutputBytes                   int64
 	PlanningCompetition              bool // Private provider writes and no candidate logs in the worktree.
 	planning                         *planningInvocation
-	claudeRenewalTimeout             time.Duration
 }
 
 func executionError(code reviewprotocol.Code) error {
@@ -205,15 +204,14 @@ func supportedEngine(engine string) bool {
 }
 
 type eventResult struct {
-	engine       string
-	terminal     int
-	failed       bool
-	signInFailed bool
-	result       any
-	validate     func(any) error
-	strictJSON   bool
-	usage        Usage
-	onUsage      func(Usage)
+	engine     string
+	terminal   int
+	failed     bool
+	result     any
+	validate   func(any) error
+	strictJSON bool
+	usage      Usage
+	onUsage    func(Usage)
 }
 
 func (p *eventResult) accept(line []byte) (*pyjson.Object, error) {
@@ -283,7 +281,6 @@ func (p *eventResult) accept(line []byte) (*pyjson.Object, error) {
 	case "claude":
 		if kind == "result" {
 			p.terminal++
-			p.signInFailed = p.signInFailed || pyjson.Equal(event.Get("api_error_status"), 401)
 			p.failed = p.failed || event.Get("is_error") != false || event.Get("subtype") != "success"
 			p.result = event.Get("structured_output")
 		}
@@ -291,9 +288,6 @@ func (p *eventResult) accept(line []byte) (*pyjson.Object, error) {
 	return event, nil
 }
 func (p *eventResult) finish(code int) (any, error) {
-	if p.signInFailed {
-		return nil, executionError(reviewprotocol.CodeProviderSignInFailed)
-	}
 	if p.failed && (p.engine == "opencode" || p.engine == "agy" || p.engine == "sakana" || code == 0) {
 		return nil, executionError(reviewprotocol.CodeProviderFailure)
 	}
@@ -672,22 +666,7 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	if o.slicePlanning() {
 		directory = o.planning.directory
 	}
-	check := func() error {
-		if o.Cancelled() {
-			return executionError(reviewprotocol.CodeCancelled)
-		}
-		if !time.Now().Before(o.Deadline) {
-			return executionError(reviewprotocol.CodeDeadlineExceeded)
-		}
-		return nil
-	}
 	cmd := &exec.Cmd{Path: program, Args: argv, Dir: directory, Env: childEnv, Stdin: inR, Stdout: outW, Stderr: errW, ExtraFiles: mountFiles, SysProcAttr: &syscall.SysProcAttr{Setsid: true}}
-	if sandbox != nil && sandbox.renewClaude != nil {
-		sandbox.renewClaude()
-		if e := check(); e != nil {
-			return nil, e
-		}
-	}
 	startErr := cmd.Start()
 	switch {
 	case startErr != nil && needsSandbox && (usesBubblewrap || usesAgySandbox || o.planning != nil || o.PlanningCompetition):
@@ -730,6 +709,15 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	}
 	// Check before starting the writer, even if a signal arrived while GitHub
 	// verification was in progress. Start itself deliberately precedes this.
+	check := func() error {
+		if o.Cancelled() {
+			return executionError(reviewprotocol.CodeCancelled)
+		}
+		if !time.Now().Before(o.Deadline) {
+			return executionError(reviewprotocol.CodeDeadlineExceeded)
+		}
+		return nil
+	}
 	if e := check(); e != nil {
 		return nil, e
 	}
@@ -962,7 +950,6 @@ type bubblewrapSandbox struct {
 	files              []*os.File
 	sources            []*os.File
 	launchMasksCurrent func(map[string]hostMount) bool
-	renewClaude        func()
 }
 
 func (s *bubblewrapSandbox) close() {
@@ -1228,13 +1215,6 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 		for i, entry := range sandbox.env {
 			if strings.HasPrefix(entry, "CLAUDE_CONFIG_DIR=") {
 				sandbox.env[i] = "CLAUDE_CONFIG_DIR=" + configPath
-			}
-		}
-	}
-	if o.Engine == "claude" {
-		sandbox.renewClaude = func() {
-			if configuredPath == "" || configFD != nil {
-				o.renewClaudeSignIn(worktree, argv[0], launchProgram, program, modelHome, configSource, configFD, search, env)
 			}
 		}
 	}
@@ -2566,11 +2546,7 @@ func sandboxMountSource(path string, directory bool) (string, error) {
 // Resolve each component before applying ".." to reject paths that traverse
 // a directory controlled by the worktree.
 func resolveSandboxDirectory(path, worktree string) (string, error) {
-	return resolveOutsideWorktree(path, worktree, true)
-}
-
-func resolveOutsideWorktree(path, worktree string, directory bool) (string, error) {
-	refused := errors.New("invalid sandbox path outside worktree")
+	refused := errors.New("invalid sandbox directory path")
 	if !filepath.IsAbs(path) {
 		return "", refused
 	}
@@ -2612,8 +2588,7 @@ func resolveOutsideWorktree(path, worktree string, directory bool) (string, erro
 			path = target + "/" + path
 			continue
 		}
-		wantDir := directory || path != ""
-		if wantDir && !info.IsDir() || !wantDir && !info.Mode().IsRegular() || os.SameFile(info, tree) {
+		if !info.IsDir() || os.SameFile(info, tree) {
 			return "", refused
 		}
 		dir = next

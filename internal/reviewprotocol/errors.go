@@ -78,7 +78,6 @@ const (
 	CodeProcessCleanupUncertain            Code = "process_cleanup_uncertain"
 	CodeProductDecisionRequired            Code = "product_decision_required"
 	CodeProviderFailure                    Code = "provider_failure"
-	CodeProviderSignInFailed               Code = "provider_sign_in_failed"
 	CodeQueueDeadlineExceeded              Code = "queue_deadline_exceeded"
 	CodeRequestOrHeadChanged               Code = "request_or_head_changed"
 	CodeSavedResultInvalid                 Code = "saved_result_invalid"
