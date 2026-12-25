@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,16 +13,16 @@ import (
 	"github.com/uuta/sushisoup/internal/pyshlex"
 )
 
-func claudeFixture(t *testing.T) Options {
+func claudeFixture(t *testing.T) (Options, string) {
 	t.Helper()
-	root, home := t.TempDir(), t.TempDir()
-	env := map[string]string{"HOME": home, "PATH": root + ":/usr/bin:/bin"}
+	root, home, bin := t.TempDir(), t.TempDir(), t.TempDir()
+	env := map[string]string{"HOME": home, "PATH": bin + ":" + root + ":/usr/bin:/bin"}
 	return Options{
 		Argv: []string{"claude", "call"}, Engine: "claude", Worktree: root,
 		LogDir: filepath.Join(root, "logs"), Deadline: time.Now().Add(5 * time.Second),
 		LookupEnv: func(key string) (string, bool) { v, ok := env[key]; return v, ok },
 		Validate:  func(any) error { return nil },
-	}
+	}, filepath.Join(bin, "claude")
 }
 
 func TestLinuxClaudeSignInRenewal(t *testing.T) {
@@ -29,6 +31,7 @@ func TestLinuxClaudeSignInRenewal(t *testing.T) {
 		name, renewal string
 		expiry        time.Duration
 		explicit      bool
+		localLauncher bool
 		calls         int
 	}{
 		{name: "expired", renewal: "refresh", expiry: -time.Hour},
@@ -38,11 +41,14 @@ func TestLinuxClaudeSignInRenewal(t *testing.T) {
 		{name: "missing field"},
 		{name: "failure", renewal: "fail", expiry: -time.Hour},
 		{name: "hang", renewal: "hang", expiry: -time.Hour},
+		{name: "leader exits", renewal: "descendant", expiry: -time.Hour},
 		{name: "cancelled", renewal: "hang", expiry: -time.Hour},
 		{name: "parallel", renewal: "refresh", expiry: -time.Hour, calls: 2},
+		{name: "worktree launcher", localLauncher: true, expiry: -time.Hour},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			o := claudeFixture(t)
+			o, program := claudeFixture(t)
+			worktree := o.Worktree
 			if tc.renewal == "hang" {
 				o.claudeRenewalTimeout = 200 * time.Millisecond
 			}
@@ -52,6 +58,9 @@ func TestLinuxClaudeSignInRenewal(t *testing.T) {
 				config = filepath.Join(home, "custom")
 				relative, err := filepath.Rel(o.Worktree, config)
 				require.NoError(t, err)
+				o.Worktree = filepath.Join(t.TempDir(), "worktree-alias")
+				require.NoError(t, os.Symlink(worktree, o.Worktree))
+				o.LogDir = filepath.Join(o.Worktree, "logs")
 				lookup := o.LookupEnv
 				o.LookupEnv = func(key string) (string, bool) {
 					if key == "CLAUDE_CONFIG_DIR" {
@@ -69,26 +78,29 @@ func TestLinuxClaudeSignInRenewal(t *testing.T) {
 				require.NoError(t, os.WriteFile(credentials, []byte(`{"claudeAiOauth":{}}`), 0600))
 			}
 			trace := filepath.Join(t.TempDir(), "trace")
+			childPID := trace + ".pid"
 			require.NoError(t, os.WriteFile(trace, nil, 0600))
-			if tc.name == "cancelled" {
-				o.Cancelled = func() bool {
-					got, _ := os.ReadFile(trace)
-					return string(got) == "renew\n"
-				}
-			}
 			refreshed := time.Now().Add(8 * time.Hour).UnixMilli()
 			model := fmt.Sprintf(`#!/bin/sh
 set -eu
 credentials="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json"
 if [ "$1" = -p ]; then
-  [ "$*" = "-p /cost --no-session-persistence --strict-mcp-config" ]
+  printf 'renew\n' >> %s
+  [ "$#" = 8 ] && [ "$1" = -p ] && [ "$2" = /cost ] &&
+    [ "$3" = --no-session-persistence ] && [ "$4" = --strict-mcp-config ] &&
+    [ "$5" = --setting-sources ] && [ -z "$6" ] &&
+    [ "$7" = --settings ] && [ "$8" = '{"disableAllHooks":true}' ] || exit 1
   case "$PWD/" in %s/*) exit 1 ;; esac
   [ -z "$(ls -A)" ] && [ "$(stat -c %%a .)" = 700 ]
   [ -z "$(cat)" ]
-  printf 'renew\n' >> %s
+  case ":$PATH:" in *:%s:*) exit 1 ;; esac
+  [ "$(stat -c %%a "$TMPDIR")" = 700 ]
+  mktemp "$TMPDIR/probe.XXXXXX" >/dev/null
+  printf 'ready\n' >> %s
   case %s in
     fail) exit 1 ;;
     hang) exec sleep 60 ;;
+    descendant) sleep 60 </dev/null >/dev/null 2>&1 & printf '%%s\n' "$!" > %s; exit 0 ;;
   esac
   if [ %d -gt 1 ]; then sleep 0.2; fi
   printf '%%s\n' '{"claudeAiOauth":{"expiresAt":%d}}' > "$credentials"
@@ -98,9 +110,19 @@ else
   fi
   printf '%%s\n' '{"type":"result","is_error":false,"subtype":"success","structured_output":{}}'
 fi
-`, pyshlex.Quote(o.Worktree), pyshlex.Quote(trace), pyshlex.Quote(tc.renewal), tc.calls,
+`, pyshlex.Quote(trace), pyshlex.Quote(worktree), pyshlex.Quote(worktree), pyshlex.Quote(trace),
+				pyshlex.Quote(tc.renewal), pyshlex.Quote(childPID), tc.calls,
 				refreshed, pyshlex.Quote(tc.renewal), refreshed)
-			require.NoError(t, os.WriteFile(filepath.Join(o.Worktree, "claude"), []byte(model), 0700))
+			if tc.name == "cancelled" {
+				o.Cancelled = func() bool {
+					got, _ := os.ReadFile(trace)
+					return string(got) == "renew\nready\n"
+				}
+			}
+			if tc.localLauncher {
+				program = filepath.Join(worktree, "claude")
+			}
+			require.NoError(t, os.WriteFile(program, []byte(model), 0700))
 			o.OnStarted = func(int, int) error {
 				f, err := os.OpenFile(trace, os.O_APPEND|os.O_WRONLY, 0600)
 				if err != nil {
@@ -130,7 +152,7 @@ fi
 			}
 			want := ""
 			if tc.renewal != "" {
-				want = "renew\n"
+				want = "renew\nready\n"
 			}
 			if tc.name != "cancelled" {
 				for range calls {
@@ -140,8 +162,42 @@ fi
 			got, err := os.ReadFile(trace)
 			require.NoError(t, err)
 			require.Equal(t, want, string(got))
+			if tc.renewal == "descendant" {
+				pidBytes, err := os.ReadFile(childPID)
+				require.NoError(t, err)
+				pid, err := strconv.Atoi(strings.TrimSpace(string(pidBytes)))
+				require.NoError(t, err)
+				require.Eventually(t, func() bool {
+					raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+					_, state, _ := strings.Cut(string(raw), ") ")
+					return os.IsNotExist(err) || strings.HasPrefix(state, "Z ")
+				}, time.Second, 10*time.Millisecond, "renewal descendant is still running")
+			}
 		})
 	}
+}
+
+func TestClaudeHostLauncherSymlinks(t *testing.T) {
+	worktree, bin := t.TempDir(), t.TempDir()
+	trusted := filepath.Join(bin, "trusted")
+	require.NoError(t, os.WriteFile(trusted, nil, 0700))
+	local := filepath.Join(worktree, "claude")
+	require.NoError(t, os.WriteFile(local, nil, 0700))
+	alias := filepath.Join(bin, "claude")
+	require.NoError(t, os.Symlink(local, alias))
+	_, err := resolveOutsideWorktree(alias, worktree, false)
+	require.Error(t, err, "launcher symlink into worktree")
+	require.NoError(t, os.Remove(local))
+	require.NoError(t, os.Symlink(trusted, local))
+	_, err = resolveOutsideWorktree(alias, worktree, false)
+	require.Error(t, err, "launcher symlink through worktree")
+	require.NoError(t, os.Remove(alias))
+	require.NoError(t, os.Symlink(trusted, alias))
+	resolved, err := resolveOutsideWorktree(alias, worktree, false)
+	require.NoError(t, err)
+	canonical, err := filepath.EvalSymlinks(trusted)
+	require.NoError(t, err)
+	require.Equal(t, canonical, resolved)
 }
 
 func TestLinuxClaudeResultFailure(t *testing.T) {
@@ -157,7 +213,7 @@ func TestLinuxClaudeResultFailure(t *testing.T) {
 			{500, 0, "provider_failure"},
 		} {
 			t.Run(fmt.Sprintf("%s/%d/%d", kind, tc.status, tc.exit), func(t *testing.T) {
-				o := claudeFixture(t)
+				o, program := claudeFixture(t)
 				if kind == "planning" {
 					o.planning = &planningInvocation{directory: t.TempDir()}
 					o.LogDir = filepath.Join(o.planning.directory, "logs")
@@ -166,7 +222,7 @@ func TestLinuxClaudeResultFailure(t *testing.T) {
 printf '%%s\n' '{"type":"result","is_error":true,"subtype":"success","api_error_status":%d}'
 exit %d
 `, tc.status, tc.exit)
-				require.NoError(t, os.WriteFile(filepath.Join(o.Worktree, "claude"), model, 0700))
+				require.NoError(t, os.WriteFile(program, model, 0700))
 				_, err := new(Runner).Run(o)
 				require.Equal(t, tc.want, codeOf(err))
 			})

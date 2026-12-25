@@ -613,7 +613,6 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	}
 	var mountFiles []*os.File
 	var sandbox *bubblewrapSandbox
-	hostProgram, hostEnv := program, childEnv
 	switch {
 	case usesBubblewrap:
 		home, _ := o.LookupEnv("HOME")
@@ -683,8 +682,8 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 		return nil
 	}
 	cmd := &exec.Cmd{Path: program, Args: argv, Dir: directory, Env: childEnv, Stdin: inR, Stdout: outW, Stderr: errW, ExtraFiles: mountFiles, SysProcAttr: &syscall.SysProcAttr{Setsid: true}}
-	if usesBubblewrap && o.Engine == "claude" {
-		o.renewClaudeSignIn(hostProgram, hostEnv)
+	if sandbox != nil && sandbox.renewClaude != nil {
+		sandbox.renewClaude()
 		if e := check(); e != nil {
 			return nil, e
 		}
@@ -963,6 +962,7 @@ type bubblewrapSandbox struct {
 	files              []*os.File
 	sources            []*os.File
 	launchMasksCurrent func(map[string]hostMount) bool
+	renewClaude        func()
 }
 
 func (s *bubblewrapSandbox) close() {
@@ -1228,6 +1228,13 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 		for i, entry := range sandbox.env {
 			if strings.HasPrefix(entry, "CLAUDE_CONFIG_DIR=") {
 				sandbox.env[i] = "CLAUDE_CONFIG_DIR=" + configPath
+			}
+		}
+	}
+	if o.Engine == "claude" {
+		sandbox.renewClaude = func() {
+			if configuredPath == "" || configFD != nil {
+				o.renewClaudeSignIn(worktree, argv[0], launchProgram, program, modelHome, configSource, configFD, search, env)
 			}
 		}
 	}
@@ -2559,7 +2566,11 @@ func sandboxMountSource(path string, directory bool) (string, error) {
 // Resolve each component before applying ".." to reject paths that traverse
 // a directory controlled by the worktree.
 func resolveSandboxDirectory(path, worktree string) (string, error) {
-	refused := errors.New("invalid sandbox directory path")
+	return resolveOutsideWorktree(path, worktree, true)
+}
+
+func resolveOutsideWorktree(path, worktree string, directory bool) (string, error) {
+	refused := errors.New("invalid sandbox path outside worktree")
 	if !filepath.IsAbs(path) {
 		return "", refused
 	}
@@ -2601,7 +2612,8 @@ func resolveSandboxDirectory(path, worktree string) (string, error) {
 			path = target + "/" + path
 			continue
 		}
-		if !info.IsDir() || os.SameFile(info, tree) {
+		wantDir := directory || path != ""
+		if wantDir && !info.IsDir() || !wantDir && !info.Mode().IsRegular() || os.SameFile(info, tree) {
 			return "", refused
 		}
 		dir = next
