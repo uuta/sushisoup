@@ -30,8 +30,12 @@ func TestPRPreparationMasksCurlEvidence(t *testing.T) {
 			"curl -u 'bob:[REDACTED]'"},
 		{"argv record", pyjson.O("command", []any{"curl", "--user=bob:$API_PASS"}, "outcome", outcome),
 			"curl '--user=bob:[REDACTED]'"},
-		{"container named curl", "docker run --name curl -u 1000:1000 img", "docker run --name curl -u 1000:1000 img"},
-		{"filename named curl", "sort curl -u a:b", "sort curl -u a:b"},
+		{"container named curl", "docker run --name curl -u 1000:1000 img", "docker run --name curl -u 1000:[REDACTED] img"},
+		{"filename named curl", "sort curl -u a:b", "sort curl -u a:[REDACTED]"},
+		{"conditional command", "if curl -u bob:command-fixture https://x.dev; then echo ok; fi",
+			"if curl -u bob:[REDACTED] https://x.dev; then echo ok; fi"},
+		{"wrapped argv", []any{"docker", "exec", "app", "curl", "-u", "bob:command-fixture"},
+			"docker exec app curl -u 'bob:[REDACTED]'"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			evidence := pyjson.O("commands", []any{tc.command})
@@ -94,10 +98,14 @@ func TestPRPreparationPreservesCurlEvidenceBoundaries(t *testing.T) {
 		{"prose from curl",
 			"Smoke check succeeded with status 0 from curl -u bob:outcome-fixture https://x.dev/a",
 			"Smoke check succeeded with status 0 from curl -u bob:[REDACTED] https://x.dev/a", "outcome-fixture", true},
-		{"sort operands", "sort with curl -u a:b", "sort with curl -u a:b", "a:[REDACTED]", false},
+		{"sort operands without curl", "sort with -u a:b", "sort with -u a:b", "a:[REDACTED]", false},
+		{"sort operands after curl", "sort with curl -u a:b", "sort with curl -u a:[REDACTED]", "a:b", false},
 		{"escaped argument quotes",
 			`Passed after "curl -u \"bob:first-fixture second-fixture\" https://x.dev/a"`,
 			`Passed after "curl -u \"bob:[REDACTED]\" https://x.dev/a"`, "second-fixture", true},
+		{"quoted outcome after ordinary wording",
+			`The command was "curl -u bob:outcome-fixture https://x.dev/a". Exit 0.`,
+			`The command was "curl -u bob:[REDACTED] https://x.dev/a". Exit 0.`, "outcome-fixture", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			command, outcome := tc.source, "exit 0"
