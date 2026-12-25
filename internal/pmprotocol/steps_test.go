@@ -402,7 +402,6 @@ func TestPRPreparationBody(t *testing.T) {
 			{"password argument", []any{"deploy", "--password", "example-secret"}, `deploy --password '[REDACTED]'`, "command"},
 			{"unquoted password", []any{"bash", "-c", "deploy --password example-secret"}, `bash -c 'deploy --password [REDACTED]'`, "command"},
 			{"variable and quoted label", []any{"bash", "-c", `deploy --token "$TOKEN" --label 'x y'`}, `bash -c 'deploy --token "$TOKEN" --label '"'"'x y'"'"''`, "command"},
-			{"nested shell in invocation", []any{"bash", "-c", `bash -c "deploy --token 'example-secret'"`}, `bash -c 'bash -c "deploy --token [REDACTED]"'`, "invocation"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				evidence := pyjson.O("commands", []any{pyjson.O(tc.key, tc.argv, "outcome", "Passed")})
@@ -435,6 +434,14 @@ func TestPRPreparationBody(t *testing.T) {
 				`{"cmd": ["bash", "-c", "deploy --password '[REDACTED]'"]}`, `Command record 1: {"outcome": "Passed"}`},
 			{"multiline credential in argv", `{"commands":[{"argv":["bash","-c","deploy --token 'first line\nsecond line' --env test"],"outcome":"Passed"}]}`,
 				`{"argv": ["bash", "-c", "deploy --token '[REDACTED]' --env test"]}`, `Command record 1: {"outcome": "Passed"}`},
+			{"nested shell with separate outcomes", `{"commands":[{"command":["bash","-c","bash -c \"deploy --token 'example-secret'\""]}],"outcomes":{"checks":"Passed"}}`,
+				`bash -c 'bash -c "deploy --token [REDACTED] "'`, `{"checks": "Passed"}`},
+			{"nested invocation with separate outcomes", `{"commands":[{"invocation":["bash","-c","bash -c \"deploy --token 'example-secret'\""]}],"outcomes":{"checks":"Passed"}}`,
+				`{"invocation": ["bash", "-c", "bash -c \"deploy --token '[REDACTED]' \""]}`, `{"checks": "Passed"}`},
+			{"nested invocation with inline outcome", `{"commands":[{"invocation":["bash","-c","bash -c \"deploy --token 'example-secret'\""],"outcome":"Passed"}]}`,
+				`{"invocation": ["bash", "-c", "bash -c \"deploy --token '[REDACTED]' \""]}`, `Command record 1: {"outcome": "Passed"}`},
+			{"nested invocation with command-shaped reproduction", `{"commands":[{"invocation":["bash","-c","bash -c \"deploy --token 'example-secret'\""],"outcome":"Passed","reproduction":"go test ./..."}]}`,
+				`{"invocation": ["bash", "-c", "bash -c \"deploy --token '[REDACTED]' \""], "reproduction": "go test ./..."}`, `Command record 1: {"outcome": "Passed"}`},
 			{"unfamiliar command key", `{"commands":[{"script":"check-fixtures","exit_code":0}]}`,
 				`{"script": "check-fixtures"}`, `Command record 1: {"exit_code": 0}`},
 			{"partially reported commands", `{"commands":[{"command":"go test ./...","result":"passed"},{"command":"go vet ./..."}]}`,
