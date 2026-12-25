@@ -71,19 +71,19 @@ func TestPRPreparationMasksQuotedArgvCredentials(t *testing.T) {
 		want      []string
 	}{
 		{"quoted password", "command", []any{"bash", "-c", "deploy --password 'example-secret'"}, false, false,
-			[]string{"Command: bash -c 'deploy --password [REDACTED]'\nOutcome: Passed"}},
+			[]string{"Command: bash -c 'deploy --password '\"'\"'[REDACTED]'\"'\"''\nOutcome: Passed"}},
 		{"multiline token", "command", []any{"bash", "-c", "deploy --token 'first line\nsecond line' --env test"}, false, false,
-			[]string{"Command: bash -c 'deploy --token [REDACTED] --env test'\nOutcome: Passed"}},
+			[]string{"Command: bash -c 'deploy --token '\"'\"'[REDACTED]'\"'\"' --env test'\nOutcome: Passed"}},
 		{"following quoted argument", "command", []any{"bash", "-c", "deploy --token 'example-secret' && echo 'done ok'"}, false, false,
-			[]string{`Command: bash -c 'deploy --token [REDACTED] && echo '"'"'done ok'"'"''`, "Outcome: Passed"}},
+			[]string{`Command: bash -c 'deploy --token '"'"'[REDACTED]'"'"' && echo '"'"'done ok'"'"''`, "Outcome: Passed"}},
 		{"adjacent quote fragments in another operand", "command", []any{"bash", "-c", `deploy --token 'example-secret' && echo '[REDACTED]'"suffix"`}, false, false,
-			[]string{`Command: bash -c 'deploy --token [REDACTED] && echo '"'"'[REDACTED]'"'"'"suffix"'`, "Outcome: Passed"}},
+			[]string{`Command: bash -c 'deploy --token '"'"'[REDACTED]'"'"' && echo '"'"'[REDACTED]'"'"'"suffix"'`, "Outcome: Passed"}},
 		{"literal marker in label", "command", []any{"bash", "-c", `deploy --token example-secret --label "'[REDACTED]'"`}, false, false,
 			[]string{`Command: bash -c 'deploy --token [REDACTED] --label "'"'"'[REDACTED]'"'"'"'`, "Outcome: Passed"}},
 		{"nested unquoted token before another command", "command", []any{"bash", "-c", `bash -c "deploy --token example-secret" && echo "done ok"`}, false, false,
-			[]string{`Command: bash -c 'bash -c "deploy --token [REDACTED] " && echo "done ok"'`, "Outcome: Passed"}},
+			[]string{`Command: bash -c 'bash -c "deploy --token [REDACTED]" && echo "done ok"'`, "Outcome: Passed"}},
 		{"nested shell", "command", []any{"bash", "-c", nested}, false, false,
-			[]string{`Command: bash -c 'bash -c "deploy --token [REDACTED] "'`, "Outcome: Passed"}},
+			[]string{`Command: bash -c 'bash -c "deploy --token '"'"'[REDACTED]'"'"'"'`, "Outcome: Passed"}},
 		{"separate password argument", "command", []any{"deploy", "--password", "example-secret"}, false, false,
 			[]string{"Command: deploy --password '[REDACTED]'\nOutcome: Passed"}},
 		{"unquoted password", "command", []any{"bash", "-c", "deploy --password example-secret"}, false, false,
@@ -91,26 +91,30 @@ func TestPRPreparationMasksQuotedArgvCredentials(t *testing.T) {
 		{"variable and label", "command", []any{"bash", "-c", `deploy --token "$TOKEN" --label 'x y'`}, false, false,
 			[]string{`Command: bash -c 'deploy --token "$TOKEN" --label '"'"'x y'"'"''`, "Outcome: Passed"}},
 		{"grouped command", "command", []any{"bash", "-c", nested}, true, false,
-			[]string{`bash -c 'bash -c "deploy --token [REDACTED] "'`, `Recorded outcomes:` + "\n" + `{"checks": "Passed"}`}},
+			[]string{`bash -c 'bash -c "deploy --token '"'"'[REDACTED]'"'"'"'`, `Recorded outcomes:` + "\n" + `{"checks": "Passed"}`}},
 		{"grouped invocation", "invocation", []any{"bash", "-c", nested}, true, false,
-			[]string{`{"invocation": ["bash", "-c", "bash -c \"deploy --token '[REDACTED]' \""]}`, `Recorded outcomes:` + "\n" + `{"checks": "Passed"}`}},
+			[]string{`{"invocation": ["bash", "-c", "bash -c \"deploy --token '[REDACTED]'\""]}`, `Recorded outcomes:` + "\n" + `{"checks": "Passed"}`}},
 		{"grouped double-quoted token", "invocation", []any{"bash", "-c", `bash -c 'deploy --token "example-secret"'`}, true, false,
-			[]string{`{"invocation": ["bash", "-c", "bash -c 'deploy --token \"[REDACTED]\" '"]}`, `Recorded outcomes:` + "\n" + `{"checks": "Passed"}`}},
+			[]string{`{"invocation": ["bash", "-c", "bash -c 'deploy --token \"[REDACTED]\"'"]}`, `Recorded outcomes:` + "\n" + `{"checks": "Passed"}`}},
+		{"exact-match pattern", "invocation", []any{"bash", "-c", `grep -Fx -- 'deploy --token [REDACTED]' output.txt`}, false, false,
+			[]string{`{"invocation": ["bash", "-c", "grep -Fx -- 'deploy --token [REDACTED]' output.txt"]}`, `Command record 1: {"outcome": "Passed"}`}},
+		{"safe escaped quotes", "command", []any{"bash", "-c", `bash -c "deploy --token \"example-secret\" --env test"`}, false, false,
+			[]string{`Command: bash -c 'bash -c "deploy --token \"[REDACTED]\" --env test"'`, "Outcome: Passed"}},
 		{"ambiguous invocation", "invocation", []any{"bash", "-c", nested}, false, true,
-			[]string{`{"invocation": ["bash", "-c", "bash -c \"deploy --token '[REDACTED]' \""], "reproduction": "go test ./... -run Repro"}`,
+			[]string{`{"invocation": ["bash", "-c", "bash -c \"deploy --token '[REDACTED]'\""], "reproduction": "go test ./... -run Repro"}`,
 				`Recorded outcomes:` + "\n" + `Command record 1: {"outcome": "Passed"}`}},
 		{"cmd", "cmd", []any{"bash", "-c", nested}, false, false,
-			[]string{`{"cmd": ["bash", "-c", "bash -c \"deploy --token '[REDACTED]' \""]}`, `Command record 1: {"outcome": "Passed"}`}},
+			[]string{`{"cmd": ["bash", "-c", "bash -c \"deploy --token '[REDACTED]'\""]}`, `Command record 1: {"outcome": "Passed"}`}},
 		{"argv", "argv", []any{"bash", "-c", nested}, false, false,
-			[]string{`{"argv": ["bash", "-c", "bash -c \"deploy --token '[REDACTED]' \""]}`, `Command record 1: {"outcome": "Passed"}`}},
+			[]string{`{"argv": ["bash", "-c", "bash -c \"deploy --token '[REDACTED]'\""]}`, `Command record 1: {"outcome": "Passed"}`}},
 		{"cmd with nested unquoted token", "cmd", []any{"bash", "-c", `bash -c "deploy --token example-secret"`}, false, false,
-			[]string{`{"cmd": ["bash", "-c", "bash -c \"deploy --token [REDACTED] \""]}`, `Command record 1: {"outcome": "Passed"}`}},
+			[]string{`{"cmd": ["bash", "-c", "bash -c \"deploy --token [REDACTED]\""]}`, `Command record 1: {"outcome": "Passed"}`}},
 		{"argv with nested unquoted token", "argv", []any{"bash", "-c", `bash -c "deploy --token example-secret"`}, false, false,
-			[]string{`{"argv": ["bash", "-c", "bash -c \"deploy --token [REDACTED] \""]}`, `Command record 1: {"outcome": "Passed"}`}},
+			[]string{`{"argv": ["bash", "-c", "bash -c \"deploy --token [REDACTED]\""]}`, `Command record 1: {"outcome": "Passed"}`}},
 		{"invocation with nested unquoted token", "invocation", []any{"bash", "-c", `bash -c "deploy --token example-secret"`}, false, false,
-			[]string{`{"invocation": ["bash", "-c", "bash -c \"deploy --token [REDACTED] \""]}`, `Command record 1: {"outcome": "Passed"}`}},
+			[]string{`{"invocation": ["bash", "-c", "bash -c \"deploy --token [REDACTED]\""]}`, `Command record 1: {"outcome": "Passed"}`}},
 		{"invocation with nested escaped quotes", "invocation", []any{"bash", "-c", `bash -c "deploy --token \"example-secret\"" && echo "done ok"`}, false, false,
-			[]string{`{"invocation": ["bash", "-c", "bash -c \"deploy --token [REDACTED] \" && echo \"done ok\""]}`, `Command record 1: {"outcome": "Passed"}`}},
+			[]string{`{"invocation": ["bash", "-c", "bash -c \"deploy --token \\\"[REDACTED]\\\"\" && echo \"done ok\""]}`, `Command record 1: {"outcome": "Passed"}`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			record := pyjson.O(tc.key, tc.argv)
@@ -153,10 +157,58 @@ func TestPRPreparationMasksQuotedArgvCredentials(t *testing.T) {
 	}
 }
 
+func TestPRPreparationMasksNonTextCredentialFields(t *testing.T) {
+	for _, tc := range []struct{ name, key, literal, secret string }{
+		{"number", "api_key", "9461082753", "9461082753"},
+		{"list", "token", `["fixture-list-secret", 42]`, "fixture-list-secret"},
+		{"object", "password", `{"value": "fixture-object-secret"}`, "fixture-object-secret"},
+	} {
+		for _, location := range []string{"grouped outcomes", "command record"} {
+			t.Run(tc.name+"/"+location, func(t *testing.T) {
+				raw, err := pyjson.Decode([]byte(tc.literal))
+				if err != nil {
+					t.Fatal(err)
+				}
+				record := pyjson.O("invocation", []any{"go", "test", "./..."})
+				submission := pyjson.O("commands", []any{record})
+				if location == "command record" {
+					record.Set(tc.key, raw)
+					record.Set("outcome", "Passed")
+				} else {
+					submission.Set("outcomes", pyjson.O("checks", "Passed", tc.key, raw))
+				}
+				value := result("open_pr")
+				value.Set("title", "Publish masked verification evidence")
+				value.Set("body", "Recorded checks appear in the verification drawer.")
+				validated, err := Validate("pr_preparation", value, pyjson.O("submission_evidence", submission))
+				if err != nil {
+					t.Fatal(err)
+				}
+				body := Text(validated, "body")
+				if !strings.Contains(body, strconv.Quote(tc.key)+`: "[REDACTED]"`) ||
+					!strings.Contains(body, `"Passed"`) || strings.Contains(body, tc.secret) {
+					t.Fatalf("drawer must preserve the recorded outcome and mask the entire credential field: %q", body)
+				}
+			})
+		}
+	}
+}
+
 func TestPRPreparationRejectsCredentialInModelDescription(t *testing.T) {
 	value := result("open_pr")
 	value.Set("title", "Publish masked verification evidence")
 	value.Set("body", "Deployment uses TOKEN&#61;fixture-description-secret.")
+	input := pyjson.O("submission_evidence", pyjson.O("commands", []any{"go test ./..."}, "outcomes", []any{"Passed"}))
+	_, err := Validate("pr_preparation", value, input)
+	if err == nil || !strings.Contains(err.Error(), "open_pr body contains a credential in rendered text or a link") {
+		t.Fatalf("expected rendered credential rejection, got %v", err)
+	}
+}
+
+func TestPRPreparationRejectsCredentialInModelDrawer(t *testing.T) {
+	value := result("open_pr")
+	value.Set("title", "Publish masked verification evidence")
+	value.Set("body", "Recorded checks appear below.\n\n<details>\n<summary>Verification evidence</summary>\n\nDeployment uses TOKEN&#61;fixture-drawer-secret.\n\n</details>")
 	input := pyjson.O("submission_evidence", pyjson.O("commands", []any{"go test ./..."}, "outcomes", []any{"Passed"}))
 	_, err := Validate("pr_preparation", value, input)
 	if err == nil || !strings.Contains(err.Error(), "open_pr body contains a credential in rendered text or a link") {
@@ -428,7 +480,7 @@ func TestPRPreparationBody(t *testing.T) {
 				t.Fatalf("body=%q missing %q", got, literal)
 			}
 		}
-		layout, err := readPRBody(got)
+		layout, err := readPRBody(got, true)
 		if err != nil || evidenceText(layout.drawer) != "\nVerification evidence\nCommand: "+command+"\nOutcome: "+outcome+"\n\n" {
 			t.Fatalf("literal drawer did not render: %v, %s", err, got)
 		}

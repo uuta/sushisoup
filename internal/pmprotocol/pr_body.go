@@ -46,7 +46,7 @@ func normalizePRBody(body string, input *pyjson.Object) (string, error) {
 	if err != nil {
 		return badBody(err.Error())
 	}
-	layout, err := readPRBody(body, checks...)
+	layout, err := readPRBody(body, false, checks...)
 	if err != nil {
 		return badBody(err.Error())
 	}
@@ -75,7 +75,7 @@ func normalizePRBody(body string, input *pyjson.Object) (string, error) {
 		body += "\n\n" + section
 	}
 	if buildDrawer || section != "" {
-		layout, err = readPRBody(body, checks...)
+		layout, err = readPRBody(body, buildDrawer, checks...)
 		if err != nil {
 			return badBody(err.Error())
 		}
@@ -160,7 +160,7 @@ var prMarkdown = goldmark.New(
 
 // Render before checking structure so comments, fences, reference definitions,
 // and inline code have the same role here as they do in the published Markdown.
-func readPRBody(body string, checks ...verificationCheck) (prBodyLayout, error) {
+func readPRBody(body string, generatedDrawer bool, checks ...verificationCheck) (prBodyLayout, error) {
 	marker := "pm-body-end"
 	for strings.Contains(body, marker) {
 		marker += "-"
@@ -182,7 +182,8 @@ func readPRBody(body string, checks ...verificationCheck) (prBodyLayout, error) 
 			atEnd = true
 			break
 		}
-		if !layout.supervisor && credentialInRenderedEvidence(node) {
+		// The runner masks each record before rendering its own drawer.
+		if !layout.supervisor && !(generatedDrawer && node.DataAtom == atom.Details) && credentialInRenderedEvidence(node) {
 			return prBodyLayout{}, fmt.Errorf("open_pr body contains a credential in rendered text or a link")
 		}
 		if node.DataAtom == atom.Details {
@@ -440,7 +441,6 @@ var (
 	unquotedResult      = regexp.MustCompile(`(?:^.*?\s+[—–→]\s+)?(` + resultLabel.String() + `|` + commandResult.String() + `)`)
 	quotedCommand       = regexp.MustCompile("`([^`]+)`")
 	quotedCommandArg    = regexp.MustCompile(`'[^']*'|"(?:[^"\\]|\\.)*"|\\.`)
-	leadingArgQuote     = regexp.MustCompile(`^(?:\\"|["'])`)
 	commandPrefix       = regexp.MustCompile(`(?i)^(?:go|git|rg|make|mise|npm|npx|pnpm|yarn|cargo|pytest|python[0-9.]*|bun|uv|docker|curl|sh|bash|env|rtk|swift|gradle|mvn|dotnet)\b|^[^\s]+[/=-][^\s]*|^\S+\s+-`)
 	proseSeparator      = regexp.MustCompile(`(?i)(?:\s+and(?:\s+(?:it|they))?|\s+with|\s+(?:it|they))$`)
 	artifactReference   = regexp.MustCompile(`(?:^|[^\w/])(?:\.{1,2}/)*/?tmp/[^\s<>()]+`)
@@ -570,7 +570,7 @@ func submittedCommandChecks(evidence *pyjson.Object) ([]verificationCheck, error
 			}
 			var safeCommand string
 			if argv, ok := commandValue.([]any); ok {
-				safeCommand = redact.Credentials(recordedCommand(publicationArgv(argv)))
+				safeCommand = recordedCommand(publicationArgv(argv))
 			} else {
 				safeCommand = redact.Credentials(command)
 			}
@@ -638,40 +638,7 @@ func publicationArgv(args []any) []any {
 		if strings.HasPrefix(previous, "--") {
 			redacted = redactArgValue(previous+" ", value, redacted)
 		}
-		// A masked shell value needs a separator before an enclosing quote,
-		// or the joined command can absorb that quote and later arguments.
-		// Ask the same redactor whether the marker is a credential value
-		// before inserting a separator. Literal markers are ordinary text.
-		const marker = "[REDACTED]"
-		var separated strings.Builder
-		for remaining := redacted; ; {
-			prefix, suffix, found := strings.Cut(remaining, marker)
-			if !found {
-				separated.WriteString(prefix)
-				break
-			}
-			quote := leadingArgQuote.FindString(suffix)
-			closing := ""
-			if quote != "" && strings.HasSuffix(prefix, quote) {
-				closing = quote
-				suffix = suffix[len(closing):]
-				quote = leadingArgQuote.FindString(suffix)
-			}
-			escaped := closing == `\"`
-			credential := (quote != "" || escaped) && redact.Credentials(prefix+"x"+closing) == prefix+marker+closing
-			if credential && escaped {
-				// JSON would escape the credential's escaped quotes again.
-				// Display just the mask inside the enclosing script.
-				prefix = strings.TrimSuffix(prefix, closing)
-				closing = ""
-			}
-			separated.WriteString(prefix + marker + closing)
-			if credential && quote != "" {
-				separated.WriteByte(' ')
-			}
-			remaining = suffix
-		}
-		safe[i] = separated.String()
+		safe[i] = redacted
 		previous = value
 	}
 	return safe
@@ -1051,6 +1018,11 @@ func publicationValue(value any) any {
 					}
 				default:
 					safe = publicationValue(value)
+				}
+				// Credential fields can contain values other than text.
+				probe := field.Key + "=x"
+				if _, text := field.Value.(string); !text && redact.Credentials(probe) != probe {
+					safe = "[REDACTED]"
 				}
 				copy.Fields = append(copy.Fields, pyjson.Field{Key: redact.Credentials(field.Key), Value: safe})
 			}
