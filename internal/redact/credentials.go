@@ -51,6 +51,7 @@ var (
 // Credentials preserves command syntax and environment-variable references
 // while masking literal credentials before evidence is used as PR Markdown.
 func Credentials(s string) string {
+	s = maskCurl(s)
 	s = privateKey.ReplaceAllString(s, masked)
 	s = userInfo.ReplaceAllString(s, "${1}"+masked+"@")
 	s = authValue.ReplaceAllString(s, "${1}"+masked)

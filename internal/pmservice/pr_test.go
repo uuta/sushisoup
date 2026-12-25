@@ -76,7 +76,7 @@ func TestPMPR(t *testing.T) {
 				const after = "![After](https://example.test/after.png?key=mobile)"
 				const criterion = "Confirm the rollout in production."
 				input := object(job.Get("input"))
-				input.Set("submission_evidence", pyjson.O("commands", []any{"CHECK_TOKEN=fixture-pr-token go test ./..."}, "outcomes", []any{"passed"},
+				input.Set("submission_evidence", pyjson.O("commands", []any{"CHECK_TOKEN=fixture-pr-token go test ./...", "curl --user bob:fixture-pr-password https://x.dev/a"}, "outcomes", []any{"passed", "exit 0"},
 					"before", before, "after", after))
 				input.Set("unverifiable_external", []any{criterion})
 				result.Set("summary", "Ready for maintainer review")
@@ -84,12 +84,15 @@ func TestPMPR(t *testing.T) {
 				result.Set("human_attention_reason", nil)
 				body = "Before, logs obscured the result. Now maintainers see the outcome first.\n\n" +
 					"| Before | After |\n| --- | --- |\n| " + before + " | " + after + " |\n\n" +
-					"<details>\n<summary>Verification evidence</summary>\n\n- `CHECK_TOKEN=[REDACTED] go test ./...` — passed\n\n</details>"
+					"<details>\n<summary>Verification evidence</summary>\n\n- `CHECK_TOKEN=[REDACTED] go test ./...` — passed\n" +
+					"- `curl --user bob:[REDACTED] https://x.dev/a` — exit 0\n\n</details>"
 				result.Set("body", body)
 				result, err = pmprotocol.Validate("pr_preparation", result, input)
 				require.NoError(t, err)
 				body = strings.Replace(body, "- `CHECK_TOKEN=[REDACTED] go test ./...` — passed",
 					"```\nCommand: CHECK_TOKEN=[REDACTED] go test ./...\nOutcome: passed\n```", 1)
+				body = strings.Replace(body, "\n- `curl --user bob:[REDACTED] https://x.dev/a` — exit 0",
+					"\n\n```\nCommand: curl --user bob:[REDACTED] https://x.dev/a\nOutcome: exit 0\n```", 1)
 				body += "\n\nSupervisor/human verifies these items before merge.\n- " + criterion
 				require.Equal(t, body, text(result, "body"))
 			}

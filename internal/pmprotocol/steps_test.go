@@ -10,6 +10,69 @@ import (
 func result(action string) *pyjson.Object {
 	return pyjson.O("action", action, "summary", "Fixture", "instructions", nil, "title", nil, "body", nil, "human_attention_reason", nil)
 }
+
+func TestPRPreparationMasksCurlEvidence(t *testing.T) {
+	const outcome = "Smoke check passed after curl -u bob:outcome-fixture https://x.dev/a"
+	const safeOutcome = "Smoke check passed after curl -u bob:[REDACTED] https://x.dev/a"
+	const safeReview = "I ran: `curl --user=bob:[REDACTED] https://x.dev/a` and it passed."
+	review := strings.Replace(safeReview, "[REDACTED]", "review-fixture", 1)
+	for _, tc := range []struct {
+		name      string
+		command   any
+		published string
+	}{
+		{"string", "curl --user bob:command-fixture", "curl --user bob:[REDACTED]"},
+		{"record", pyjson.O("command", "curl -u 'bob:command-fixture with spaces'", "outcome", outcome),
+			"curl -u 'bob:[REDACTED]'"},
+		{"argv", []any{"curl", "-u", "bob:command-fixture 'with spaces'"},
+			"curl -u 'bob:[REDACTED]'"},
+		{"argv record", pyjson.O("command", []any{"curl", "--user=bob:command-fixture"}, "outcome", outcome),
+			"curl '--user=bob:[REDACTED]'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			evidence := pyjson.O("commands", []any{tc.command})
+			if _, inline := tc.command.(*pyjson.Object); !inline {
+				evidence.Set("outcomes", []any{outcome})
+			}
+			input := pyjson.O("submission_evidence", evidence, "verification", []any{review})
+			for _, step := range []string{"pr_preparation", "fix_handoff"} {
+				prompt, err := Prompt(step, input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, secret := range []string{"command-fixture", "outcome-fixture", "review-fixture"} {
+					if strings.Contains(prompt, secret) {
+						t.Errorf("literal %s password survived in %s prompt", secret, step)
+					}
+				}
+				if !strings.Contains(prompt, safeOutcome) || !strings.Contains(prompt, safeReview) {
+					t.Errorf("%s prompt lost the masked outcome or reviewer verification", step)
+				}
+			}
+			const lead = "Verification evidence now protects Basic Auth passwords."
+			drawer := "<details>\n<summary>Verification evidence</summary>\n\n"
+			value := result("open_pr")
+			value.Set("title", "Protect curl credentials")
+			value.Set("body", lead+"\n\n"+drawer+"- `"+tc.published+"` — passed.\n\n</details>")
+			validated, err := Validate("pr_preparation", value, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := Text(validated, "body")
+			for _, secret := range []string{"command-fixture", "outcome-fixture", "review-fixture"} {
+				if strings.Contains(body, secret) {
+					t.Errorf("literal %s password survived in the PR body", secret)
+				}
+			}
+			for _, want := range []string{drawer, "Command: " + tc.published + "\nOutcome: " + safeOutcome, safeReview} {
+				if !strings.Contains(body, want) {
+					t.Errorf("body missing %q:\n%s", want, body)
+				}
+			}
+		})
+	}
+}
+
 func TestValidationPreservesPythonWhitespaceAndTrustedBody(t *testing.T) {
 	root := t.TempDir()
 	for _, key := range []string{"HOME", "PATH", "TMPDIR"} {
