@@ -122,23 +122,49 @@ func TestPRDescriptionRetryAndResume(t *testing.T) {
 }
 
 func TestPRDescriptionRetryFences(t *testing.T) {
-	for _, tc := range []struct{ name, update string }{
-		{"head", `UPDATE review_executions SET head_sha=repeat('d',40)`},
-		{"request", `UPDATE review_executions SET request_sha256=repeat('d',64)`},
-		{"generation", `UPDATE agent_runs SET metadata=jsonb_set(metadata,'{orchestration_generation}',to_jsonb(gen_random_uuid()::text))`},
-		{"uncertain writer", `UPDATE pm_step_executions SET effect_state='uncertain',effect_started_at=now(),effect_process_pid=123,effect_process_group_id=123 WHERE step_kind='pr_preparation'`},
+	for _, tc := range []struct {
+		name, update         string
+		blocked, replacement bool
+	}{
+		{name: "head", update: `UPDATE review_executions SET head_sha=repeat('d',40)`, blocked: true},
+		{name: "request", update: `UPDATE review_executions SET request_sha256=repeat('d',64)`, blocked: true},
+		{name: "replacement", update: `UPDATE review_executions SET request_sha256=repeat('d',64)`, replacement: true},
+		{name: "generation", update: `UPDATE agent_runs SET metadata=jsonb_set(metadata,'{orchestration_generation}',to_jsonb(gen_random_uuid()::text))`},
+		{name: "uncertain writer", update: `UPDATE pm_step_executions SET effect_state='uncertain',effect_started_at=now(),effect_process_pid=123,effect_process_group_id=123 WHERE step_kind='pr_preparation'`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _ := testStore(t)
 			job := seedPRDescription(t, s)
 			rejectPRDescription(t, s, job, "# Heading", "open_pr requires a visible outcome lead before verification evidence")
 			launcherExec(t, s, tc.update)
+			var replacementID string
+			if tc.replacement {
+				var err error
+				replacementID, err = copyPMStep(s.conn, job.ID, "replacement")
+				require.NoError(t, err)
+			}
 			handled, err := s.PMRetryBeforeStart(job.ID)
 			require.NoError(t, err)
 			require.True(t, handled)
 			next, err := s.PMClaim(selectionOwner)
 			require.NoError(t, err)
-			require.Nil(t, next)
+			if tc.replacement {
+				require.NotNil(t, next)
+				require.Equal(t, replacementID, next.ID)
+			} else {
+				require.Nil(t, next)
+			}
+			run, err := s.ReadPMRun("o/r", 1)
+			require.NoError(t, err)
+			if !tc.blocked {
+				require.Equal(t, "reviewing", run.Status)
+				return
+			}
+			require.Equal(t, "blocked", run.Status)
+			require.Equal(t, prDescriptionFenceBlock, *run.BlockReason)
+			resumed, err := s.CommandResume("o/r", 1, false, "operator", "Review coordinates were investigated")
+			require.NoError(t, err)
+			require.Equal(t, "ready", resumed.Status)
 		})
 	}
 }

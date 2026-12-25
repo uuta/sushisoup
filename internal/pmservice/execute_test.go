@@ -324,8 +324,10 @@ func TestPMSakanaSchemaAtModelBoundary(t *testing.T) {
 }
 
 func TestPRDescriptionCorrection(t *testing.T) {
-	const reason = "open_pr requires a visible outcome lead before verification evidence"
-	for _, scenario := range []string{"first rejection", "corrected", "changed HEAD", "changed request file", "changed recorded request"} {
+	const bodyRule = "open_pr requires a visible outcome lead before verification evidence"
+	const actionRule = "invalid pr_preparation action. Expected human_attention or open_pr"
+	const rejectedAction = "fixture text to exclude from retry diagnostics"
+	for _, scenario := range []string{"first rejection", "first invalid action", "corrected", "changed HEAD", "changed request file", "changed recorded request"} {
 		t.Run(scenario, func(t *testing.T) {
 			w, fixture, db, model := executeFixture(t, "pr_preparation")
 			job := fixtureRow[store.PMStep](t, fixture)
@@ -334,9 +336,14 @@ func TestPRDescriptionCorrection(t *testing.T) {
 			job.SourceReviewID = "71990bd6-b087-449a-9be4-540b94275a10"
 			request := []byte("{}")
 			job.ReviewRequestSHA256 = reviewprocess.Digest(request)
-			if scenario != "first rejection" {
+			first := strings.HasPrefix(scenario, "first ")
+			rule := actionRule
+			if scenario == "first rejection" {
+				rule = bodyRule
+			}
+			if !first {
 				job.RetryRequestSHA256 = job.ReviewRequestSHA256
-				job.RetryReason = reason
+				job.RetryReason = rule
 			}
 			if scenario == "changed HEAD" {
 				head = strings.Repeat("b", 40)
@@ -364,17 +371,20 @@ func TestPRDescriptionCorrection(t *testing.T) {
 			db.EXPECT().PMRecordProcess(passID, "owner", "generation", 123, 123).Return(nil).Once()
 			model.EXPECT().Run(mock.Anything).RunAndReturn(func(o reviewprocess.Options) (any, error) {
 				require.NoError(t, o.OnStarted(123, 123))
-				if scenario == "first rejection" {
-					require.NotContains(t, o.Prompt, reason)
+				require.NotContains(t, o.Prompt, rejectedAction)
+				switch scenario {
+				case "first rejection":
 					result.Set("body", "# Heading only")
-					return nil, o.Validate(result)
+				case "first invalid action":
+					result.Set("action", rejectedAction)
+				default:
+					require.Contains(t, o.Prompt, rule)
 				}
-				require.Contains(t, o.Prompt, reason)
 				return result, o.Validate(result)
 			}).Once()
-			if scenario == "first rejection" {
-				db.EXPECT().PMRejectPRDescription(passID, "owner", "generation", job.ReviewRequestSHA256, reason).Return(nil).Once()
-				require.EqualError(t, w.execute(job, w.serviceCwd), reason)
+			if first {
+				db.EXPECT().PMRejectPRDescription(passID, "owner", "generation", job.ReviewRequestSHA256, rule).Return(nil).Once()
+				require.EqualError(t, w.execute(job, w.serviceCwd), rule)
 				return
 			}
 			db.EXPECT().PMComplete(passID, "owner", "generation", fixtureJSON(t, result)).Return(job, nil).Once()

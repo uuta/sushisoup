@@ -8,6 +8,7 @@ import (
 
 const invalidPMResult = string(reviewprotocol.CodeInvalidFinalResult)
 const prDescriptionBlock = "PR preparation rejected the description: "
+const prDescriptionFenceBlock = "PR preparation stopped because the reviewed HEAD or review request changed. Verify the current review before resuming."
 
 // The authorization applies before any PR effect starts and can survive a
 // format-only block. Give it the same review and triage fences as PR completion.
@@ -50,21 +51,41 @@ func retryPRDescription(db reviewDB, row *pyjson.Object) error {
 	id := pyjson.Str(row.Get("step_execution_id"))
 	result := reviewObject(row.Get("result"))
 	fence, err := reviewOne(db, `SELECT `+currentPRRequest+` AS request_sha,
-  EXISTS (`+prFormatOrigin+`)) AS retried
+  EXISTS (`+prFormatOrigin+`)) AS retried,
+  r.status='reviewing' AND r.pr_number IS NULL AS active,
+  EXISTS (
+    SELECT 1 FROM pm_step_executions p
+    WHERE p.agent_run_id=s.agent_run_id AND p.run_generation=s.run_generation
+      AND p.source_review_execution_id::text=r.metadata->>'review_execution_id'
+      AND p.step_execution_id<>s.step_execution_id AND p.step_kind IN ('triage','pr_preparation')
+      AND p.state IN ('queued','running','completed') AND p.effect_state IN ('pending','applying')
+    UNION ALL
+    SELECT 1 FROM review_executions e LEFT JOIN review_results rr USING (execution_id)
+    WHERE e.agent_run_id=r.run_id AND e.execution_id::text=r.metadata->>'review_execution_id'
+      AND e.execution_id<>s.source_review_execution_id
+      AND (e.state IN ('queued','running','publishing') OR (e.state='completed' AND rr.applied_at IS NULL))
+  ) AS replacement
 FROM pm_step_executions s JOIN agent_runs r ON r.run_id=s.agent_run_id WHERE s.step_execution_id=$1`, id)
 	if err != nil {
 		return err
 	}
 	_, err = db.Exec(reviewContext, pmBlockEffectIfCurrent2SQL, "applied", invalidPMResult, "applied", id)
-	if err != nil || row.Get("run_status") != "reviewing" || fence.Get("request_sha") == nil ||
-		fence.Get("request_sha") != result.Get("review_request_sha256") {
+	if err != nil || fence.Get("active") != true {
 		return err
 	}
-	if fence.Get("retried") != true {
+	var reason string
+	switch {
+	case fence.Get("request_sha") == nil || fence.Get("request_sha") != result.Get("review_request_sha256"):
+		if fence.Get("replacement") == true {
+			return nil
+		}
+		reason = prDescriptionFenceBlock
+	case fence.Get("retried") == true:
+		reason = prDescriptionBlock + pyjson.Str(result.Get("rejection_reason"))
+	default:
 		_, err = copyPMStep(db, id, pyjson.Str(row.Get("dedupe_key"))+":retry")
 		return err
 	}
-	reason := prDescriptionBlock + pyjson.Str(result.Get("rejection_reason"))
 	_, err = db.Exec(reviewContext, pmBlockEffectIfCurrent3SQL, reason, "{}", row.Get("agent_run_id"), row.Get("run_generation"))
 	return err
 }
@@ -82,8 +103,9 @@ ORDER BY s.effect_applied_at DESC LIMIT 1`, run.Get("run_id"), invalidPMResult, 
 	if err != nil || row == nil {
 		return "", err
 	}
+	// Changed review coordinates require the ordinary resume path.
 	if row.Get("request_sha") == nil || row.Get("request_sha") != row.Get("original_request_sha") {
-		return "", reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "review request or reviewed HEAD changed; nothing resumed")
+		return "", nil
 	}
 	id := pyjson.Str(row.Get("step_execution_id"))
 	return copyPMStep(db, id, "resume:"+id)

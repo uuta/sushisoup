@@ -259,7 +259,7 @@ func (s *Store) PMFinishEngineer(id, generation, blocker string) (applied bool, 
 }
 
 // PMRetryBeforeStart retries pre-start failures and handles rejected PR descriptions.
-// A changed fence is handled without writes, so callers must not fall through to PMBlock.
+// A superseded run or handled PR rejection must not fall through to PMBlock.
 func (s *Store) PMRetryBeforeStart(id string) (handled bool, err error) {
 	err = s.pmTransaction(func(tx *ReviewTx) error {
 		row, e := reviewOne(tx.tx, pmBlockEffectIfCurrent1SQL, id)

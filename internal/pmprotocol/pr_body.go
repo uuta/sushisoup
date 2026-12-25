@@ -540,7 +540,7 @@ func submittedCommandChecks(evidence *pyjson.Object) ([]verificationCheck, error
 				return nil, fmt.Errorf("open_pr submitted verification requires a concrete command")
 			}
 			outcome = redact.Credentials(outcome)
-			group = group || !concreteOutcome(outcome)
+			group = group || !concreteRecordedOutcome(outcome)
 			checks = append(checks, verificationCheck{command: safeCommand, outcome: outcome})
 		}
 		if group {

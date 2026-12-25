@@ -73,6 +73,8 @@ func TestEngineerInvalidUUIDBeforePayload(t *testing.T) {
 }
 
 func TestCandidateVerificationOutcomes(t *testing.T) {
+	s, _ := testStore(t)
+	assignment := seedEngineerSubmission(t, s, false)
 	for _, tc := range []struct {
 		name, evidence string
 		rejected       bool
@@ -81,11 +83,17 @@ func TestCandidateVerificationOutcomes(t *testing.T) {
 		{"summarized", `{"commands":["go build ./...","go test ./..."],"outcomes":"Both commands passed"}`, false},
 		{"missing", `{"commands":["go test ./..."],"evidence_paths":["tmp/test.log"]}`, true},
 		{"pointers only", `{"commands":["go test ./..."],"outcomes":["See [results](tmp/test.log)"]}`, true},
+		{"paired command not run", `{"commands":["go test ./..."],"outcomes":["not run"]}`, true},
+		{"paired outcome unrecorded", `{"commands":[{"command":"go test ./...","outcome":"outcome not recorded"}]}`, true},
+		{"mixed outcomes", `{"commands":["go build ./...","go test ./..."],"outcomes":["passed","not run"]}`, false},
 		{"no commands", `{"summary":"Inspected the rendered result"}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			report := EngineerReport{Step: submissionStep, Generation: submissionStep, Base: strings.Repeat("a", 40), Head: CurrentEngineerHead, Kind: "candidate", Evidence: []byte(tc.evidence), Details: []byte("{}")}
-			err := report.ValidateArguments()
+			report := EngineerReport{Repo: assignment.Repo, Issue: assignment.Issue, Step: assignment.Step, Generation: assignment.Generation, Base: assignment.Base, Head: assignment.Head, Kind: "candidate", Evidence: []byte(tc.evidence), Details: []byte("{}")}
+			require.NoError(t, report.ValidateArguments())
+			ack, created, err := s.SubmitEngineer(report, true)
+			require.Nil(t, ack)
+			require.False(t, created)
 			if tc.rejected {
 				require.ErrorContains(t, err, "requires a concrete outcome")
 				require.ErrorContains(t, err, `{"commands":["go test ./..."],"outcomes":["passed"]}`)

@@ -436,3 +436,34 @@ func TestEngineerSemanticRejection(t *testing.T) {
 		})
 	}
 }
+
+func TestEngineerReplaysCommittedCandidateWithoutOutcomes(t *testing.T) {
+	s, _ := testStore(t)
+	assignment := seedEngineerSubmission(t, s, false)
+	assignment.Evidence = pyjson.O("commands", []any{"fixture check"})
+	step, generation, payload, err := assignment.validate(false)
+	require.NoError(t, err)
+	run, err := s.ReadPMRun(assignment.Repo, assignment.Issue)
+	require.NoError(t, err)
+	payload.Set("agent_run_id", run.RunID)
+	payload.Set("pm_step_execution_id", step)
+	payload.Set("run_generation", generation)
+	hash, err := CommandHash(payload)
+	require.NoError(t, err)
+	evidence := fixtureProtocol(t, assignment.Evidence)
+	launcherExec(t, s, `INSERT INTO engineer_submissions(submission_id,agent_run_id,pm_step_execution_id,run_generation,base_sha,submitted_head_sha,result_kind,verification_evidence,payload_sha256)
+VALUES ($1,$2,$3,$4,$5,$6,'candidate',$7,$8)`, assignment.IDs[0], run.RunID, step, generation, assignment.Base, assignment.Head, evidence, hash)
+
+	report := EngineerReport{Repo: assignment.Repo, Issue: assignment.Issue, Step: step, Generation: generation, Base: assignment.Base, Head: assignment.Head, Kind: "candidate", Evidence: evidence, Details: []byte("{}")}
+	require.NoError(t, report.ValidateArguments())
+	for _, replayOnly := range []bool{true, false} {
+		ack, created, err := s.SubmitEngineer(report, replayOnly)
+		require.NoError(t, err)
+		require.False(t, created)
+		require.Equal(t, assignment.IDs[0], ack.SubmissionID)
+		require.Equal(t, hash, ack.PayloadSHA256)
+	}
+	report.Evidence = []byte(`{"commands":["fixture check"],"outcomes":["passed"]}`)
+	_, _, err = s.SubmitEngineer(report, true)
+	require.EqualError(t, err, "this Engineer assignment already has a different submission")
+}

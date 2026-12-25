@@ -126,11 +126,6 @@ func validateEngineer(a engineerSubmission, resolveHead bool) (*pyjson.Object, e
 	if _, err := pyjson.EncodeEvidence(pyjson.O("verification_evidence", a.Evidence, "details", a.Details), pyjson.Canonical); err != nil {
 		return nil, EngineerMalformed("submission evidence must be JSON serializable")
 	}
-	if a.Kind == "candidate" {
-		if err := pmprotocol.ValidateSubmissionEvidence(evidence); err != nil {
-			return nil, EngineerMalformed(fmt.Sprintf("verification evidence rejected: %s. Include a recorded outcome, for example %s", err, `{"commands":["go test ./..."],"outcomes":["passed"]}`))
-		}
-	}
 	return pyjson.O("base_sha", a.Base, "submitted_head_sha", a.Head, "result_kind", a.Kind, "verification_evidence", a.Evidence, "details", a.Details), nil
 }
 func (a engineerSubmission) ValidateArguments() error {
@@ -178,6 +173,12 @@ func (s *Store) submitEngineer(a engineerSubmission, replayOnly bool) (submissio
 			}
 			submission = existing
 			return nil
+		}
+		// Apply new admission rules only after checking for a committed receipt.
+		if a.Kind == "candidate" {
+			if err := pmprotocol.ValidateSubmissionEvidence(reviewObject(payload.Get("verification_evidence"))); err != nil {
+				return EngineerMalformed(fmt.Sprintf("verification evidence rejected: %s. Include a recorded outcome, for example %s", err, `{"commands":["go test ./..."],"outcomes":["passed"]}`))
+			}
 		}
 		if replayOnly {
 			return nil
