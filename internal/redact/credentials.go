@@ -2,7 +2,9 @@
 package redact
 
 import (
+	"encoding/json"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -200,6 +202,7 @@ var (
 	queryValue  = regexp.MustCompile(`^(?:"(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*'|\[REDACTED\]|[^\s&;,'"` + "`" + `<>()|]+)`)
 	quoteSpans  = regexp.MustCompile(`(` + ansiQuote + `|` + shellQuote + `)|` + shellEscape)
 	contraction = regexp.MustCompile(`(?i)^'(?:s|t|re|ve|d|ll|m)(?:\s|[,!.?:;]\s)`)
+	possessive  = regexp.MustCompile(`(?i)^s'(?:\s|[,!.?:;]\s)`)
 	variable    = regexp.MustCompile(`^\$(?:[a-zA-Z_][a-zA-Z_0-9]*|\{[a-zA-Z_][a-zA-Z_0-9]*\})$`)
 )
 
@@ -219,7 +222,8 @@ func maskValues(s string) string {
 	if len(prefixes) == 0 {
 		return s
 	}
-	quotes := quoteSpans.FindAllStringSubmatchIndex(s, -1)
+	spans := quoteSpans.FindAllStringSubmatchIndex(s, -1)
+	quotes := spans
 	var out strings.Builder
 	end := 0
 	for _, prefix := range prefixes {
@@ -238,7 +242,7 @@ func maskValues(s string) string {
 		query := prefix[2] >= 0
 		// An ampersand can also be a shell background operator. Look for
 		// the query delimiter in the same field before giving it URL boundaries.
-		urlQuery := query && inQueryField(s[:prefix[0]+1])
+		urlQuery := query && inQueryField(s[:prefix[0]+1], spans)
 		if !query || prefix[4] >= 0 {
 			match := shellValue.FindStringSubmatchIndex(s[start:limit])
 			// A quote in prose can appear to enclose the name and end
@@ -248,10 +252,11 @@ func maskValues(s string) string {
 			}
 			if match != nil {
 				length = match[1]
-				// Quoted object properties and URL parameters end at the
-				// first complete quoted value.
-				if (prefix[6] >= 0 || urlQuery) && match[3] >= 0 {
+				switch {
+				case (prefix[6] >= 0 || urlQuery) && match[3] >= 0:
 					length = match[3]
+				case prefix[6] >= 0:
+					length = objectValueEnd(s[start:], length)
 				}
 				if match[3] == length {
 					width = 1
@@ -297,9 +302,41 @@ func maskValues(s string) string {
 	return out.String()
 }
 
-func inQueryField(prefix string) bool {
+func inQueryField(prefix string, spans [][]int) bool {
 	start := strings.LastIndexAny(prefix, " \t\r\n`<>") + 1
-	return strings.ContainsRune(prefix[start:], '?')
+	for end := len(prefix); end > start; {
+		question := strings.LastIndexByte(prefix[start:end], '?') + start
+		if question < start {
+			break
+		}
+		span := sort.Search(len(spans), func(i int) bool { return spans[i][1] > question })
+		// A quoted URL still has a query if both delimiters are inside
+		// the same quote. Skip question marks in earlier quoted arguments.
+		if span == len(spans) || spans[span][2] < 0 || spans[span][0] > question || spans[span][1] >= len(prefix) {
+			return true
+		}
+		end = spans[span][0]
+	}
+	return false
+}
+
+// Read a complete unquoted JSON value without treating commas as shell word
+// boundaries. Recognize the redaction marker too, so a second pass is stable.
+func objectValueEnd(value string, fallback int) int {
+	end := len(masked)
+	if !strings.HasPrefix(value, masked) {
+		decoder := json.NewDecoder(strings.NewReader(value))
+		var raw json.RawMessage
+		if decoder.Decode(&raw) != nil {
+			return fallback
+		}
+		end = int(decoder.InputOffset())
+	}
+	after := strings.TrimLeft(value[end:], " \t\r\n")
+	if after == "" || (after[0] != ',' && after[0] != '}') {
+		return fallback
+	}
+	return end
 }
 
 func enclosingQuoteLimit(s string, span []int, nameStart, valueStart int) int {
@@ -307,10 +344,24 @@ func enclosingQuoteLimit(s string, span []int, nameStart, valueStart int) int {
 	switch {
 	case open < 0 || open >= nameStart || close <= valueStart:
 		return len(s)
-	case open > 0 && asciiAlnum(s[open-1]) && contraction.MatchString(s[open:nameStart]):
+	case open > 0 && (asciiAlnum(s[open-1]) && contraction.MatchString(s[open:nameStart]) ||
+		possessive.MatchString(s[open-1:nameStart]) && startsJoinedQuote(s[close:])):
 		// A paired prose apostrophe can end at a quote in the credential.
 		return len(s)
 	default:
 		return close
 	}
+}
+
+func startsJoinedQuote(s string) bool {
+	end := strings.IndexByte(s[1:], '\'')
+	if end < 0 {
+		return false
+	}
+	inside := s[1 : 1+end]
+	text := strings.TrimSpace(inside)
+	// A closing quote followed by a separate same-line argument or a
+	// shell operator should still bound the credential.
+	return text != "" && !strings.ContainsRune(";&|<>()", rune(text[0])) &&
+		(inside[0] == text[0] || strings.ContainsRune(inside, '\n'))
 }
