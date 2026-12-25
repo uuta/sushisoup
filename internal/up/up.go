@@ -108,6 +108,9 @@ func Command(args []string, load runtimeenv.Loader, out, errout io.Writer) int {
 
 	resolved := func() (runtimeenv.Environment, error) { return env, nil }
 	workers := periodicWorkers(configPath, nil, func(stop context.Context, name string, args []string) int {
+		if name == "claude-sign-in" {
+			return renewClaudeSignIn(env, 30*time.Second)
+		}
 		if err := checkConfigFile(configPath); err != nil {
 			fmt.Fprintf(diagnostics, "%s: config unavailable: %v\n", name, err)
 			return 1
@@ -158,6 +161,7 @@ func periodicWorkers(path string, intervals map[string]time.Duration, run func(c
 		{"issue-label-projector", 10 * time.Second},
 		{"workflow-monitor", 5 * time.Minute},
 		{"escape-observer", 5 * time.Minute},
+		{"claude-sign-in", time.Minute},
 	}
 	workers := make([]worker, 0, len(commands))
 	for _, c := range commands {
@@ -165,9 +169,13 @@ func periodicWorkers(path string, intervals map[string]time.Duration, run func(c
 		if value := intervals[c.name]; value > 0 {
 			interval = value
 		}
-		args := []string{"--config", path}
-		if c.name != "launcher" {
-			args = append(args, "--once")
+		var args []string
+		switch c.name {
+		case "claude-sign-in":
+		case "launcher":
+			args = []string{"--config", path}
+		default:
+			args = []string{"--config", path, "--once"}
 		}
 		workers = append(workers, worker{c.name, interval, func(stop context.Context) int {
 			return run(stop, c.name, args)

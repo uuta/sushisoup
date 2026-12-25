@@ -71,8 +71,12 @@ func TestPeriodicWorkersRetryAndPinConfig(t *testing.T) {
 	signals, stop := context.WithCancel(t.Context())
 	defer stop()
 	path := filepath.Join(t.TempDir(), "repository config.json")
+	defaults := periodicWorkers(path, nil, nil)
+	signIn := slices.IndexFunc(defaults, func(w worker) bool { return w.name == "claude-sign-in" })
+	require.NotEqual(t, -1, signIn)
+	require.Equal(t, time.Minute, defaults[signIn].interval)
 	intervals := map[string]time.Duration{}
-	for _, name := range []string{"launcher", "pm-step-service", "pr-watcher", "issue-label-projector", "workflow-monitor", "escape-observer"} {
+	for _, name := range []string{"launcher", "pm-step-service", "pr-watcher", "issue-label-projector", "workflow-monitor", "escape-observer", "claude-sign-in"} {
 		intervals[name] = time.Millisecond
 	}
 	type call struct {
@@ -115,9 +119,13 @@ func TestPeriodicWorkersRetryAndPinConfig(t *testing.T) {
 	for range 2 * len(intervals) {
 		c := receive(t, calls)
 		seen[c.name]++
-		expected := []string{"--config", path}
-		if c.name != "launcher" {
-			expected = append(expected, "--once")
+		var expected []string
+		switch c.name {
+		case "claude-sign-in":
+		case "launcher":
+			expected = []string{"--config", path}
+		default:
+			expected = []string{"--config", path, "--once"}
 		}
 		require.Equal(t, expected, c.args)
 	}

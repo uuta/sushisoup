@@ -204,14 +204,15 @@ func supportedEngine(engine string) bool {
 }
 
 type eventResult struct {
-	engine     string
-	terminal   int
-	failed     bool
-	result     any
-	validate   func(any) error
-	strictJSON bool
-	usage      Usage
-	onUsage    func(Usage)
+	engine       string
+	terminal     int
+	failed       bool
+	signInFailed bool
+	result       any
+	validate     func(any) error
+	strictJSON   bool
+	usage        Usage
+	onUsage      func(Usage)
 }
 
 func (p *eventResult) accept(line []byte) (*pyjson.Object, error) {
@@ -281,6 +282,7 @@ func (p *eventResult) accept(line []byte) (*pyjson.Object, error) {
 	case "claude":
 		if kind == "result" {
 			p.terminal++
+			p.signInFailed = p.signInFailed || pyjson.Equal(event.Get("api_error_status"), 401)
 			p.failed = p.failed || event.Get("is_error") != false || event.Get("subtype") != "success"
 			p.result = event.Get("structured_output")
 		}
@@ -288,6 +290,9 @@ func (p *eventResult) accept(line []byte) (*pyjson.Object, error) {
 	return event, nil
 }
 func (p *eventResult) finish(code int) (any, error) {
+	if p.signInFailed {
+		return nil, executionError(reviewprotocol.CodeProviderSignInFailed)
+	}
 	if p.failed && (p.engine == "opencode" || p.engine == "agy" || p.engine == "sakana" || code == 0) {
 		return nil, executionError(reviewprotocol.CodeProviderFailure)
 	}

@@ -377,7 +377,10 @@ the launcher fails before self-update, nothing deploys.
 
 Set `SUSHISOUP_SOURCE_CHECKOUT` to the absolute sushisoup checkout path to enable
 self-update when running outside the checkout. The supervisor pins one
-repositories config path at startup for all seven workers. Pass `--config` to
+repositories config path at startup for its seven repository workers. Its
+`claude-sign-in` worker checks the runner's Claude sign-in every minute and
+attempts renewal when the access token has five minutes or less remaining.
+Pass `--config` to
 override discovery in the current sushisoup checkout and then under
 `~/.config/sushisoup`. When review detects a replaced binary while idle, `up`
 drains and restarts the whole supervisor with the original arguments and

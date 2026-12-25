@@ -423,6 +423,8 @@ resolved provider executable, executable search directories, and existing
 A configured directory that is absent maps to an absent path under a private
 read-only directory. The runner checks read and search access to an existing
 directory in both namespaces and validates the declared path during launch approval.
+A Claude result with API status 401 blocks planning or review with
+`provider_sign_in_failed` without an automatic retry.
 The runner rejects declared paths that resolve to the host `/tmp` root or
 match its device and inode, including paths outside the private `/tmp`.
 It hides inherited views of the host `/tmp` root and its files and directories.
