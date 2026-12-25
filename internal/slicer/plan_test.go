@@ -147,6 +147,10 @@ func TestContractValidation(t *testing.T) {
 }
 
 func TestVerificationExamples(t *testing.T) {
+	checkout, err := os.OpenRoot(t.TempDir())
+	require.NoError(t, err)
+	defer checkout.Close()
+	require.NoError(t, checkout.WriteFile("LICENSE", nil, 0600))
 	for _, tc := range []struct {
 		text string
 		want bool
@@ -157,24 +161,47 @@ func TestVerificationExamples(t *testing.T) {
 		{"Read the Release section in README.md and confirm the changelog link targets https://keepachangelog.com.", true},
 		{"Confirm README.md links to https://github.com/example/repo/actions.", true},
 		{"rg -n 'https://example.com' docs", true},
+		{"rg -n 'GitHub Actions' README.md", true},
+		{"git ls-files", true},
+		{"Read the terms in LICENSE", true},
+		{"cat LICENSE", true},
+		{"Read the terms in MISSING", false},
+		{"go test ./... > tmp/result.log", true},
+		{"cat tmp/evidence.log > tmp/result.log", false},
 		{"Run `go test ./...` and inspect tmp/result.log.", true},
 		{"go test ./... && cat tmp/result.log", true},
 		{"Run `go test ./...` and check GitHub Actions.", true},
 		{"Run `go test ./...` and `curl https://example.com/help`.", false},
 		{"GitHub Actions is green", false},
 		{"curl https://example.com/help", false},
+		{"env -i curl -fsS https://example.com/help", false},
+		{"Run `timeout 5s curl https://example.com/help`.", false},
+		{"env -u HTTPS_PROXY timeout --signal TERM 5s curl https://example.com/help", false},
+		{"timeout 5s curl http://localhost/health", true},
 		{"ssh example.com", false},
 		{"ssh -p 2222 user@localhost", true},
+		{"ssh -o HostName=example.com localhost", false},
+		{"ssh -oHostName=\"example.com\" localhost", false},
+		{"ssh -o 'HostName localhost' test-alias", true},
 		{"curl http://localhost/health https://example.com/help", false},
 		{"curl localhost example.com", false},
 		{"curl -H 'X-Check: example.test' 'http://localhost/?a=b&c=d'", true},
+		{"curl --max-time 5 --connect-timeout 2 http://localhost/health", true},
+		{"curl --max-time 5 https://example.com/help", false},
 		{"scp ./result.log example.com:/tmp/result.log", false},
 		{"Verify everything works", false},
 		{"See tmp/result.log", false},
 		{"Read https://example.com/help.", false},
 	} {
 		t.Run(tc.text, func(t *testing.T) {
-			require.Equal(t, tc.want, validVerification(tc.text))
+			c := fixtureContract()
+			c.RequiredVerification = []string{tc.text}
+			_, err := validateFixture(t, checkout, 3, c)
+			if tc.want {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "required_verification")
+			}
 		})
 	}
 }
