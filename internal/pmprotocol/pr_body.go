@@ -443,14 +443,15 @@ var (
 	pointerCue          = regexp.MustCompile(`(?i)\b(?:see|refer to|inspect|find|open|read|in|at|from)\b`)
 	cleanWorktree       = regexp.MustCompile(`(?i)^(?:clean worktree|(?:the )?worktree (?:is |was )?clean)\b`)
 	recordedTiming      = regexp.MustCompile(`(?i)^median\b[^\n]*:\s*[0-9]+(?:\.[0-9]+)?\s*(?:ns|us|µs|μs|ms|s)(?:[.!])?$`)
-	pendingCheck        = regexp.MustCompile(`(?i)\b(not (?:yet )?(?:run|executed|tested|verified)|pending|will (?:need to |have to )?run|should run|(?:need|required|left|yet|plan) to run|to be (?:run|verified)|must run)\b|^\s*(?:[-*]\s*)?(?:(?:please|then|still)\s+)?(?:run|rerun|repeat|verify|check|todo|pending|will|should|must|need)\b`)
-	unrecordedOutcome   = regexp.MustCompile(`(?i)\b(?:` +
-		`(?:not (?:yet )?|never )(?:run|executed|tested|verified|recorded|available)|` +
+	pendingWork         = `\b(?:not (?:yet )?(?:run|executed|tested|verified)|pending|will (?:need to |have to )?run|should run|(?:need|required|left|yet|plan) to run|to be (?:run|verified)|must run)\b`
+	pendingCheck        = regexp.MustCompile(`(?i)` + pendingWork + `|^\s*(?:[-*]\s*)?(?:(?:please|then|still)\s+)?(?:run|rerun|repeat|verify|check|todo|pending|will|should|must|need)\b`)
+	unrecordedOutcome   = regexp.MustCompile(`(?i)` + pendingWork + `|\b(?:` +
+		`not (?:yet )?(?:recorded|available)|never (?:run|executed|tested|verified|recorded|available)|` +
 		`no (?:(?:recorded|available|test|verification|command) )*(?:outcomes?|results?) (?:was |were |is |are )?(?:recorded|available|captured)|` +
-		`(?:outcomes?|results?|checks?|tests?|commands?) (?:are |is |was |were |still )?(?:pending|unrecorded|skipped)|` +
+		`(?:outcomes?|results?|checks?|tests?|commands?) (?:are |is |was |were |still )?(?:unrecorded|skipped)|` +
 		`all (?:[a-z0-9]+ )?commands (?:should|will|must)|` +
 		`(?:should|will|must|expected to) (?:pass|fail|run|succeed|complete|be (?:run|recorded|verified))|` +
-		`(?:need|required|left|yet|plan) to run|not applicable)\b|` +
+		`not applicable)\b|` +
 		`^\s*(?:[-*]\s*)?(?:please\s+|todo\b|(?:run|rerun|repeat) (?:the |all |go |pytest\b|\x60))|` +
 		`^\s*(?:pending|skipped|unknown|n/?a|none|tbd|unrecorded|unavailable)\s*[.!]?$`)
 	outcomeClauses = regexp.MustCompile(`(?i)[.!?;][ \t]+|\n+|,?[ \t]+(?:but|while|although|however)[ \t]+`)
@@ -745,18 +746,12 @@ func groupSubmittedChecks(checks []verificationCheck, commands []any, outcomes a
 func concreteRecordedOutcome(value any) bool {
 	switch value := value.(type) {
 	case string:
-		if !unrecordedOutcome.MatchString(strings.TrimSpace(value)) && concreteOutcome(value) {
-			return true
+		if !unrecordedOutcome.MatchString(strings.TrimSpace(value)) {
+			return concreteOutcome(value)
 		}
-		// A summary can include an omitted check and still record a result
-		// elsewhere. Require a result in a separate clause in that case.
-		for _, clause := range outcomeClauses.Split(value, -1) {
-			if !unrecordedOutcome.MatchString(clause) && concreteOutcome(clause) &&
-				(checkResult.MatchString(clause) || cleanWorktree.MatchString(clause) || recordedTiming.MatchString(clause)) {
-				return true
-			}
-		}
-		return false
+		// An omitted check can share a summary with a recorded result.
+		// Apply the same rule to each clause so descriptive results still count.
+		return slices.ContainsFunc(outcomeClauses.Split(value, -1), recordedOutcomeClause)
 	case bool:
 		return true
 	case []any:
@@ -778,6 +773,10 @@ func concreteRecordedOutcome(value any) bool {
 		_, err := strconv.ParseFloat(pyjson.Str(value), 64)
 		return err == nil
 	}
+}
+
+func recordedOutcomeClause(value string) bool {
+	return !unrecordedOutcome.MatchString(strings.TrimSpace(value)) && concreteOutcome(value)
 }
 
 func namedOutcomes(value any) map[string]string {

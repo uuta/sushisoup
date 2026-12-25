@@ -605,6 +605,12 @@ func TestCandidateVerificationOutcomes(t *testing.T) {
 		{"summarized", `{"commands":["go build ./...","go vet ./..."],"outcomes":{"checks":"Both commands completed. Manual smoke test was not run."}}`, true},
 		{"descriptive run summary", `{"commands":["fixture check"],"outcomes":["Run 1: 42 fixtures, no results matched the failure filter."]}`, true},
 		{"summary with follow-up", `{"commands":["go test ./..."],"outcomes":["All tests passed, but smoke was not run."]}`, true},
+		{"grouped scheduled test", `{"commands":["go test ./..."],"outcomes":{"tests":"Tests are to be run."}}`, false},
+		{"grouped scheduled checks", `{"commands":["go test ./...","go vet ./..."],"outcomes":["The checks are to be run in CI."]}`, false},
+		{"grouped pending verification", `{"commands":["go test ./...","go vet ./..."],"outcomes":["Verification is still pending."]}`, false},
+		{"grouped skipped smoke", `{"commands":["fixture check","smoke test"],"outcomes":["42 fixtures matched; smoke tests were skipped."]}`, true},
+		{"grouped inapplicable smoke", `{"commands":["fixture check","browser smoke"],"outcomes":["42 fixtures matched. Browser smoke check was not applicable."]}`, true},
+		{"grouped pending with pointer", `{"commands":["go test ./...","go vet ./..."],"outcomes":["Verification is still pending. See tmp/test.log."]}`, false},
 		{"missing", `{"commands":["go test ./..."]}`, false},
 		{"pointer only", `{"commands":["go test ./..."],"outcomes":["See tmp/test.log."]}`, false},
 		{"never run", `{"commands":["go test ./..."],"outcomes":["The command was never run."]}`, false},
@@ -621,6 +627,13 @@ func TestCandidateVerificationOutcomes(t *testing.T) {
 			err = ValidateSubmissionEvidence(Object(value))
 			if (err == nil) != tc.valid || err != nil && !strings.Contains(err.Error(), "concrete outcome") {
 				t.Fatalf("ValidateSubmissionEvidence returned %v, valid=%v", err, tc.valid)
+			}
+			pr := result("open_pr")
+			pr.Set("title", "Fixture PR")
+			pr.Set("body", "Reviewers can see the verification results.")
+			_, err = Validate("pr_preparation", pr, pyjson.O("submission_evidence", value))
+			if (err == nil) != tc.valid || err != nil && !strings.Contains(err.Error(), "concrete outcome") {
+				t.Fatalf("PR preparation validation returned %v, valid=%v", err, tc.valid)
 			}
 		})
 	}
