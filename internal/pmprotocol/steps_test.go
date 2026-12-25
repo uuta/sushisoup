@@ -15,8 +15,8 @@ func result(action string) *pyjson.Object {
 func TestPRPreparationMasksMultilineNamedEvidence(t *testing.T) {
 	const command = "tool --token \"command-first\ncommand-second\" verify"
 	const safeCommand = `tool --token "[REDACTED]" verify`
-	const outcome = "Passed after API_KEY='outcome-first\noutcome-second' tool verify."
-	const safeOutcome = "Passed after API_KEY='[REDACTED]' tool verify."
+	const outcome = "Passed after bash -c \"API_KEY='outcome-first\noutcome-second' tool\" && echo \"ready\"."
+	const safeOutcome = `Passed after bash -c "API_KEY='[REDACTED]' tool" && echo "ready".`
 	for _, tc := range []struct {
 		name      string
 		evidence  *pyjson.Object
@@ -24,6 +24,8 @@ func TestPRPreparationMasksMultilineNamedEvidence(t *testing.T) {
 		bodyHas   string
 	}{
 		{"string", pyjson.O("commands", []any{command}, "outcomes", []any{outcome}),
+			strconv.Quote(safeCommand), safeCommand},
+		{"embedded query", pyjson.O("commands", []any{"tool --token \"command-first?sig=inner\\\"tail\ncommand-second\" verify"}, "outcomes", []any{outcome}),
 			strconv.Quote(safeCommand), safeCommand},
 		{"record", pyjson.O("commands", []any{pyjson.O("command", command, "outcome", outcome)}),
 			strconv.Quote(safeCommand), safeCommand},

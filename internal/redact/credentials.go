@@ -179,24 +179,24 @@ func asciiAlnum(b byte) bool {
 
 const (
 	queryShellValue = `("(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*'|\[REDACTED\]|[^\s&;,'"` + "`" + `<>()|]+)`
-	shellQuoted     = `(?:\\"(?:\\\\\\"|\\[^"]|[^"\\])*\\"|\$?"(?:\\(?s:.)|[^"\\])*"|\$'(?:\\(?s:.)|[^'\\])*'|'[^']*')`
-	shellBareChar   = `\s\\&;,'"` + "`" + `<>()|`
-	// A bare fragment may follow a quoted one. JSON closing delimiters
-	// cannot start a fragment, but can occur inside a bare value.
-	shellBare = `(?:\\\r?\n|\\[^\r\n]|[^` + shellBareChar + `}\]][^` + shellBareChar + `]*)`
-	// Prefer the closing JSON string and delimiter over a joined quote when
-	// the value is an unquoted word at the end of an embedded command.
-	shellJSONTail = `"(?:[}\]]|,[ \t]*")`
-	shellValue    = `((` + shellBare + `+)` + shellJSONTail + `|[}\]]*(?:` + shellQuoted + `|` + shellBare + `)+|[}\]]+)`
-	optionSpace   = `(?:[ \t]*(?:\\\r?\n[ \t]*)+|[ \t]+)`
+	queryName       = `[?&](?:token|secret|password|signature|sig|x-amz-credential|x-amz-signature|x-amz-security-token)=`
+	doubleQuoted    = `"(?:\\(?s:.)|[^"\\])*"`
+	singleQuoted    = `'[^']*'`
+	shellQuoted     = `(?:\\"(?:\\\\\\"|\\[^"]|[^"\\])*\\"|\$?` + doubleQuoted + `|\$'(?:\\(?s:.)|[^'\\])*'|` + singleQuoted + `)`
+	shellBare       = `(?:\\\r?\n|\\[^\r\n]|[^\s\\&;,'"` + "`" + `<>()|]+)`
+	optionSpace     = `(?:[ \t]*(?:\\\r?\n[ \t]*)+|[ \t]+)`
 )
 
 var (
 	privateKey = regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----.*?-----END (?:[A-Z]+ )*PRIVATE KEY-----`)
 	userInfo   = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s"'<>@` + "`" + `]+@`)
 	authValue  = regexp.MustCompile(`(?i)\b((?:bearer|authorization[ \t]*:[ \t]*(?:basic|token))[ \t]+)[a-z0-9._~+\-/=]+`)
-	assignment = regexp.MustCompile(`(?i)(\b(?:[a-z0-9]+[_-])*(?:token|secret|password|pgpassword|mysql_pwd|passwd|api[_-]?key|private[_-]?key)(?:[_-][a-z0-9]+)*["']?(?:\*\*|__)?[ \t]*[:=](?:\*\*|__)?[ \t]*|\B--(?:token|secret|password|passwd|api-key|private-key)` + optionSpace + `)` + shellValue)
-	queryValue = regexp.MustCompile(`(?i)([?&](?:token|secret|password|signature|sig|x-amz-credential|x-amz-signature|x-amz-security-token)=)` + queryShellValue)
+	assignment = regexp.MustCompile(`(?i)\b(?:[a-z0-9]+[_-])*(?:token|secret|password|pgpassword|mysql_pwd|passwd|api[_-]?key|private[_-]?key)(?:[_-][a-z0-9]+)*["']?(?:\*\*|__)?[ \t]*[:=](?:\*\*|__)?[ \t]*|\B--(?:token|secret|password|passwd|api-key|private-key)` + optionSpace)
+	queryValue = regexp.MustCompile(`(?i)(` + queryName + `)` + queryShellValue)
+	queryField = regexp.MustCompile(`(?i)^` + queryName + `$`)
+	jsonKeyEnd = regexp.MustCompile(`"[ \t]*:[ \t]*$`)
+	quoteSpans = regexp.MustCompile(`\\(?s:.)|[\pL\pN_]'|` + doubleQuoted + `|` + singleQuoted)
+	shellValue = regexp.MustCompile(`^(?:` + shellQuoted + `|` + shellBare + `)+`)
 	wholeQuote = regexp.MustCompile(`^` + shellQuoted + `$`)
 	variable   = regexp.MustCompile(`^\$(?:[a-zA-Z_][a-zA-Z_0-9]*|\{[a-zA-Z_][a-zA-Z_0-9]*\})$`)
 )
@@ -208,36 +208,77 @@ func Credentials(s string) string {
 	s = privateKey.ReplaceAllString(s, masked)
 	s = userInfo.ReplaceAllString(s, "${1}"+masked+"@")
 	s = authValue.ReplaceAllString(s, "${1}"+masked)
-	s = maskValues(s, queryValue)
-	s = maskValues(s, assignment)
+	s = maskValues(s)
+	s = maskQueryValues(s)
 	return KnownTokens(s)
 }
 
-func maskValues(s string, pattern *regexp.Regexp) string {
-	return pattern.ReplaceAllStringFunc(s, func(match string) string {
-		parts := pattern.FindStringSubmatch(match)
-		value := parts[2]
-		if len(parts) > 3 && parts[3] != "" {
-			value = parts[3]
+func maskValues(s string) string {
+	fields := assignment.FindAllStringIndex(s, -1)
+	if len(fields) == 0 {
+		return s
+	}
+	quotes := quoteSpans.FindAllStringIndex(s, -1)
+	var out strings.Builder
+	end := 0
+	for _, field := range fields {
+		start, valueStart := field[0], field[1]
+		if start < end || start > 0 && queryField.MatchString(s[start-1:valueStart]) {
+			continue
 		}
-		tail := match[len(parts[1])+len(value):]
-		open, close := 0, 0
-		if wholeQuote.MatchString(value) {
-			open, close = 1, 1
-			switch value[0] {
-			case '$':
-				open = 2
-			case '\\':
-				open, close = 2, 2
+		for len(quotes) > 0 && quotes[0][1] <= valueStart {
+			quotes = quotes[1:]
+		}
+		limit := len(s)
+		if len(quotes) > 0 {
+			open, close := quotes[0][0], quotes[0][1]
+			switch {
+			case open < start && (s[open] == '"' || s[open] == '\''):
+				// The named option is inside a quoted command or JSON string.
+				limit = close - 1
+			case open == valueStart && s[open] == '"' && jsonKeyEnd.MatchString(s[start:valueStart]):
+				limit = close
 			}
 		}
-		reference := value[open : len(value)-close]
-		if pattern == queryValue {
-			reference = strings.Trim(reference, "\"'")
+		value := shellValue.FindString(s[valueStart:limit])
+		if value == "" {
+			continue
 		}
-		if variable.MatchString(reference) {
+		out.WriteString(s[end:valueStart])
+		out.WriteString(maskShellValue(value))
+		end = valueStart + len(value)
+	}
+	out.WriteString(s[end:])
+	return out.String()
+}
+
+func maskShellValue(value string) string {
+	open, close := 0, 0
+	if wholeQuote.MatchString(value) {
+		open, close = 1, 1
+		switch value[0] {
+		case '$':
+			open = 2
+		case '\\':
+			open, close = 2, 2
+		}
+	}
+	if value[:open] != "$'" && variable.MatchString(value[open:len(value)-close]) {
+		return value
+	}
+	return value[:open] + masked + value[len(value)-close:]
+}
+
+func maskQueryValues(s string) string {
+	return queryValue.ReplaceAllStringFunc(s, func(match string) string {
+		parts := queryValue.FindStringSubmatch(match)
+		value := parts[2]
+		if variable.MatchString(strings.Trim(value, "\"'")) {
 			return match
 		}
-		return parts[1] + value[:open] + masked + value[len(value)-close:] + tail
+		if value[0] == '"' || value[0] == '\'' {
+			return parts[1] + value[:1] + masked + value[:1]
+		}
+		return parts[1] + masked
 	})
 }
