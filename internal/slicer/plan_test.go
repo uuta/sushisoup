@@ -39,6 +39,10 @@ func TestContractValidation(t *testing.T) {
 	checkout, err := os.OpenRoot(t.TempDir())
 	require.NoError(t, err)
 	defer checkout.Close()
+	for _, name := range []string{"docs/sushisoup.md", "app/db/README.md"} {
+		require.NoError(t, checkout.MkdirAll(filepath.Dir(name), 0700))
+		require.NoError(t, checkout.WriteFile(name, nil, 0600))
+	}
 	for _, tc := range []struct {
 		name string
 		edit func(*contract)
@@ -154,6 +158,7 @@ func TestSliceVerification(t *testing.T) {
 	require.NoError(t, err)
 	defer checkout.Close()
 	require.NoError(t, checkout.WriteFile("LICENSE", nil, 0600))
+	require.NoError(t, checkout.WriteFile("README.md", nil, 0600))
 	for _, tc := range []struct {
 		check  string
 		accept bool
@@ -165,6 +170,19 @@ func TestSliceVerification(t *testing.T) {
 		{"Read the Release section in README.md and confirm the changelog link targets https://keepachangelog.com.", true},
 		{"rg -n 'https://example.com' docs", true},
 		{"git ls-files", true},
+		{"go test", true},
+		{"Inspect the new cmd/run.go", true},
+		{"confirm that the release is ready", false},
+		{"see `tmp/result.log`", false},
+		{"see nonexistent/check.log", false},
+		{"run ``curl https://example.com/help``", false},
+		{"Review README.md for #24 and run ``curl https://example.com/help``", false},
+		{"run ``go test ./...``", true},
+		{"run ``curl -f 'http://localhost:3000/health'``", true},
+		{"run ``curl -f 'https://example.com/help'``", false},
+		{"Run '``curl https://example.com/help``' then `go test ./...`.", false},
+		{"go test ./... # reproduce the `GitHub Actions` job locally", true},
+		{"rg -n 'example `curl https://example.com/help`' docs", true},
 		{"Inspect LICENSE", true},
 		{"curl --max-time 3 http://localhost:3000/health", true},
 		{"curl -m3 --connect-timeout=2 http://localhost:3000/health", true},
@@ -200,9 +218,13 @@ func TestSliceVerification(t *testing.T) {
 		{"timeout 5 curl --proxy https://example.com http://localhost:3000/health", false},
 		{"http_proxy=http://example.com:3128 curl --noproxy '' http://localhost:3000/health", false},
 		{"http_proxy=http://localhost:3128 curl --noproxy '' http://localhost:3000/health", true},
+		{"export http_proxy=http://example.com:3128; curl --noproxy '' http://localhost:3000/health", false},
+		{"export http_proxy=http://example.com:3128 && curl --noproxy '' http://localhost:3000/health", false},
+		{"export http_proxy=http://localhost:3128; curl --noproxy '' http://localhost:3000/health", true},
 		{"env https_proxy=http://example.com:3128 curl --noproxy '' https://localhost:3000/health", false},
 		{`HTTPS_PROXY=http://example.com:3128 sh -c 'curl --noproxy "" https://localhost:3000/health'`, false},
 		{"rg -n 'http_proxy=http://example.com:3128' docs", true},
+		{"export http_proxy=http://example.com:3128; export http_proxy=; curl http://localhost:3000/health", true},
 		{"curl --data '--proxy=https://example.com' http://localhost:3000/health", true},
 		{"command curl -fsSxhttps://example.com http://localhost:3000/health", false},
 		{"sh -c 'gh run view --exit-status'", false},

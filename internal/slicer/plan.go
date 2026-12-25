@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -67,55 +68,66 @@ var hostedCheck = regexp.MustCompile(`(?i)\b(?:github actions|github checks?|hos
 var ciVariable = regexp.MustCompile(`(?i)\$\{?(?:[A-Z0-9_]*CI(?:_|[A-Z0-9_]*(?:URL|HOST|TOKEN))|[A-Z0-9_]*(?:PIPELINE|WORKFLOW|BUILD)_(?:URL|HOST|TOKEN))`)
 var tmpEvidence = regexp.MustCompile(`^(?:\./|/)?tmp(?:/|$)`)
 var codeSpans = regexp.MustCompile("\x60+([^\x60]+)\x60+")
-var commandWord = regexp.MustCompile(`^(?:[\w./-]+/)?[a-z_][\w+-]*$`)
 
-func validVerification(text string, checkout *os.Root) bool {
-	if vagueTarget.MatchString(strings.TrimSpace(text)) {
-		return false
-	}
-	local, blocked := shellCheck(text, false)
-	if !blocked && (!local || hostedCheck.MatchString(text) && codeSpans.MatchString(text)) {
-		local = false
-		for _, span := range codeSpans.FindAllStringSubmatch(text, -1) {
-			ok, bad := shellCheck(span[1], false)
+// Command options, task subcommands and explicit executable paths are PATH-independent.
+var concreteCLI = regexp.MustCompile(`^(?:\./[^\x00]+|git\x00ls-files(?:\x00|$)|(?:[\w./-]+/)?[a-z_][\w+-]*\x00(?:run\x00|test(?:\x00|$)|(?:[^\x00]*\x00)*--?[\w-]))`)
+
+func validVerification(text string, checkout *os.Root, touched []string) bool {
+	markdown := []byte(text)
+	shellLocal, blocked := shellCheck(text, false, markdown)
+	local := shellLocal
+	for _, span := range codeSpans.FindAllStringSubmatchIndex(text, -1) {
+		if !shellLocal || markdown[span[0]] != 0 {
+			ok, bad := shellCheck(text[span[2]:span[3]], false, nil)
 			local, blocked = local || ok, blocked || bad
 		}
 	}
-	return !blocked && (local || !hostedCheck.MatchString(text) && !ciVariable.MatchString(text) && slices.ContainsFunc(strings.Fields(text), func(word string) bool {
-		name := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(strings.Trim(word, "`'\"()[]<>,:;!?"), "./"), "."), "/")
+	return !blocked && !vagueTarget.MatchString(strings.TrimSpace(text)) && (local || !hostedCheck.MatchString(text) && !ciVariable.MatchString(text) && slices.ContainsFunc(strings.Fields(text), func(word string) bool {
+		name := strings.TrimRight(strings.TrimPrefix(strings.Trim(word, "`'\"()[]<>,:;!?"), "./"), "./")
 		_, err := checkout.Stat(name)
-		return validPath(name) && !tmpEvidence.MatchString(name) && (strings.ContainsAny(name, "/.") || err == nil)
+		return validPath(name) && !tmpEvidence.MatchString(name) && (err == nil || slices.Contains(touched, name))
 	}))
 }
 
-// The shell AST visits substitutions and expansions without interpreting quoted search data.
-func shellCheck(text string, remoteProxy bool) (local, blocked bool) {
-	tree, err := syntax.NewParser().Parse(strings.NewReader(text), "")
+// Parse shell syntax without running commands. Hide shell comments and quoted
+// data from the Markdown span scan when the item is a standalone shell check.
+func shellCheck(text string, remoteProxy bool, markdown []byte) (local, blocked bool) {
+	tree, err := syntax.NewParser(syntax.KeepComments(markdown != nil)).Parse(strings.NewReader(text), "")
 	if err != nil {
 		return
 	}
 	cfg := &expand.Config{Env: expand.FuncEnviron(func(string) string { return "$unknown" })}
+	exports := map[string]string{}
 	syntax.Walk(tree, func(node syntax.Node) bool {
 		switch n := node.(type) {
+		case *syntax.Comment, *syntax.SglQuoted, *syntax.DblQuoted:
+			if _, comment := n.(*syntax.Comment); markdown != nil && (comment || local) {
+				clear(markdown[n.Pos().Offset():n.End().Offset()])
+			}
 		case *syntax.ParamExp:
 			blocked = blocked || ciVariable.MatchString("$"+n.Param.Value)
 		case *syntax.Stmt:
-			call, ok := n.Cmd.(*syntax.CallExpr)
-			if !ok {
-				break
+			switch call := n.Cmd.(type) {
+			case *syntax.DeclClause:
+				for _, a := range call.Args {
+					if call.Variant.Value == "export" && a.Name != nil && !a.Naked {
+						exports[a.Name.Value] = a.Name.Value + "=" + literal(cfg, a.Value)
+					}
+				}
+			case *syntax.CallExpr:
+				args := slices.Collect(maps.Values(exports))
+				for _, a := range call.Assigns {
+					args = append(args, a.Name.Value+"="+literal(cfg, a.Value))
+				}
+				for _, word := range call.Args {
+					args = append(args, literal(cfg, word))
+				}
+				command, bad := invocation(strings.Join(args, "\x00"), remoteProxy)
+				temporary := slices.ContainsFunc(args, tmpEvidence.MatchString) || slices.ContainsFunc(n.Redirs, func(r *syntax.Redirect) bool {
+					return r.Op == syntax.RdrIn && tmpEvidence.MatchString(literal(cfg, r.Word))
+				})
+				local, blocked = local || command && !temporary, blocked || bad
 			}
-			args := make([]string, 0, len(call.Assigns)+len(call.Args))
-			for _, a := range call.Assigns {
-				args = append(args, a.Name.Value+"="+literal(cfg, a.Value))
-			}
-			for _, word := range call.Args {
-				args = append(args, literal(cfg, word))
-			}
-			command, bad := invocation(strings.Join(args, "\x00"), remoteProxy)
-			temporary := slices.ContainsFunc(args, tmpEvidence.MatchString) || slices.ContainsFunc(n.Redirs, func(r *syntax.Redirect) bool {
-				return r.Op == syntax.RdrIn && tmpEvidence.MatchString(literal(cfg, r.Word))
-			})
-			local, blocked = local || command && !temporary, blocked || bad
 		}
 		return !blocked
 	})
@@ -142,17 +154,15 @@ func invocation(argv string, remoteProxy bool) (bool, bool) {
 	}
 	command, args, _ := strings.Cut(argv, "\x00")
 	name := path.Base(command)
-	argv = name + "\x00" + args
+	normalized := name + "\x00" + args
 	switch name {
 	case "curl", "wget", "httpie", "http", "https", "fetch", "nc", "ncat", "ssh", "scp", "sftp":
 		return true, remoteProxy || !localNetwork(name, args)
 	}
-	if payload := shellPayload.FindStringSubmatch(argv); payload != nil {
-		return shellCheck(payload[1], remoteProxy)
+	if payload := shellPayload.FindStringSubmatch(normalized); payload != nil {
+		return shellCheck(payload[1], remoteProxy, nil)
 	}
-	// Spaces inside argv words are data. Only join across argument boundaries.
-	plain := strings.NewReplacer(" ", "\x01", "\x00", " ").Replace(argv)
-	return (commandWord.MatchString(command) || strings.HasPrefix(command, "./") && args != "") && !hostedCheck.MatchString(plain), hostedCommand.MatchString(argv)
+	return concreteCLI.MatchString(argv), hostedCommand.MatchString(normalized)
 }
 
 // Both option scans use NUL separators to preserve argv boundaries.
@@ -259,7 +269,7 @@ func validateContract(c contract, object *pyjson.Object, checkout *os.Root) erro
 			return fmt.Errorf("%s must contain non-empty strings without terminal controls", list.name)
 		}
 	}
-	if slices.ContainsFunc(c.RequiredVerification, func(text string) bool { return !validVerification(text, checkout) }) {
+	if slices.ContainsFunc(c.RequiredVerification, func(text string) bool { return !validVerification(text, checkout, c.TouchedPaths) }) {
 		return fmt.Errorf("required_verification must identify concrete local commands or observable worktree checks")
 	}
 	if !implementation(c) {
