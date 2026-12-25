@@ -143,7 +143,7 @@ var shellAssignment = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z_0-9]*=`)
 // A command can start a shell segment or follow an introduction in evidence
 // prose. Ordinary operands do not move the scanner back to command position.
 type curlCommandPosition struct {
-	canStart, shellOptions bool
+	canStart, shellOptions, outcomeProse bool
 }
 
 func (p *curlCommandPosition) advance(word string) {
@@ -153,15 +153,24 @@ func (p *curlCommandPosition) advance(word string) {
 	case strings.HasPrefix(word, "-"):
 		p.shellOptions = true
 	}
-	p.canStart = !p.shellOptions && introducesCommand(word)
+	word = strings.ToLower(word)
+	switch word {
+	case "check", "outcome", "result", "status", "passed", "succeeded", "completed", "failed":
+		p.outcomeProse = true
+	}
+	p.canStart = !p.shellOptions && introducesCommand(word, p.outcomeProse || p.canStart)
 }
 
-func introducesCommand(word string) bool {
+func introducesCommand(word string, prose bool) bool {
 	if strings.HasSuffix(word, ":") {
 		return true
 	}
-	switch strings.ToLower(word) {
-	case "after", "before", "using", "via", "with", "ran", "running", "executed", "invoked", "tested", "checked", "verified":
+	switch word {
+	case "from", "with":
+		// These prepositions can be ordinary operands, as in
+		// sort with curl -u a:b. Require an outcome or an introduction.
+		return prose
+	case "after", "before", "using", "via", "ran", "running", "executed", "invoked", "tested", "checked", "verified":
 		return true
 	}
 	return false
@@ -261,6 +270,14 @@ type curlSourceByte struct {
 	literal          bool
 }
 
+// Undo the enclosing prose quotation's escapes before reading shell syntax.
+func curlByte(s string, i int, outer byte) (byte, int) {
+	if outer == '"' && s[i] == '\\' && i+1 < len(s) && (s[i+1] == '"' || s[i+1] == '\\') {
+		return s[i+1], 2
+	}
+	return s[i], 1
+}
+
 // Read a word and map its decoded bytes back to the source. The caller can
 // replace a password without changing the username, quoting or other words.
 func curlWord(s string, start int, active bool, outer byte) (string, []curlSourceByte, int) {
@@ -270,32 +287,34 @@ func curlWord(s string, start int, active bool, outer byte) (string, []curlSourc
 	part := 0
 	i := start
 	for i < len(s) {
-		b := s[i]
+		b, width := curlByte(s, i, outer)
 		switch {
-		case quote == 0 && (outer != 0 && b == outer || strings.IndexByte(curlWordBreak, b) >= 0), !active && (b == '\r' || b == '\n'):
+		case quote == 0 && (outer != 0 && b == outer && width == 1 || strings.IndexByte(curlWordBreak, b) >= 0), !active && (b == '\r' || b == '\n'):
 			return word.String(), source, i
 		case quote != 0 && b == quote:
 			quote = 0
 			part++
-			i++
+			i += width
 		case quote == 0 && (b == '\'' || b == '"') && (active || i == start || s[i-1] == '='):
 			quote = b
 			part++
-			i++
+			i += width
 		default:
 			from := i
-			if b == '\\' && i+1 < len(s) && (quote == 0 || quote == '"' && strings.IndexByte("$`\"\\\n", s[i+1]) >= 0) {
-				i++
-				b = s[i]
-				if b == '\n' {
-					i++
-					continue
+			escaped := false
+			i += width
+			if b == '\\' && i < len(s) {
+				next, nextWidth := curlByte(s, i, outer)
+				if quote == 0 || quote == '"' && strings.IndexByte("$`\"\\\n", next) >= 0 {
+					b, i, escaped = next, i+nextWidth, true
 				}
 			}
+			if escaped && b == '\n' {
+				continue
+			}
 			word.WriteByte(b)
-			i++
 			if active {
-				source = append(source, curlSourceByte{start: from, end: i, part: part, literal: quote == '\'' || i-from > 1})
+				source = append(source, curlSourceByte{start: from, end: i, part: part, literal: quote == '\'' || escaped})
 			}
 		}
 	}

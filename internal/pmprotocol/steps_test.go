@@ -1,6 +1,7 @@
 package pmprotocol
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -80,6 +81,49 @@ func TestPRPreparationMasksCurlEvidence(t *testing.T) {
 				if !strings.Contains(body, want) {
 					t.Errorf("body missing %q:\n%s", want, body)
 				}
+			}
+		})
+	}
+}
+
+func TestPRPreparationPreservesCurlEvidenceBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, published, forbidden string
+		outcome                            bool
+	}{
+		{"prose from curl",
+			"Smoke check succeeded with status 0 from curl -u bob:outcome-fixture https://x.dev/a",
+			"Smoke check succeeded with status 0 from curl -u bob:[REDACTED] https://x.dev/a", "outcome-fixture", true},
+		{"sort operands", "sort with curl -u a:b", "sort with curl -u a:b", "a:[REDACTED]", false},
+		{"escaped argument quotes",
+			`Passed after "curl -u \"bob:first-fixture second-fixture\" https://x.dev/a"`,
+			`Passed after "curl -u \"bob:[REDACTED]\" https://x.dev/a"`, "second-fixture", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			command, outcome := tc.source, "exit 0"
+			line := "Command: " + tc.published
+			if tc.outcome {
+				command, outcome = "fixture-check --local", tc.source
+				line = "Outcome: " + tc.published
+			}
+			input := pyjson.O("submission_evidence", pyjson.O("commands", []any{command}, "outcomes", []any{outcome}))
+			prompt, err := Prompt("pr_preparation", input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(prompt, strconv.Quote(tc.published)) || strings.Contains(prompt, tc.forbidden) {
+				t.Fatal("prompt did not preserve the expected evidence")
+			}
+			value := result("open_pr")
+			value.Set("title", "Fixture")
+			value.Set("body", "The fixture completed.")
+			validated, err := Validate("pr_preparation", value, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := Text(validated, "body")
+			if !strings.Contains(body, line+"\n") || strings.Contains(body, tc.forbidden) {
+				t.Fatalf("drawer did not preserve the expected evidence: %q", body)
 			}
 		})
 	}
