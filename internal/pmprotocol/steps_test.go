@@ -12,6 +12,60 @@ func result(action string) *pyjson.Object {
 	return pyjson.O("action", action, "summary", "Fixture", "instructions", nil, "title", nil, "body", nil, "human_attention_reason", nil)
 }
 
+func TestPRPreparationMasksMultilineNamedEvidence(t *testing.T) {
+	const command = "tool --token \"command-first\ncommand-second\" verify"
+	const safeCommand = `tool --token "[REDACTED]" verify`
+	const outcome = "Passed after API_KEY='outcome-first\noutcome-second' tool verify."
+	const safeOutcome = "Passed after API_KEY='[REDACTED]' tool verify."
+	for _, tc := range []struct {
+		name      string
+		evidence  *pyjson.Object
+		promptHas string
+		bodyHas   string
+	}{
+		{"string", pyjson.O("commands", []any{command}, "outcomes", []any{outcome}),
+			strconv.Quote(safeCommand), safeCommand},
+		{"record", pyjson.O("commands", []any{pyjson.O("command", command, "outcome", outcome)}),
+			strconv.Quote(safeCommand), safeCommand},
+		{"argv", pyjson.O("commands", []any{[]any{"tool", "--token", "command-first\ncommand-second", "verify"}}, "outcomes", []any{outcome}),
+			`["tool", "--token", "[REDACTED]", "verify"]`, "tool --token '[REDACTED]' verify"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := pyjson.O("submission_evidence", tc.evidence)
+			for _, step := range []string{"pr_preparation", "fix_handoff"} {
+				prompt, err := Prompt(step, input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(prompt, tc.promptHas) || !strings.Contains(prompt, strconv.Quote(safeOutcome)) {
+					t.Errorf("%s prompt missing masked evidence", step)
+				}
+				for _, fragment := range []string{"command-first", "command-second", "outcome-first", "outcome-second"} {
+					if strings.Contains(prompt, fragment) {
+						t.Errorf("%s prompt exposed %q", step, fragment)
+					}
+				}
+			}
+			value := result("open_pr")
+			value.Set("title", "Protect verification evidence")
+			value.Set("body", "The fixture completed.")
+			validated, err := Validate("pr_preparation", value, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := Text(validated, "body")
+			if !strings.Contains(body, "Command: "+tc.bodyHas+"\nOutcome: "+safeOutcome+"\n") {
+				t.Errorf("PR body missing masked evidence: %q", body)
+			}
+			for _, fragment := range []string{"command-first", "command-second", "outcome-first", "outcome-second"} {
+				if strings.Contains(body, fragment) {
+					t.Errorf("PR body exposed %q", fragment)
+				}
+			}
+		})
+	}
+}
+
 func TestPRPreparationMasksCurlEvidence(t *testing.T) {
 	const outcome = `Smoke check passed after "curl -u bob:outcome-fixture https://x.dev/a"`
 	const safeOutcome = `Smoke check passed after "curl -u bob:[REDACTED] https://x.dev/a"`
