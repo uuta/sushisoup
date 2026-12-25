@@ -66,16 +66,22 @@ var codeSpans = regexp.MustCompile("\x60+([^\x60]+)\x60+")
 var fileOrPath = regexp.MustCompile(`/|\b[\w-]+\.[\w-]+\b|\b[A-Z][A-Z0-9_-]+\b`)
 var concreteCommand = regexp.MustCompile(`^(?:(?:make|pytest|rspec|rubocop|ruff|golangci-lint|shellcheck|eslint|prettier)(?:\s|$)|git\s+ls-files(?:\s|$)|[\w.+-]+\s+(?:(?:tests?|build|lint|check|typecheck|vet|run|exec|diff|status|verify|format|fmt|validate|check-format)(?:\s|$)|(?:\S+\s+)*--?[\w-]))`)
 
-func validVerification(text string) bool {
-	text = strings.TrimSpace(text)
-	spans := codeSpans.FindAllStringSubmatch(text, -1)
-	if vagueTarget.MatchString(text) || len(spans) == 0 && !fileOrPath.MatchString(text) && !concreteCommand.MatchString(text) {
-		return false
-	}
+func validVerification(items []string) bool {
 	mentionsDependency := func(s string) bool {
 		return hostedCheck.MatchString(s) || ciVariable.MatchString(s) || tmpEvidence.MatchString(s)
 	}
-	return !mentionsDependency(text) || slices.ContainsFunc(spans, func(span []string) bool { return !mentionsDependency(span[1]) })
+	hasConcreteCheck := false
+	for _, item := range items {
+		text := strings.TrimSpace(item)
+		spans := codeSpans.FindAllStringSubmatch(text, -1)
+		if vagueTarget.MatchString(text) || mentionsDependency(text) && !slices.ContainsFunc(spans, func(span []string) bool {
+			return !mentionsDependency(span[1])
+		}) {
+			return false
+		}
+		hasConcreteCheck = hasConcreteCheck || len(spans) > 0 || fileOrPath.MatchString(text) || concreteCommand.MatchString(text)
+	}
+	return hasConcreteCheck
 }
 
 func implementation(c contract) bool {
@@ -147,7 +153,7 @@ func validateContract(c contract, object *pyjson.Object) error {
 			return fmt.Errorf("%s must contain non-empty strings without terminal controls", list.name)
 		}
 	}
-	if slices.ContainsFunc(c.RequiredVerification, func(text string) bool { return !validVerification(text) }) {
+	if !validVerification(c.RequiredVerification) {
 		return fmt.Errorf("required_verification must identify concrete local commands or observable worktree checks")
 	}
 	if !implementation(c) {

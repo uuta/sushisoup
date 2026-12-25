@@ -164,7 +164,37 @@ func TestSliceVerification(t *testing.T) {
 		{"run ``curl https://example.com/help``", true},
 	} {
 		t.Run(tc.check, func(t *testing.T) {
-			require.Equal(t, tc.accept, validVerification(tc.check))
+			require.Equal(t, tc.accept, validVerification([]string{tc.check}))
+		})
+	}
+}
+
+func TestSliceVerificationList(t *testing.T) {
+	const manual = "With Dark selected, flip the emulated system preference and confirm the page stays dark. Select Light while the system is dark and confirm that Light applies immediately."
+	const command = "go test ./..."
+	checkout, err := os.OpenRoot(t.TempDir())
+	require.NoError(t, err)
+	defer checkout.Close()
+	for _, tc := range []struct {
+		name   string
+		checks []string
+		accept bool
+	}{
+		{"manual check alongside a command", []string{manual, command}, true},
+		{"manual check alone", []string{manual}, false},
+		{"vague despite a command", []string{command, "Verify everything works"}, false},
+		{"hosted CI despite a command", []string{command, "GitHub Actions is green"}, false},
+		{"temporary evidence despite a command", []string{command, "See tmp/result.log"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := fixtureContract()
+			c.RequiredVerification = tc.checks
+			_, err := validateFixture(t, checkout, 3, c)
+			if tc.accept {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "required_verification")
+			}
 		})
 	}
 }
