@@ -4,6 +4,7 @@ package redact
 import (
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -105,15 +106,12 @@ func maskCurlArgs(args []string, replace func(arg, colon int)) {
 // an attached value, even when they contain u or U.
 func curlOptionValue(arg string) (start int, auth bool) {
 	if strings.HasPrefix(arg, "--") {
-		key, _, attached := strings.Cut(arg, "=")
-		switch key {
-		case "--user", "--proxy-user":
-			if attached {
-				return len(key) + 1, true
-			}
-			return len(key), true
+		key, value, _ := strings.Cut(arg[2:], "=")
+		key = strings.TrimPrefix(key, "expand-")
+		if !slices.Contains(curlLongOptionsWithValue, key) {
+			return 0, false
 		}
-		return 0, false
+		return len(arg) - len(value), key == "user" || key == "proxy-user"
 	}
 	if strings.HasPrefix(arg, "-") {
 		const takesValue = "AbcCdDEeFhHKmoPQrtTuUXxyYzw"
@@ -126,11 +124,52 @@ func curlOptionValue(arg string) (start int, auth bool) {
 	return 0, false
 }
 
-// Split evidence into shell words and command boundaries without reformatting
-// it. Backticks also delimit inline Markdown commands in reviewer prose.
-const curlBoundary = "\r\n&;|()<>`"
+// The string, file, number and duration operands in curl's tool_getparam.c
+// option table, including older names. Evidence may come from another host,
+// so this must not consult the locally installed curl at runtime.
+var curlLongOptionsWithValue = strings.Fields(`
+abstract-unix-socket alt-svc aws-sigv4 cacert capath cert cert-type ciphers config
+connect-timeout connect-to continue-at cookie cookie-jar create-file-mode crlfile curves data
+data-ascii data-binary data-raw data-urlencode delegation dns-interface dns-ipv4-addr
+dns-ipv6-addr dns-servers doh-url dump-header ech egd-file engine etag-compare etag-save
+expect100-timeout form form-string ftp-account ftp-alternative-to-user ftp-method ftp-port
+ftp-ssl-ccc-mode happy-eyeballs-timeout-ms haproxy-clientip header help hostpubmd5
+hostpubsha256 hsts httpsig-algo httpsig-headers httpsig-key httpsig-keyid interface ip-tos
+ipfs-gateway json keepalive-cnt keepalive-time key key-type knownhosts krb krb4 libcurl
+limit-rate local-port login-options mail-auth mail-from mail-rcpt max-filesize max-redirs
+max-time netrc-file noproxy oauth2-bearer output output-dir parallel-max parallel-max-host
+pass pinnedpubkey preproxy proto proto-default proto-redir proxy proxy-cacert proxy-capath
+proxy-cert proxy-cert-type proxy-ciphers proxy-crlfile proxy-header proxy-key proxy-key-type
+proxy-pass proxy-pinnedpubkey proxy-service-name proxy-tls13-ciphers proxy-tlsauthtype
+proxy-tlspassword proxy-tlsuser proxy-user proxy1.0 pubkey quote random-file range rate
+referer request request-target resolve retry retry-delay retry-max-time sasl-authzid
+service-name sigalgs socks4 socks4a socks5 socks5-gssapi-service socks5-hostname speed-limit
+speed-time ssl-sessions stderr telnet-option tftp-blksize time-cond tls-max tls13-ciphers
+tlsauthtype tlspassword tlsuser trace trace-ascii trace-config unix-socket upload-file
+upload-flags url url-query user user-agent variable vlan-priority write-out
+`)
 
-var curlShellToken = regexp.MustCompile(`(?:\\(?:\r?\n|[^\r\n])|"(?:[^"\\\r\n]|\\(?:\r?\n|[^\r\n]))*"|'[^'\r\n]*'|[^\s\\"'` + curlBoundary + `])+|[` + curlBoundary + `]`)
+// Backticks delimit Markdown commands. Within a curl invocation, quoted
+// arguments can span lines and shell redirections consume a separate word.
+const (
+	curlBoundary       = "\r\n&;|()`"
+	curlRedirect       = `&>>?|[0-9]*(?:<<<|<<-?|<>|>>|>\||>&|<&|[<>])`
+	curlWord           = `\\(?:\r?\n|[^\r\n])|[^\s\\"'<>` + curlBoundary + `]`
+	curlEvidencePrefix = `^[ \t]*(?:[-*>][ \t]+)?(?:[\w-]+:[ \t]+)*`
+	curlWrapper        = `(?:rtk[ \t]+proxy[ \t]+)?`
+)
+
+var (
+	curlShellToken = regexp.MustCompile(`(</?[a-zA-Z][a-zA-Z0-9-]*>|` + curlRedirect + `|[` + curlBoundary + `])|(?:` + curlWord + `|"(?:[^"\\\r\n]|\\(?:\r?\n|[^\r\n]))*"|'[^'\r\n]*')+`)
+	curlArgToken   = regexp.MustCompile(`(` + curlRedirect + `|[` + curlBoundary + `])|(?:` + curlWord + `|"(?:[^"\\]|\\[\s\S])*"|'[^']*')+`)
+	curlLead       = regexp.MustCompile(curlEvidencePrefix + curlWrapper + `$`)
+	// Skip reporting prose before lexing the command: a prose apostrophe
+	// must not consume the opening quote of a password later on the line.
+	curlProseCommand = regexp.MustCompile(`(?i)` + curlEvidencePrefix + `(?:(?:i|we|reviewer)[ \t]+)?` +
+		`(?:(?:ran|executed|tested|checked|invoked|verified)(?:[ \t]+(?:[^` + curlBoundary + `]*?[ \t]+)?(?:after|with|using|via))?[ \t]+|` +
+		`(?:exit|exited|passed|failed|succeeded|completed)\b[^` + curlBoundary + `]*?[ \t]+(?:after|with|using|via)[ \t]+)` +
+		curlWrapper + `((?:[^\s"'<>` + curlBoundary + `]+/)?curl|'curl'|"curl")(?:[ \t<>]|\\\r?\n|$)`)
+)
 
 type shellByte struct {
 	offset int
@@ -141,7 +180,6 @@ func maskCurlCommands(s string) string {
 	if !strings.Contains(s, "curl") {
 		return s
 	}
-	tokens := curlShellToken.FindAllStringIndex(s, -1)
 	var out strings.Builder
 	var args []string
 	var spans [][]int
@@ -174,27 +212,49 @@ func maskCurlCommands(s string) string {
 		})
 		args, spans = args[:0], spans[:0]
 	}
-	for _, span := range tokens {
-		raw := s[span[0]:span[1]]
-		if len(raw) == 1 && strings.Contains(curlBoundary, raw) {
-			flush()
+	segment, skipTarget := 0, false
+	for offset := 0; offset < len(s); {
+		if offset == segment {
+			if prose := curlProseCommand.FindStringSubmatchIndex(s[offset:]); prose != nil {
+				offset += prose[2]
+				segment = offset
+			}
+		}
+		lexer := curlShellToken
+		if len(args) > 0 {
+			lexer = curlArgToken
+		}
+		match := lexer.FindStringSubmatchIndex(s[offset:])
+		if match == nil {
+			break
+		}
+		start, stop := offset+match[0], offset+match[1]
+		offset = stop
+		raw := s[start:stop]
+		if match[2] >= 0 {
+			tag := raw[0] == '<' && len(raw) > 2 && strings.HasSuffix(raw, ">")
+			blockquote := raw == ">" && strings.TrimSpace(s[segment:start]) == "" && stop < len(s) && s[stop] == ' '
+			if tag || blockquote || !strings.ContainsAny(raw, "<>") {
+				flush()
+				segment, skipTarget = stop, false
+				continue
+			}
+			skipTarget = true
+			continue
+		}
+		if raw == "\\\n" || raw == "\\\r\n" {
+			continue
+		}
+		if skipTarget {
+			skipTarget = false
 			continue
 		}
 		arg, _ := shellWord(raw)
-		if arg == "" && (raw == "\\\n" || raw == "\\\r\n") {
+		if len(args) == 0 && (path.Base(arg) != "curl" || !curlLead.MatchString(s[segment:start])) {
 			continue
 		}
-		if len(args) == 0 {
-			switch strings.ToLower(arg) {
-			case "-", "*", "i", "we", "reviewer", "ran", "executed", "tested", "checked", "invoked", "verified":
-				continue
-			}
-			if strings.HasSuffix(arg, ":") {
-				continue
-			}
-		}
 		args = append(args, arg)
-		spans = append(spans, span)
+		spans = append(spans, []int{start, stop})
 	}
 	flush()
 	out.WriteString(s[end:])

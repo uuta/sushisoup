@@ -374,19 +374,20 @@ func TestPRPreparationCurlCredentials(t *testing.T) {
 		entry       any
 		safeCommand string
 	}{
-		{"string", "curl --user bob:fixture-command-secret https://x.dev/a", "curl --user bob:[REDACTED] https://x.dev/a"},
-		{"record", pyjson.O("command", `curl -u bob:'fixture-command-secret with spaces'`, "outcome", "exit 0"), `curl -u bob:'[REDACTED]'`},
-		{"argv", []any{"curl", "-u", `bob:fixture-command-secret with a 'quote'`, "https://x.dev/a"}, "curl -u 'bob:[REDACTED]' https://x.dev/a"},
+		{"string", "curl >response.json --user bob:fixture-command-secret https://x.dev/a", "curl >response.json --user bob:[REDACTED] https://x.dev/a"},
+		{"record", pyjson.O("command", "curl -u 'bob:\nfixture-command-secret'", "outcome", "exit 0"), `curl -u 'bob:[REDACTED]'`},
+		{"argv", []any{"curl", "--user-agent", "-u", "--user", `bob:fixture-command-secret with a 'quote'`, "https://x.dev/a"}, "curl --user-agent -u --user 'bob:[REDACTED]' https://x.dev/a"},
 		{"record with argv", pyjson.O("command", []any{"curl", "--user=bob:fixture-command-secret"}, "outcome", "exit 0"), "curl '--user=bob:[REDACTED]'"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			const outcome = "exit 0 after `curl -sSu bob:fixture-outcome-secret`"
-			const reviewer = "Ran `curl --proxy-user bob:fixture-review-secret https://x.dev/a`; exit 0."
+			const outcome = "exit 0 after curl -sSu bob:fixture-outcome-secret https://x.dev/a"
+			const reviewer = "Ran curl --proxy-user bob:fixture-review-secret https://x.dev/a; exit 0."
+			const reviewProse = "Ran the smoke check with curl -u bob:fixture-prose-secret https://x.dev/a; exit 0."
 			entry := tc.entry
 			if record, ok := entry.(*pyjson.Object); ok {
 				record.Set("outcome", outcome)
 			}
-			input := pyjson.O("submission_evidence", pyjson.O("commands", []any{entry}, "outcomes", []any{outcome}), "verification", []any{reviewer})
+			input := pyjson.O("submission_evidence", pyjson.O("commands", []any{entry}, "outcomes", []any{outcome}), "verification", []any{reviewer, reviewProse})
 			prPrompt, err := Prompt("pr_preparation", input)
 			if err != nil {
 				t.Fatal(err)
@@ -395,8 +396,8 @@ func TestPRPreparationCurlCredentials(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			const safeOutcome = "exit 0 after `curl -sSu bob:[REDACTED]`"
-			const safeReviewer = "Ran `curl --proxy-user bob:[REDACTED] https://x.dev/a`; exit 0."
+			const safeOutcome = "exit 0 after curl -sSu bob:[REDACTED] https://x.dev/a"
+			const safeReviewer = "Ran curl --proxy-user bob:[REDACTED] https://x.dev/a; exit 0."
 			model := result("open_pr")
 			model.Set("title", "Protect curl evidence")
 			model.Set("body", "Reviewers can see verification commands without passwords.\n\n"+verificationDrawer([]verificationCheck{
@@ -409,7 +410,7 @@ func TestPRPreparationCurlCredentials(t *testing.T) {
 			}
 			body := Text(validated, "body")
 			for _, published := range []string{prPrompt, fixPrompt, body} {
-				for _, secret := range []string{"fixture-command-secret", "fixture-outcome-secret", "fixture-review-secret"} {
+				for _, secret := range []string{"fixture-command-secret", "fixture-outcome-secret", "fixture-review-secret", "fixture-prose-secret"} {
 					if strings.Contains(published, secret) {
 						t.Fatal("literal curl password survived redaction")
 					}
