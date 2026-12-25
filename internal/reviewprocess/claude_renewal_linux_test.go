@@ -250,21 +250,57 @@ func expiredClaudeCredentials() string {
 	return claudeCredentials(time.UnixMilli(1))
 }
 
+func TestClaudeRenewalMountApproval(t *testing.T) {
+	checkout := mountFilePath{device: "8:1", path: "/checkout"}
+	nested := mountFilePath{device: "8:2", path: "/"}
+	protected := map[mountFilePath]struct{}{checkout: {}, nested: {}}
+	for _, tc := range []struct {
+		name  string
+		extra []hostMount
+		safe  bool
+	}{
+		{"canonical path hidden", nil, true},
+		{"unrelated runtime", []hostMount{{device: "8:1", root: "/tools", point: "/runtime", parent: "root"}}, true},
+		{"checkout alias", []hostMount{{device: "8:1", root: "/checkout", point: "/runtime", parent: "root"}}, false},
+		{"checkout subtree alias", []hostMount{{device: "8:1", root: "/checkout/bin", point: "/runtime", parent: "root"}}, false},
+		{"checkout ancestor alias", []hostMount{{device: "8:1", root: "/", point: "/runtime", parent: "root"}}, false},
+		{"nested filesystem alias", []hostMount{{device: "8:2", root: "/bin", point: "/runtime", parent: "root"}}, false},
+		{"covered alias", []hostMount{
+			{device: "8:1", root: "/checkout", point: "/runtime", parent: "root"},
+			{device: "0:9", root: "/", point: "/runtime", parent: "0"},
+		}, true},
+		{"propagating view", []hostMount{{device: "8:3", root: "/", point: "/runtime", parent: "root", propagates: true}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mounts := map[string]hostMount{
+				"root":   {device: "8:1", root: "/", point: "/"},
+				"hidden": {device: "0:8", root: "/", point: "/checkout", parent: "root"},
+			}
+			for i, mount := range tc.extra {
+				mounts[fmt.Sprint(i)] = mount
+			}
+			require.Equal(t, tc.safe, renewalMountsHideCheckout(mounts, protected))
+		})
+	}
+}
+
 func TestClaudeRenewalRunnerExit(t *testing.T) {
 	const helperRoot = "SUSHISOUP_TEST_CLAUDE_RENEWAL_ROOT"
 	if root := os.Getenv(helperRoot); root != "" {
-		config, err := os.Open(root)
+		profile := filepath.Join(root, "profile")
+		config, err := os.Open(profile)
 		require.NoError(t, err)
 		defer config.Close()
 		program := filepath.Join(root, "claude")
 		o := Options{Deadline: time.Now().Add(10 * time.Second), Cancelled: func() bool { return false }}
-		renewClaude(o, config, root, program, program, filepath.Join(root, "worktree"), []string{"HOME=" + root, "PATH=/usr/bin:/bin"})
+		renewClaude(o, config, profile, program, program, filepath.Join(root, "worktree"), []string{"HOME=" + root, "PATH=/usr/bin:/bin"})
 		return
 	}
 	requireReviewSandbox(t, "linux")
 	root := t.TempDir()
 	require.NoError(t, os.Mkdir(filepath.Join(root, "worktree"), 0700))
-	require.NoError(t, os.WriteFile(filepath.Join(root, ".credentials.json"), []byte(expiredClaudeCredentials()), 0600))
+	require.NoError(t, os.Mkdir(filepath.Join(root, "profile"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "profile", ".credentials.json"), []byte(expiredClaudeCredentials()), 0600))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "claude"), []byte(`#!/bin/sh
 /bin/sh -c 'IFS= read -r stat < /proc/self/stat; printf "%s" "${stat%% *}" > "$HOME/child"; exec /bin/sleep 8' &
 wait

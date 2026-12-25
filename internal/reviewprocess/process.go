@@ -2230,27 +2230,34 @@ func (p sandboxMountPlan) allows(mount, null hostMount) bool {
 	return planned && mount.readOnly == readOnly && mount.fsType == "tmpfs" && mount.root == "/"
 }
 
-func sandboxMountReportSafe(effective, host map[string]hostMount, expected map[mountView]bool, plan sandboxMountPlan,
-	writable map[string]mountFilePath, trees []string, tmp mountFilePath, tmpTrees map[mountFilePath]struct{}, hidden []*os.File) bool {
+func privateMountCover(effective map[string]hostMount) func(string) (hostMount, bool) {
 	children := make(map[string][]string)
 	var root string
 	for id, mount := range effective {
 		if mount.propagates {
-			return false
+			return nil
 		}
 		if _, hasParent := effective[mount.parent]; hasParent {
 			children[mount.parent] = append(children[mount.parent], id)
 		} else if mount.point == "/" && root == "" {
 			root = id
 		} else {
-			return false
+			return nil
 		}
 	}
 	if root == "" {
-		return false
+		return nil
 	}
-	cover := func(path string) (hostMount, bool) {
+	return func(path string) (hostMount, bool) {
 		return coveringSandboxMount(path, root, effective, children)
+	}
+}
+
+func sandboxMountReportSafe(effective, host map[string]hostMount, expected map[mountView]bool, plan sandboxMountPlan,
+	writable map[string]mountFilePath, trees []string, tmp mountFilePath, tmpTrees map[mountFilePath]struct{}, hidden []*os.File) bool {
+	cover := privateMountCover(effective)
+	if cover == nil {
+		return false
 	}
 	null, ok := cover("/dev/null")
 	if !ok || null.point != "/dev/null" {
