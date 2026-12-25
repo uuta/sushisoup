@@ -14,7 +14,6 @@ require (
 	golang.org/x/net v0.39.0
 	golang.org/x/sys v0.33.0
 	golang.org/x/text v0.24.0
-	mvdan.cc/sh/v3 v3.12.0
 )
 
 require (

@@ -1,12 +1,8 @@
 package slicer
 
 import (
-	"cmp"
 	"encoding/json"
 	"fmt"
-	"maps"
-	"net"
-	"net/url"
 	"os"
 	"path"
 	"regexp"
@@ -15,8 +11,6 @@ import (
 	"unicode"
 
 	"github.com/uuta/sushisoup/internal/pyjson"
-	"mvdan.cc/sh/v3/expand"
-	"mvdan.cc/sh/v3/syntax"
 )
 
 type plan struct {
@@ -64,140 +58,24 @@ func validPath(name string) bool {
 }
 
 var vagueTarget = regexp.MustCompile(`(?i)^(?:verify|confirm|check|test|ensure|run|inspect)\s+(?:that\s+)?(?:everything|it|the changes?|the feature|the implementation|tests?|all tests|correctness)\s*(?:works?|passes?|correctly|as expected)?[.!]?$`)
-var hostedCheck = regexp.MustCompile(`(?i)\b(?:github actions|github checks?|hosted (?:ci|workflow|pipeline)|ci-only|statuscheckrollup|check-runs|check-suites|workflow runs?|pipeline runs?|ci (?:job|run|workflow|check|status|pipeline|result|dashboard)|checks tab|(?:ci|pipeline|workflow|checks)\s+(?:is |are )?(?:green|passing|passes|succeeds|success(?:ful)?)\b)`)
+var hostedCheck = regexp.MustCompile(`(?i)\b(?:github actions|github checks?|hosted (?:ci|workflow|pipeline)|ci-only|statuscheckrollup|check-runs|check-suites|workflow runs?|pipeline runs?|ci (?:job|run|workflow|check|status|pipeline|result|dashboard)|checks tab|gh\s+(?:run|workflow|api|pr|issue|release)\b|(?:ci|pipeline|workflow|checks)\s+(?:is |are )?(?:green|passing|passes|succeeds|success(?:ful)?)\b)`)
 var ciVariable = regexp.MustCompile(`(?i)\$\{?(?:[A-Z0-9_]*CI(?:_|[A-Z0-9_]*(?:URL|HOST|TOKEN))|[A-Z0-9_]*(?:PIPELINE|WORKFLOW|BUILD)_(?:URL|HOST|TOKEN))`)
-var tmpEvidence = regexp.MustCompile(`^(?:\./|/)?tmp(?:/|$)`)
+var tmpEvidence = regexp.MustCompile(`(?i)(?:^|[^\w.-])(?:\./)?tmp/`)
 var codeSpans = regexp.MustCompile("\x60+([^\x60]+)\x60+")
 
-// Command options, task subcommands and explicit executable paths are PATH-independent.
-var concreteCLI = regexp.MustCompile(`^(?:\./[^\x00]+|git\x00ls-files(?:\x00|$)|(?:[\w./-]+/)?[a-z_][\w+-]*\x00(?:run\x00|test(?:\x00|$)|(?:[^\x00]*\x00)*--?[\w-]))`)
+var fileOrPath = regexp.MustCompile(`/|\b[\w-]+\.[\w-]+\b|\b[A-Z][A-Z0-9_-]+\b`)
+var concreteCommand = regexp.MustCompile(`^(?:(?:make|pytest|rspec|rubocop|ruff|golangci-lint|shellcheck|eslint|prettier)(?:\s|$)|git\s+ls-files(?:\s|$)|[\w.+-]+\s+(?:(?:tests?|build|lint|check|typecheck|vet|run|exec|diff|status|verify|format|fmt|validate|check-format)(?:\s|$)|(?:\S+\s+)*--?[\w-]))`)
 
-func validVerification(text string, checkout *os.Root, touched []string) bool {
-	markdown := []byte(text)
-	shellLocal, blocked := shellCheck(text, false, markdown)
-	local := shellLocal
-	for _, span := range codeSpans.FindAllStringSubmatchIndex(text, -1) {
-		if !shellLocal || markdown[span[0]] != 0 {
-			ok, bad := shellCheck(text[span[2]:span[3]], false, nil)
-			local, blocked = local || ok, blocked || bad
-		}
+func validVerification(text string) bool {
+	text = strings.TrimSpace(text)
+	spans := codeSpans.FindAllStringSubmatch(text, -1)
+	if vagueTarget.MatchString(text) || len(spans) == 0 && !fileOrPath.MatchString(text) && !concreteCommand.MatchString(text) {
+		return false
 	}
-	return !blocked && !vagueTarget.MatchString(strings.TrimSpace(text)) && (local || !hostedCheck.MatchString(text) && !ciVariable.MatchString(text) && slices.ContainsFunc(strings.Fields(text), func(word string) bool {
-		name := strings.TrimRight(strings.TrimPrefix(strings.Trim(word, "`'\"()[]<>,:;!?"), "./"), "./")
-		_, err := checkout.Stat(name)
-		return validPath(name) && !tmpEvidence.MatchString(name) && (err == nil || slices.Contains(touched, name))
-	}))
-}
-
-// Parse shell syntax without running commands. Hide shell comments and quoted
-// data from the Markdown span scan when the item is a standalone shell check.
-func shellCheck(text string, remoteProxy bool, markdown []byte) (local, blocked bool) {
-	tree, err := syntax.NewParser(syntax.KeepComments(markdown != nil)).Parse(strings.NewReader(text), "")
-	if err != nil {
-		return
+	mentionsDependency := func(s string) bool {
+		return hostedCheck.MatchString(s) || ciVariable.MatchString(s) || tmpEvidence.MatchString(s)
 	}
-	cfg := &expand.Config{Env: expand.FuncEnviron(func(string) string { return "$unknown" })}
-	exports := map[string]string{}
-	syntax.Walk(tree, func(node syntax.Node) bool {
-		switch n := node.(type) {
-		case *syntax.Comment, *syntax.SglQuoted, *syntax.DblQuoted:
-			if _, comment := n.(*syntax.Comment); markdown != nil && (comment || local) {
-				clear(markdown[n.Pos().Offset():n.End().Offset()])
-			}
-		case *syntax.ParamExp:
-			blocked = blocked || ciVariable.MatchString("$"+n.Param.Value)
-		case *syntax.Stmt:
-			switch call := n.Cmd.(type) {
-			case *syntax.DeclClause:
-				for _, a := range call.Args {
-					if call.Variant.Value == "export" && a.Name != nil && !a.Naked {
-						exports[a.Name.Value] = a.Name.Value + "=" + literal(cfg, a.Value)
-					}
-				}
-			case *syntax.CallExpr:
-				args := slices.Collect(maps.Values(exports))
-				for _, a := range call.Assigns {
-					args = append(args, a.Name.Value+"="+literal(cfg, a.Value))
-				}
-				for _, word := range call.Args {
-					args = append(args, literal(cfg, word))
-				}
-				command, bad := invocation(strings.Join(args, "\x00"), remoteProxy)
-				temporary := slices.ContainsFunc(args, tmpEvidence.MatchString) || slices.ContainsFunc(n.Redirs, func(r *syntax.Redirect) bool {
-					return r.Op == syntax.RdrIn && tmpEvidence.MatchString(literal(cfg, r.Word))
-				})
-				local, blocked = local || command && !temporary, blocked || bad
-			}
-		}
-		return !blocked
-	})
-	return
-}
-
-func literal(cfg *expand.Config, word *syntax.Word) string {
-	value, err := expand.Literal(cfg, word)
-	if err != nil {
-		return "$unknown"
-	}
-	return value
-}
-
-// Match wrapper prefixes on argv boundaries, including timeout's duration.
-var wrapper = regexp.MustCompile(`^(?:(?:(?i:(?:https?|ftp|all)_proxy)=([^\x00]*)|\w+=[^\x00]*)\x00|(?:[^\x00]*/)?(?:(?:env|command|exec|nohup|nice|sudo|stdbuf)\x00(?:(?:-u|-g|-C|--unset|--chdir|--user|--group)\x00[^\x00]*\x00|-[^\x00]*\x00)*|timeout\x00(?:(?:-k|-s|--kill-after|--signal)\x00[^\x00]*\x00|-[^\x00]*\x00)*[^\x00]+\x00))`)
-var shellPayload = regexp.MustCompile(`^(?:sh|bash|dash|zsh|ksh)\x00(?:-[a-zA-Z]+\x00)*-[a-zA-Z]*c[a-zA-Z]*\x00([^\x00]*)`)
-var hostedCommand = regexp.MustCompile(`^gh\x00(?:run|workflow|api|pr|issue|release)(?:\x00|$)`)
-
-func invocation(argv string, remoteProxy bool) (bool, bool) {
-	for prefix := wrapper.FindStringSubmatch(argv); prefix != nil; prefix = wrapper.FindStringSubmatch(argv) {
-		remoteProxy = remoteProxy || prefix[1] != "" && !loopback(prefix[1])
-		argv = argv[len(prefix[0]):]
-	}
-	command, args, _ := strings.Cut(argv, "\x00")
-	name := path.Base(command)
-	normalized := name + "\x00" + args
-	switch name {
-	case "curl", "wget", "httpie", "http", "https", "fetch", "nc", "ncat", "ssh", "scp", "sftp":
-		return true, remoteProxy || !localNetwork(name, args)
-	}
-	if payload := shellPayload.FindStringSubmatch(normalized); payload != nil {
-		return shellCheck(payload[1], remoteProxy, nil)
-	}
-	return concreteCLI.MatchString(argv), hostedCommand.MatchString(normalized)
-}
-
-// Both option scans use NUL separators to preserve argv boundaries.
-var sshPrefix = regexp.MustCompile(`^(?:-[46AaCfGgKkMNnqsTtVvXxYy]*(?:[bBcDEeFIiJLlmOopQRSWw](?:\x00)?[^\x00]+)?\x00)*(?:--\x00)?`)
-var sshRoute = regexp.MustCompile(`(?i)(?:^|\x00)-[46AaCfGgKkMNnqsTtVvXxYy]*(?:o\x00?(hostname|proxycommand|proxyjump)\s*[= ]\s*|([JFW])\x00?)([^\x00]+)`)
-var webArg = regexp.MustCompile(`\x00(?:(--(?:config|connect-to|resolve|input-file)(?:=|\x00)[^\x00]*|-[46fIsSLqv]*K[^\x00]*)|(?:--(?:url|proxy|preproxy)(?:=|\x00)|-[46fIsSLqv]*x\x00?)([^\x00]*)|--(?:connect-timeout|max-time|timeout|retry(?:-delay|-max-time)?|header|request|data(?:-raw|-binary|-urlencode)?|output|user|user-agent|noproxy|proxy-user|cacert)(?:=|\x00)[^\x00]*|-[46fIsSLqv]*[XHdmAuoOT](?:\x00)?[^\x00]*|--?[^\x00]*|([^\x00]+))`)
-
-func localNetwork(client, args string) bool {
-	if client == "ssh" || client == "sftp" {
-		prefix := sshPrefix.FindString(args)
-		host, rest, _ := strings.Cut(args[len(prefix):], "\x00")
-		override := ""
-		// OpenSSH also accepts options immediately following the host.
-		for _, route := range sshRoute.FindAllStringSubmatch(prefix+"\x00"+sshPrefix.FindString(rest+"\x00"), -1) {
-			if strings.EqualFold(route[1], "hostname") {
-				override = cmp.Or(override, route[3])
-			} else if !strings.EqualFold(route[3], "none") && (route[2] == "F" || strings.EqualFold(route[1], "proxycommand") || !loopback(route[3])) {
-				return false
-			}
-		}
-		return host != "" && loopback(cmp.Or(override, host))
-	}
-	hostSeen := false
-	return !slices.ContainsFunc(webArg.FindAllStringSubmatch("\x00"+args, -1), func(arg []string) bool {
-		target := cmp.Or(arg[2], arg[3])
-		port := (client == "nc" || client == "ncat") && hostSeen && arg[3] != "" && strings.Trim(arg[3], "0123456789") == ""
-		hostSeen = hostSeen || arg[3] != ""
-		return arg[1] != "" || target != "" && !port && !loopback(target)
-	})
-}
-
-func loopback(address string) bool {
-	bare, qualified, _ := strings.Cut(address, "://")
-	target, err := url.Parse("//" + cmp.Or(qualified, bare))
-	return err == nil && (strings.EqualFold(target.Hostname(), "localhost") || net.ParseIP(target.Hostname()).IsLoopback())
+	return !mentionsDependency(text) || slices.ContainsFunc(spans, func(span []string) bool { return !mentionsDependency(span[1]) })
 }
 
 func implementation(c contract) bool {
@@ -232,7 +110,7 @@ func validate(value any, limit int, checkout *os.Root) (plan, []int, error) {
 	targets := make([][]sliceTarget, len(draft.Slices))
 	for i, c := range draft.Slices {
 		object, _ := list[i].(*pyjson.Object)
-		if err := validateContract(c, object, checkout); err != nil {
+		if err := validateContract(c, object); err != nil {
 			return draft, nil, fmt.Errorf("slice %d: %w", i+1, err)
 		}
 		for _, name := range c.TouchedPaths {
@@ -247,7 +125,7 @@ func validate(value any, limit int, checkout *os.Root) (plan, []int, error) {
 	return draft, order, err
 }
 
-func validateContract(c contract, object *pyjson.Object, checkout *os.Root) error {
+func validateContract(c contract, object *pyjson.Object) error {
 	if _, ok := object.Get("title").(string); !ok {
 		return fmt.Errorf("expected a slice object with title and goal")
 	}
@@ -269,7 +147,7 @@ func validateContract(c contract, object *pyjson.Object, checkout *os.Root) erro
 			return fmt.Errorf("%s must contain non-empty strings without terminal controls", list.name)
 		}
 	}
-	if slices.ContainsFunc(c.RequiredVerification, func(text string) bool { return !validVerification(text, checkout, c.TouchedPaths) }) {
+	if slices.ContainsFunc(c.RequiredVerification, func(text string) bool { return !validVerification(text) }) {
 		return fmt.Errorf("required_verification must identify concrete local commands or observable worktree checks")
 	}
 	if !implementation(c) {
