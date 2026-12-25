@@ -105,7 +105,7 @@ func (r *Runner) Plan(p PlanOptions) (any, error) {
 		argv = []string{"claude", "-p", "--model", p.Model, "--effort", p.Effort, "--output-format", "stream-json",
 			"--verbose", "--json-schema", string(p.Schema), "--permission-mode", "dontAsk",
 			"--tools", "", "--setting-sources", "", "--disable-slash-commands",
-			"--settings", claudeNoHooks, "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
+			"--settings", `{"disableAllHooks":true}`, "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
 			"--no-session-persistence"}
 	case "agy":
 		// Headless requests cannot approve commands. Deny rules also win over

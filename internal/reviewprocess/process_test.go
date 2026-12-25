@@ -2324,3 +2324,23 @@ func TestRunnerLogPathReplacement(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeResultErrorCodes(t *testing.T) {
+	for _, tc := range []struct {
+		status, exit int
+		want         string
+	}{
+		{401, 1, "provider_sign_in_failed"},
+		{401, 0, "provider_sign_in_failed"},
+		{500, 1, "nonzero_exit"},
+		{500, 0, "provider_failure"},
+	} {
+		t.Run(fmt.Sprintf("%d/exit%d", tc.status, tc.exit), func(t *testing.T) {
+			parser := eventResult{engine: "claude"}
+			_, err := parser.accept(fmt.Appendf(nil, `{"type":"result","is_error":true,"subtype":"error_during_execution","api_error_status":%d}`, tc.status))
+			require.NoError(t, err)
+			_, err = parser.finish(tc.exit)
+			require.Equal(t, tc.want, codeOf(err))
+		})
+	}
+}

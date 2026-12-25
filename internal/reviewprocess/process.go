@@ -36,7 +36,6 @@ import (
 var environmentNames = []string{"HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "SHELL", "TERM", "CODEX_HOME", "CLAUDE_CONFIG_DIR"}
 
 const bubblewrapSetupTimeout = 2 * time.Second
-const claudeNoHooks = `{"disableAllHooks":true}`
 
 type Func func(Options) (any, error)
 
@@ -60,7 +59,6 @@ type Options struct {
 	MaxOutputBytes                   int64
 	PlanningCompetition              bool // Private provider writes and no candidate logs in the worktree.
 	planning                         *planningInvocation
-	claudeRenewalTimeout             time.Duration
 }
 
 func executionError(code reviewprotocol.Code) error {
@@ -117,7 +115,7 @@ func CLIArgv(engine, model, effort, schema string) ([]string, error) {
 		if engine == "agy" {
 			return agyCLIArgv(model, effort, string(raw)), nil
 		}
-		return []string{"claude", "-p", "--model", model, "--effort", effort, "--output-format", "stream-json", "--verbose", "--json-schema", string(raw), "--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob,Bash", "--allowedTools", "Read", "Grep", "Glob", "Bash(git show:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git status:*)", "--disable-slash-commands", "--settings", claudeNoHooks, "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--no-session-persistence"}, nil
+		return []string{"claude", "-p", "--model", model, "--effort", effort, "--output-format", "stream-json", "--verbose", "--json-schema", string(raw), "--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob,Bash", "--allowedTools", "Read", "Grep", "Glob", "Bash(git show:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git status:*)", "--disable-slash-commands", "--settings", `{"disableAllHooks":true}`, "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--no-session-persistence"}, nil
 	default:
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "unsupported review engine")
 	}
@@ -673,22 +671,7 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	if o.slicePlanning() {
 		directory = o.planning.directory
 	}
-	check := func() error {
-		if o.Cancelled() {
-			return executionError(reviewprotocol.CodeCancelled)
-		}
-		if !time.Now().Before(o.Deadline) {
-			return executionError(reviewprotocol.CodeDeadlineExceeded)
-		}
-		return nil
-	}
 	cmd := &exec.Cmd{Path: program, Args: argv, Dir: directory, Env: childEnv, Stdin: inR, Stdout: outW, Stderr: errW, ExtraFiles: mountFiles, SysProcAttr: &syscall.SysProcAttr{Setsid: true}}
-	if sandbox != nil && sandbox.renewClaude != nil {
-		sandbox.renewClaude()
-		if err := check(); err != nil {
-			return nil, err
-		}
-	}
 	startErr := cmd.Start()
 	switch {
 	case startErr != nil && needsSandbox && (usesBubblewrap || usesAgySandbox || o.planning != nil || o.PlanningCompetition):
@@ -731,6 +714,15 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	}
 	// Check before starting the writer, even if a signal arrived while GitHub
 	// verification was in progress. Start itself deliberately precedes this.
+	check := func() error {
+		if o.Cancelled() {
+			return executionError(reviewprotocol.CodeCancelled)
+		}
+		if !time.Now().Before(o.Deadline) {
+			return executionError(reviewprotocol.CodeDeadlineExceeded)
+		}
+		return nil
+	}
 	if e := check(); e != nil {
 		return nil, e
 	}
@@ -963,7 +955,6 @@ type bubblewrapSandbox struct {
 	files              []*os.File
 	sources            []*os.File
 	launchMasksCurrent func(map[string]hostMount) bool
-	renewClaude        func()
 }
 
 func (s *bubblewrapSandbox) close() {
@@ -1112,26 +1103,19 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 		}
 	}
 	var configSource, configuredPath string
-	config, _ := o.LookupEnv("CLAUDE_CONFIG_DIR")
-	explicitConfig := config != ""
-	if o.Engine == "claude" && (explicitConfig || modelHome != "" && (!o.slicePlanning() || filepath.IsAbs(home))) {
-		if !explicitConfig {
-			config = pathutil.Join(modelHome, ".claude")
-		}
+	if config, _ := o.LookupEnv("CLAUDE_CONFIG_DIR"); o.Engine == "claude" && config != "" {
 		if !filepath.IsAbs(config) {
 			config = filepath.Join(worktree, config)
 		}
+		configuredPath = config
 		resolved, err := sandboxMountSource(config, true)
 		switch {
 		case errors.Is(err, os.ErrNotExist):
-			if explicitConfig {
-				configuredPath = config
-			}
-		case err == nil && !inside(resolved, "/tmp"):
-			configuredPath, configSource = config, resolved
-			addReviewPath(config, resolved)
-		case explicitConfig:
+		case err != nil, inside(resolved, "/tmp"):
 			return nil, unavailable
+		default:
+			addReviewPath(config, resolved)
+			configSource = resolved
 		}
 	}
 
@@ -1215,34 +1199,29 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 
 	var configFD *os.File
 	var configPath string
-	if configSource != "" {
-		configFD = readOnly[configSource]
-		if configFD == nil {
-			configFD, err = pinSource(configSource, true)
-			if err != nil {
-				return nil, unavailable
-			}
-		}
-		configPath = configSource
-		sandbox.renewClaude = func() { renewClaude(o, configFD, configuredPath, argv[0], launchProgram, worktree, sandbox.env) }
-	}
-	if explicitConfig && configuredPath != "" {
+	if configuredPath != "" {
 		// Keep the provider's config path independent of the host pathname,
 		// including when the configured directory is initially absent.
 		configPath = scratch + "-claude-config"
-		if configFD == nil {
+		if configSource == "" {
 			sandbox.argv = append(sandbox.argv, "--perms", "0500", "--tmpfs", configPath, "--remount-ro", configPath)
 			configPath = filepath.Join(configPath, "absent")
+		} else {
+			configFD = readOnly[configSource]
+			if configFD == nil {
+				configFD, err = pinSource(configSource, true)
+				if err != nil {
+					return nil, unavailable
+				}
+			}
+			sandbox.bind("--ro-bind-fd", configFD, configPath)
+			mounts[configPath] = configFD
 		}
 		for i, entry := range sandbox.env {
 			if strings.HasPrefix(entry, "CLAUDE_CONFIG_DIR=") {
 				sandbox.env[i] = "CLAUDE_CONFIG_DIR=" + configPath
 			}
 		}
-	}
-	if configFD != nil && mounts[configPath] == nil {
-		sandbox.bind("--ro-bind-fd", configFD, configPath)
-		mounts[configPath] = configFD
 	}
 
 	writableMounts := make(map[string]*os.File)
@@ -1446,7 +1425,7 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 				if err != nil {
 					return nil, sandboxMountPlan{}, err
 				}
-				if redundant && bind.dest != configPath {
+				if redundant {
 					continue
 				}
 				parents = append(parents, bind.dest)
@@ -2230,34 +2209,27 @@ func (p sandboxMountPlan) allows(mount, null hostMount) bool {
 	return planned && mount.readOnly == readOnly && mount.fsType == "tmpfs" && mount.root == "/"
 }
 
-func privateMountCover(effective map[string]hostMount) func(string) (hostMount, bool) {
+func sandboxMountReportSafe(effective, host map[string]hostMount, expected map[mountView]bool, plan sandboxMountPlan,
+	writable map[string]mountFilePath, trees []string, tmp mountFilePath, tmpTrees map[mountFilePath]struct{}, hidden []*os.File) bool {
 	children := make(map[string][]string)
 	var root string
 	for id, mount := range effective {
 		if mount.propagates {
-			return nil
+			return false
 		}
 		if _, hasParent := effective[mount.parent]; hasParent {
 			children[mount.parent] = append(children[mount.parent], id)
 		} else if mount.point == "/" && root == "" {
 			root = id
 		} else {
-			return nil
+			return false
 		}
 	}
 	if root == "" {
-		return nil
-	}
-	return func(path string) (hostMount, bool) {
-		return coveringSandboxMount(path, root, effective, children)
-	}
-}
-
-func sandboxMountReportSafe(effective, host map[string]hostMount, expected map[mountView]bool, plan sandboxMountPlan,
-	writable map[string]mountFilePath, trees []string, tmp mountFilePath, tmpTrees map[mountFilePath]struct{}, hidden []*os.File) bool {
-	cover := privateMountCover(effective)
-	if cover == nil {
 		return false
+	}
+	cover := func(path string) (hostMount, bool) {
+		return coveringSandboxMount(path, root, effective, children)
 	}
 	null, ok := cover("/dev/null")
 	if !ok || null.point != "/dev/null" {
@@ -2579,10 +2551,6 @@ func sandboxMountSource(path string, directory bool) (string, error) {
 // Resolve each component before applying ".." to reject paths that traverse
 // a directory controlled by the worktree.
 func resolveSandboxDirectory(path, worktree string) (string, error) {
-	return resolveOutsideWorktree(path, worktree, true)
-}
-
-func resolveOutsideWorktree(path, worktree string, directoryOnly bool) (string, error) {
 	refused := errors.New("invalid sandbox directory path")
 	if !filepath.IsAbs(path) {
 		return "", refused
@@ -2625,7 +2593,7 @@ func resolveOutsideWorktree(path, worktree string, directoryOnly bool) (string, 
 			path = target + "/" + path
 			continue
 		}
-		if (!info.IsDir() && (directoryOnly || path != "")) || os.SameFile(info, tree) {
+		if !info.IsDir() || os.SameFile(info, tree) {
 			return "", refused
 		}
 		dir = next
