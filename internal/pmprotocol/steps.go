@@ -216,7 +216,7 @@ func Prompt(kind string, input *pyjson.Object) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if kind == "pr_preparation" || kind == "fix_handoff" {
+	if kind == "pr_preparation" {
 		input = publicationEvidence(input)
 	}
 	data, err := pyjson.Encode(input, pyjson.SortedUnicode)
