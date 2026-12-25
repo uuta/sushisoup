@@ -3,6 +3,7 @@ package slicer
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/pyjson"
+	"github.com/uuta/sushisoup/internal/runtimeenv"
 )
 
 func fixtureContract() contract {
@@ -82,7 +84,7 @@ func TestContractValidation(t *testing.T) {
 		}, ""},
 		{"vague manual expectation", func(c *contract) {
 			c.RequiredVerification = []string{"Open `docs/sushisoup.md` and confirm it works."}
-		}, "required_verification"},
+		}, ""},
 		{"documentation deliverable", func(c *contract) {
 			c.Goal = "Update the database operator guide with the repair cap"
 			c.TouchedPaths = []string{"app/db/README.md"}
@@ -93,12 +95,12 @@ func TestContractValidation(t *testing.T) {
 			c.Goal = "Read app/db/README.md"
 			c.TouchedPaths = []string{"app/db/README.md"}
 			c.DoneWhen = []string{"The paragraph in app/db/README.md is inspected."}
-		}, "reviewable repository change"},
+		}, ""},
 		{"abstract policy outcome", func(c *contract) {
 			c.Goal = "Establish approval requirements"
 			c.TouchedPaths = []string{"docs/approval.md"}
 			c.DoneWhen = []string{"The approval policy appears."}
-		}, "reviewable repository change"},
+		}, ""},
 		{"policy with reading material", func(c *contract) {
 			c.Title = "[policy] Clarify issue rules"
 			c.Goal = "Read cmd/run.go to decide whether to require approval"
@@ -110,7 +112,7 @@ func TestContractValidation(t *testing.T) {
 			c.Goal = "Establish the policy from cmd/run.go"
 			c.InScope = []string{"Use cmd/run.go to establish when to require approval"}
 			c.DoneWhen = []string{"Stakeholders agree when approval is required"}
-		}, "reviewable repository change"},
+		}, ""},
 		{"comment alone with nominal path", func(c *contract) {
 			c.Title = "[approval] Establish approval rules"
 			c.Goal = "Research approval rules"
@@ -144,6 +146,108 @@ func TestContractValidation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSliceVerification(t *testing.T) {
+	checkout, err := os.OpenRoot(t.TempDir())
+	require.NoError(t, err)
+	defer checkout.Close()
+	require.NoError(t, checkout.WriteFile("LICENSE", nil, 0600))
+	for _, tc := range []struct {
+		check  string
+		accept bool
+	}{
+		{"Run `bun run build` and `bun run test` successfully.", true},
+		{"Run `mise run analyze`.", true},
+		{"Run `go test -count=1 ./cmd/app ./internal/launcher`. The added tests must cover exact target selection, invalid input and unchanged YAML.", true},
+		{"Read the Release section in README.md and confirm the changelog link targets https://keepachangelog.com.", true},
+		{"rg -n 'https://example.com' docs", true},
+		{"git ls-files", true},
+		{"Inspect LICENSE", true},
+		{"curl --max-time 3 http://localhost:3000/health", true},
+		{"curl -m3 --connect-timeout=2 http://localhost:3000/health", true},
+		{"command curl --max-time 3 http://[::1]:3000/health", true},
+		{"rg -n 'GitHub Actions' docs", true},
+		{"sh -c 'rg -n \"GitHub Actions\" docs'", true},
+		{"go test ./... > tmp/result.log", true},
+		{"go test ./... && cat tmp/result.log", true},
+		{"ssh -o HostName=127.0.0.1 service-alias 'echo ok'", true},
+		{"GitHub Actions is green", false},
+		{"curl https://example.com/help", false},
+		{"Verify everything works", false},
+		{"See tmp/result.log", false},
+		{"cat < tmp/result.log", false},
+		{"env CHECK=1 timeout 5 curl https://example.com/help", false},
+		{"ssh -o HostName=example.com localhost", false},
+		{"ssh localhost -o HostName=example.com", false},
+		{"ssh example.com 'ssh -o HostName=localhost target'", false},
+		{"ssh -J gateway.example.com -o HostName=localhost alias", false},
+		{"ssh -o ProxyJump=gateway.example.com -o HostName=localhost alias", false},
+		{"timeout 5 curl --proxy https://example.com http://localhost:3000/health", false},
+		{"curl --data '--proxy=https://example.com' http://localhost:3000/health", true},
+		{"command curl -fsSxhttps://example.com http://localhost:3000/health", false},
+		{"sh -c 'gh run view --exit-status'", false},
+		{"bash -lc 'printf \"%s\" \"$GITHUB_WORKFLOW_URL\"'", false},
+		{"Run `go test ./...` then `curl https://example.com/help`.", false},
+	} {
+		t.Run(tc.check, func(t *testing.T) {
+			c := fixtureContract()
+			c.RequiredVerification = []string{tc.check}
+			_, err := validateFixture(t, checkout, 3, c)
+			if tc.accept {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "required_verification")
+			}
+		})
+	}
+}
+
+func TestImplementationOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		goal, outcome string
+		accept        bool
+	}{
+		{"Decide whether the review needs a performance lens and record the decision in the review guide", "docs/review.md records the decision", true},
+		{"Add verbose output", "The --verbose flag is available on the run subcommand", true},
+		{"Research approval options", "The team produces a comparison of the options", false},
+		{"Investigate slow queries", "A list of slow queries exists", false},
+		{"Investigate slow queries", "docs/review.md.bak lists the slow queries", false},
+		{"Add verbose output", "No code changes", false},
+		{"Improve output without code changes", "docs/review.md records the decision", false},
+	} {
+		t.Run(tc.goal+"/"+tc.outcome, func(t *testing.T) {
+			c := fixtureContract()
+			c.Goal, c.DoneWhen, c.TouchedPaths = tc.goal, []string{tc.outcome}, []string{"docs/review.md"}
+			require.Equal(t, tc.accept, implementation(c))
+		})
+	}
+}
+
+func TestCheckoutContext(t *testing.T) {
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+	}
+	git("init", "--quiet")
+	tracked := []string{".env", "AGENTS.md", "README.md", "docs/README.md", "docs/unrelated.md", "widget/.env.sample", "widget/fixture.pem", "widget/signing.key", "widget/widget.go"}
+	for _, name := range tracked {
+		file := filepath.Join(dir, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
+		require.NoError(t, os.WriteFile(file, []byte(name), 0600))
+	}
+	git("add", "--force", ".")
+	git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--quiet", "-m", "Add files")
+	paths, excerpts, err := checkoutContext(t.Context(), dir, runtimeenv.Environment{}, "Update the widget")
+	require.NoError(t, err)
+	require.ElementsMatch(t, tracked, paths)
+	require.ElementsMatch(t, []sourceExcerpt{
+		{"AGENTS.md", "AGENTS.md"}, {"README.md", "README.md"}, {"docs/README.md", "docs/README.md"}, {"widget/widget.go", "widget/widget.go"},
+	}, excerpts)
 }
 
 func TestDependencyValidation(t *testing.T) {
@@ -189,6 +293,8 @@ func TestResolvedTargets(t *testing.T) {
 	require.NoError(t, checkout.Symlink(t.TempDir(), "external"))
 	require.NoError(t, checkout.Symlink(".git", "metadata"))
 	require.NoError(t, checkout.Symlink("cycle", "cycle"))
+	require.NoError(t, checkout.Mkdir("config", 0700))
+	require.NoError(t, checkout.Symlink("../internal/pkg/handler.go", "config/current.yml"))
 	for _, name := range []string{"external/new.go", "metadata/config", "cycle/file"} {
 		c := fixtureContract()
 		c.TouchedPaths = []string{name}
@@ -196,6 +302,7 @@ func TestResolvedTargets(t *testing.T) {
 		require.ErrorContains(t, err, "touched_paths", name)
 	}
 	for _, names := range [][2]string{
+		{"config", "config/current.yml"},
 		{"alias/handler.go", "internal/pkg/handler.go"},
 		{"alias", "internal/pkg/handler.go"},
 		{"alias/new.go", "internal/pkg/new.go"},

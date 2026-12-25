@@ -54,7 +54,7 @@ type sourceExcerpt struct {
 	Text string `json:"text"`
 }
 
-var goalWord = regexp.MustCompile(`[a-z0-9_]{3,}`)
+var goalWord = regexp.MustCompile(`[a-z0-9]{3,}`)
 
 func checkoutContext(ctx context.Context, checkout string, env runtimeenv.Environment, goal string) ([]string, []sourceExcerpt, error) {
 	// Read committed blobs by object ID. This avoids working-tree symlinks,
@@ -110,9 +110,15 @@ func checkoutContext(ctx context.Context, checkout string, env runtimeenv.Enviro
 				score += 2
 			}
 		}
-		switch strings.ToLower(filepath.Base(name)) {
-		case "readme.md", "agents.md":
+		base := strings.ToLower(filepath.Base(name))
+		switch {
+		case strings.HasPrefix(base, ".env"), strings.HasSuffix(base, ".pem"), strings.HasSuffix(base, ".key"):
+			continue
+		case base == "readme.md", base == "agents.md":
 			score++
+		}
+		if score == 0 {
+			continue
 		}
 		blobs = append(blobs, entry{name, fields[2], score})
 	}
