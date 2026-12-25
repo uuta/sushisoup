@@ -27,8 +27,13 @@ func TestReviewRetryDecision(t *testing.T) {
 		{"review-retry-deadline-too-close", "deadline_too_close", "failed", "verification_required", "verify"},
 		{"review-retry-head-moved", "", "obsolete", "stale", "obsolete"},
 		{"review-retry-head-unverifiable", "", "failed", "verification_required", "verify"},
+		{"provider_sign_in_failed", "", "failed", "verification_required", "verify"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			code := reviewprotocol.CodeNonzeroExit
+			if tc.name == "provider_sign_in_failed" {
+				code = reviewprotocol.CodeProviderSignInFailed
+			}
 			db := NewMockStore(t)
 			d, root := isolatedDependencies(t, db)
 			job := &store.ReviewExecution{ExecutionID: "job", OwnerToken: pointer("owner"), ArtifactRelativePath: "tmp/review-executions/job", DeadlineAt: store.ReviewTimestamp(time.Now().Add(time.Hour).Format(time.RFC3339Nano)), AttemptCount: 1, HeadSHA: strings.Repeat("a", 40), RequestSHA256: strings.Repeat("b", 64)}
@@ -58,9 +63,9 @@ func TestReviewRetryDecision(t *testing.T) {
 					script = "#!/bin/sh\nexit 1\n"
 				}
 				require.NoError(t, os.WriteFile(d.Git, []byte(script), 0700))
-				return nil, executionError(reviewprotocol.CodeNonzeroExit)
+				return nil, executionError(code)
 			}).Once()
-			if tc.name != "review-retry-head-moved" && tc.name != "review-retry-head-unverifiable" {
+			if code == reviewprotocol.CodeNonzeroExit && tc.name != "review-retry-head-moved" && tc.name != "review-retry-head-unverifiable" {
 				var retry *store.ReviewExecution
 				if tc.state == "" {
 					retry = &store.ReviewExecution{State: "queued"}
@@ -70,12 +75,12 @@ func TestReviewRetryDecision(t *testing.T) {
 			if tc.state != "" {
 				// Literals replace app.review_service.execute_review failure classification.
 				db.EXPECT().ReviewTransition("job", "owner", "running", tc.state, mock.MatchedBy(func(f store.ReviewTransition) bool {
-					return *f.Code == "nonzero_exit" && *f.Outcome == tc.outcome && *f.Next == tc.next
+					return *f.Code == string(code) && *f.Outcome == tc.outcome && *f.Next == tc.next
 				})).Return(nil, nil).Once()
 			}
 			var errout bytes.Buffer
 			w := worker{db: db, d: d, serviceCwd: root, tipsCheckout: root, errout: &errout}
-			require.Equal(t, "nonzero_exit", errorCode(w.execute("o/r", 1, root, job)))
+			require.Equal(t, string(code), errorCode(w.execute("o/r", 1, root, job)))
 		})
 	}
 }

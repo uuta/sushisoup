@@ -198,7 +198,7 @@ func TestPMExecuteRefusals(t *testing.T) {
 
 func TestPMStreamFailureCodes(t *testing.T) {
 	// Literals replace app.review_process.run_cli and app.pm_step_service.execute.
-	for _, code := range []string{"malformed_stream", "nonzero_exit", "provider_failure", "missing_or_duplicate_terminal", "truncated_stream", "event_limit_exceeded", "output_limit_exceeded", "descendants_remaining", "deadline_exceeded", "invalid_final_result"} {
+	for _, code := range []string{"malformed_stream", "nonzero_exit", "provider_failure", "provider_sign_in_failed", "missing_or_duplicate_terminal", "truncated_stream", "event_limit_exceeded", "output_limit_exceeded", "descendants_remaining", "deadline_exceeded", "invalid_final_result"} {
 		t.Run(code, func(t *testing.T) {
 			w, job, db, model := executeFixture(t, "planning")
 			sentinel := &reviewprotocol.Error{Code: code}

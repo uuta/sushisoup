@@ -253,6 +253,7 @@ func TestReviewRecoveryOutcomes(t *testing.T) {
 	for _, tc := range []struct{ name, state, outcome, next, status string }{
 		{"review-queue-deadline", "queued", "", "", "blocked"},
 		{"review-recovery-pending-failed-verification_required", "failed", "verification_required", "verify", "blocked"},
+		{"provider_sign_in_failed", "failed", "verification_required", "verify", "blocked"},
 		{"review-recovery-pending-failed-human_attention", "failed", "human_attention", "human", "blocked"},
 		{"review-recovery-pending-uncertain-uncertain_writer", "uncertain", "uncertain_writer", "inspect_writer", "blocked"},
 		{"review-recovery-pending-completed-verification_required", "completed", "verification_required", "verify", "reviewing"},
@@ -269,6 +270,9 @@ func TestReviewRecoveryOutcomes(t *testing.T) {
 			}
 			if tc.name == "retry-exhaustion-details" {
 				launcherExec(t, s, `UPDATE review_executions SET events='{"retry_rejected":{"reason":"attempt_exhausted"},"failed_call":{"role":"review.standard.requirements","engine":"codex","model":"gpt-6.1-sol","effort":"low"}}'`)
+			}
+			if tc.name == "provider_sign_in_failed" {
+				launcherExec(t, s, `UPDATE review_executions SET error_code='provider_sign_in_failed'`)
 			}
 			reason, err := s.ReviewBlockFailed("o/r", 1)
 			require.NoError(t, err)
@@ -287,6 +291,9 @@ func TestReviewRecoveryOutcomes(t *testing.T) {
 			if tc.name == "retry-exhaustion-details" {
 				require.Contains(t, reason, "bounded confirmed-dead retry allowance is exhausted")
 				require.Contains(t, reason, "role=review.standard.requirements engine=codex model=gpt-6.1-sol effort=low")
+			}
+			if tc.name == "provider_sign_in_failed" {
+				require.Contains(t, reason, "provider_sign_in_failed")
 			}
 			before := selectionJob(t, s)
 			require.NoError(t, s.ReviewQueueExpired(selectionExecution))
