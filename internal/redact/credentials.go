@@ -2,7 +2,9 @@
 package redact
 
 import (
+	"encoding/json"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -177,15 +179,31 @@ func asciiAlnum(b byte) bool {
 	return b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9'
 }
 
-const shellValue = `("(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*'|\[REDACTED\]|[^\s&;,'"` + "`" + `<>()|]+)`
+const (
+	shellEscape  = `\\(?:\r\n|(?s:.))`
+	doubleQuote  = `"(?:[^"\\]|` + shellEscape + `)*"`
+	shellQuote   = `(?:'[^']*'|\$?` + doubleQuote + `)`
+	ansiQuote    = `\$'(?:[^'\\]|` + shellEscape + `)*'`
+	quotedPart   = `(?:\\"(?:\\{3}"|\\[^"]|[^"\\])*\\"|` + ansiQuote + `|` + shellQuote + `)`
+	barePart     = `(?:` + shellEscape + `|[^\s\\$&;'"` + "`" + `<>()|]+|\$)`
+	continuation = `\\\r?\n`
+	valueGap     = `(?:` + continuation + `[ \t]*)*`
+)
 
 var (
-	privateKey = regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----.*?-----END (?:[A-Z]+ )*PRIVATE KEY-----`)
-	userInfo   = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s"'<>@` + "`" + `]+@`)
-	authValue  = regexp.MustCompile(`(?i)\b((?:bearer|authorization[ \t]*:[ \t]*(?:basic|token))[ \t]+)[a-z0-9._~+\-/=]+`)
-	assignment = regexp.MustCompile(`(?i)(\b(?:[a-z0-9]+[_-])*(?:token|secret|password|pgpassword|mysql_pwd|passwd|api[_-]?key|private[_-]?key)(?:[_-][a-z0-9]+)*["']?(?:\*\*|__)?[ \t]*[:=](?:\*\*|__)?[ \t]*|\B--(?:token|secret|password|passwd|api-key|private-key)[ \t]+)` + shellValue)
-	queryValue = regexp.MustCompile(`(?i)([?&](?:token|secret|password|signature|sig|x-amz-credential|x-amz-signature|x-amz-security-token)=)` + shellValue)
-	variable   = regexp.MustCompile(`^\$(?:[a-zA-Z_][a-zA-Z_0-9]*|\{[a-zA-Z_][a-zA-Z_0-9]*\})$`)
+	privateKey  = regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----.*?-----END (?:[A-Z]+ )*PRIVATE KEY-----`)
+	userInfo    = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s"'<>@` + "`" + `]+@`)
+	authValue   = regexp.MustCompile(`(?i)\b((?:bearer|authorization[ \t]*:[ \t]*(?:basic|token))[ \t]+)[a-z0-9._~+\-/=]+`)
+	valuePrefix = regexp.MustCompile(`(?i)([?&](?:(token|secret|password)|signature|sig|x-amz-credential|x-amz-signature|x-amz-security-token)=)|` +
+		`\b(?:[a-z0-9]+[_-])*(?:token|secret|password|pgpassword|mysql_pwd|passwd|api[_-]?key|private[_-]?key)(?:[_-][a-z0-9]+)*` +
+		`(?:(["'][ \t]*:)|["']?(?:\*\*|__)?[ \t]*[:=])(?:\*\*|__)?[ \t]*` + valueGap +
+		`|\B--(?:token|secret|password|passwd|api-key|private-key)(?:` + continuation + `)*[ \t]+` + valueGap)
+	shellValue  = regexp.MustCompile(`^(?:(` + quotedPart + `)|` + barePart + `)(?:` + quotedPart + `|` + barePart + `)*`)
+	queryValue  = regexp.MustCompile(`^(?:"(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*'|\[REDACTED\]|[^\s&;,'"` + "`" + `<>()|]+)`)
+	quoteSpans  = regexp.MustCompile(`(` + ansiQuote + `|` + shellQuote + `)|` + shellEscape)
+	contraction = regexp.MustCompile(`(?i)^'(?:s|t|re|ve|d|ll|m)(?:\s|[,!.?:;]\s)`)
+	possessive  = regexp.MustCompile(`(?i)^s'(?:\s|[,!.?:;]\s)`)
+	variable    = regexp.MustCompile(`^\$(?:[a-zA-Z_][a-zA-Z_0-9]*|\{[a-zA-Z_][a-zA-Z_0-9]*\})$`)
 )
 
 // Credentials preserves command syntax and environment-variable references
@@ -195,21 +213,155 @@ func Credentials(s string) string {
 	s = privateKey.ReplaceAllString(s, masked)
 	s = userInfo.ReplaceAllString(s, "${1}"+masked+"@")
 	s = authValue.ReplaceAllString(s, "${1}"+masked)
-	s = maskValues(s, queryValue)
-	s = maskValues(s, assignment)
+	s = maskValues(s)
 	return KnownTokens(s)
 }
 
-func maskValues(s string, pattern *regexp.Regexp) string {
-	return pattern.ReplaceAllStringFunc(s, func(match string) string {
-		parts := pattern.FindStringSubmatch(match)
-		value := parts[2]
-		if variable.MatchString(strings.Trim(value, "\"'")) {
-			return match
+func maskValues(s string) string {
+	prefixes := valuePrefix.FindAllStringSubmatchIndex(s, -1)
+	if len(prefixes) == 0 {
+		return s
+	}
+	spans := quoteSpans.FindAllStringSubmatchIndex(s, -1)
+	quotes := spans
+	var out strings.Builder
+	end := 0
+	for _, prefix := range prefixes {
+		start := prefix[1]
+		if prefix[0] < end {
+			continue
 		}
-		if value[0] == '"' || value[0] == '\'' {
-			return parts[1] + value[:1] + masked + value[:1]
+		for len(quotes) > 0 && quotes[0][1] <= start {
+			quotes = quotes[1:]
 		}
-		return parts[1] + masked
-	})
+		limit := len(s)
+		if len(quotes) > 0 {
+			limit = enclosingQuoteLimit(s, quotes[0], prefix[0], start)
+		}
+		length, width := 0, 0
+		query := prefix[2] >= 0
+		// An ampersand can also be a shell background operator. Look for
+		// the query delimiter in the same field before giving it URL boundaries.
+		urlQuery := query && inQueryField(s[:prefix[0]+1], spans)
+		if !query || prefix[4] >= 0 {
+			match := shellValue.FindStringSubmatchIndex(s[start:limit])
+			// A quote in prose can appear to enclose the name and end
+			// inside its value. Prefer a complete match in that case.
+			if limit < len(s) && (match == nil || match[1] < limit-start) {
+				match = shellValue.FindStringSubmatchIndex(s[start:])
+			}
+			if match != nil {
+				length = match[1]
+				switch {
+				case (prefix[6] >= 0 || urlQuery) && match[3] >= 0:
+					length = match[3]
+				case prefix[6] >= 0:
+					length = objectValueEnd(s[start:], length)
+				}
+				if match[3] == length {
+					width = 1
+					if s[start] == '$' || s[start] == '\\' {
+						width = 2
+					}
+				}
+			}
+		}
+		if query {
+			// Keep the legacy comma boundary for URL parameters. A named
+			// assignment can extend a partial match across shell fragments.
+			legacy := queryValue.FindString(s[start:])
+			if len(legacy) >= length || urlQuery && s[start+len(legacy)] == ',' {
+				length, width = len(legacy), 0
+				if length > 0 && (legacy[0] == '"' || legacy[0] == '\'') {
+					width = 1
+				}
+			}
+		}
+		if length == 0 {
+			continue
+		}
+		value := s[start : start+length]
+		close := 0
+		if width > 0 {
+			close = 1
+			if value[0] == '\\' {
+				close = 2
+			}
+		}
+		out.WriteString(s[end:start])
+		if !strings.HasPrefix(value, `$'`) && variable.MatchString(value[width:len(value)-close]) {
+			out.WriteString(value)
+		} else {
+			out.WriteString(value[:width])
+			out.WriteString(masked)
+			out.WriteString(value[len(value)-close:])
+		}
+		end = start + length
+	}
+	out.WriteString(s[end:])
+	return out.String()
+}
+
+func inQueryField(prefix string, spans [][]int) bool {
+	start := strings.LastIndexAny(prefix, " \t\r\n`<>") + 1
+	for end := len(prefix); end > start; {
+		question := strings.LastIndexByte(prefix[start:end], '?') + start
+		if question < start {
+			break
+		}
+		span := sort.Search(len(spans), func(i int) bool { return spans[i][1] > question })
+		// A quoted URL still has a query if both delimiters are inside
+		// the same quote. Skip question marks in earlier quoted arguments.
+		if span == len(spans) || spans[span][2] < 0 || spans[span][0] > question || spans[span][1] >= len(prefix) {
+			return true
+		}
+		end = spans[span][0]
+	}
+	return false
+}
+
+// Read a complete unquoted JSON value without treating commas as shell word
+// boundaries. Recognize the redaction marker too, so a second pass is stable.
+func objectValueEnd(value string, fallback int) int {
+	end := len(masked)
+	if !strings.HasPrefix(value, masked) {
+		decoder := json.NewDecoder(strings.NewReader(value))
+		var raw json.RawMessage
+		if decoder.Decode(&raw) != nil {
+			return fallback
+		}
+		end = int(decoder.InputOffset())
+	}
+	after := strings.TrimLeft(value[end:], " \t\r\n")
+	if after == "" || (after[0] != ',' && after[0] != '}') {
+		return fallback
+	}
+	return end
+}
+
+func enclosingQuoteLimit(s string, span []int, nameStart, valueStart int) int {
+	open, close := span[2], span[1]-1
+	switch {
+	case open < 0 || open >= nameStart || close <= valueStart:
+		return len(s)
+	case open > 0 && (asciiAlnum(s[open-1]) && contraction.MatchString(s[open:nameStart]) ||
+		possessive.MatchString(s[open-1:nameStart]) && startsJoinedQuote(s[close:])):
+		// A paired prose apostrophe can end at a quote in the credential.
+		return len(s)
+	default:
+		return close
+	}
+}
+
+func startsJoinedQuote(s string) bool {
+	end := strings.IndexByte(s[1:], '\'')
+	if end < 0 {
+		return false
+	}
+	inside := s[1 : 1+end]
+	text := strings.TrimSpace(inside)
+	// A closing quote followed by a separate same-line argument or a
+	// shell operator should still bound the credential.
+	return text != "" && !strings.ContainsRune(";&|<>()", rune(text[0])) &&
+		(inside[0] == text[0] || strings.ContainsRune(inside, '\n'))
 }
