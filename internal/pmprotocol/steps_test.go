@@ -458,6 +458,30 @@ func TestPRPreparationBody(t *testing.T) {
 			}
 		}
 	})
+	t.Run("validates complete outcomes in reviewer prose with log references", func(t *testing.T) {
+		for _, tc := range []struct {
+			record string
+			kept   bool
+		}{
+			{"go test ./... — whether it passed is in tmp/a.log", false},
+			{"go test ./... whether it passed is in tmp/a.log", false},
+			{"`go test ./...` — whether it passed is in tmp/a.log", false},
+			{"rg 'whether it passed in CI' docs — exit 0; full log in tmp/a.log", true},
+			{"go test ./... passed — full log in tmp/a.log", true},
+		} {
+			t.Run(tc.record, func(t *testing.T) {
+				got, err := validate(lead, nil, tc.record)
+				want := lead
+				if tc.kept {
+					want += "\n\n" + drawer("```\n"+tc.record+"\n```")
+				}
+				want += "\n\n" + gate
+				if err != nil || got != want {
+					t.Fatalf("body=%q want %q, err=%v", got, want, err)
+				}
+			})
+		}
+	})
 	t.Run("accepts concise Before and After bullets", func(t *testing.T) {
 		body := "- Before, maintainers opened raw logs → After, failed checks appear beside their commands."
 		if _, err := validate(body+"\n\n"+drawer(records), submission); err != nil {
@@ -682,6 +706,69 @@ func TestCandidateVerificationOutcomes(t *testing.T) {
 			_, err = Validate("pr_preparation", pr, pyjson.O("submission_evidence", value))
 			if (err == nil) != tc.valid || err != nil && !strings.Contains(err.Error(), "concrete outcome") {
 				t.Fatalf("PR preparation validation returned %v, valid=%v", err, tc.valid)
+			}
+		})
+	}
+}
+
+func TestRecordedVerificationOutcomes(t *testing.T) {
+	const command = "go test ./..."
+	commands := []any{command}
+	pr := result("open_pr")
+	pr.Set("title", "Fixture PR")
+	pr.Set("body", "Reviewers can see the verification results.")
+	for _, tc := range []struct {
+		outcome string
+		valid   bool
+	}{
+		{"Tests were not run. Then verify the results.", false},
+		{"Build and test summary. The checks were not run.", false},
+		{"Verification is still pending; CI will handle it.", false},
+		{"Pass/fail status is in tmp/review-result.json.", false},
+		{"Failure details are in tmp/a.log", false},
+		{"Not run yet. See CI.", false},
+		{"The checks were skipped. Details follow.", false},
+		{"Tests were not executed; the reviewer can run them.", false},
+		{"No results recorded. Follow the commands above.", false},
+		{"Pass or fail status is in tmp/a.log", false},
+		{"Passed or failed status is in tmp/a.log", false},
+		{"Whether it passed is in tmp/a.log", false},
+		{"Unit tests passed. Integration tests were not run.", true},
+		{"Not run on iOS; 26 screenshots reviewed on Android.", true},
+		{"Mocks regenerated with no changes. E2E not run.", true},
+		{"Android check not applicable; the generated files are unchanged.", true},
+		{"The database check was skipped. The migration file matches the schema dump.", true},
+		{"iOS not run. Worktree clean.", true},
+		{"Passed; full log in tmp/a.log", true},
+		{"Failed as expected; output in tmp/a.log", true},
+		{"Passed with pass/fail counts in tmp/a.log", true},
+		{"12 passed, 0 failed (tmp/a.log)", true},
+		{"5m37s", true},
+		{"unchanged from base", true},
+		{"Median elapsed time: 5ms. iOS not run.", true},
+		{"Android tests took 5m37s. iOS not run.", true},
+	} {
+		t.Run(tc.outcome, func(t *testing.T) {
+			for _, shape := range []struct {
+				name     string
+				evidence *pyjson.Object
+			}{
+				{"grouped", pyjson.O("commands", []any{command, "go vet ./..."}, "outcomes", []any{tc.outcome})},
+				{"paired", pyjson.O("commands", commands, "outcomes", []any{tc.outcome})},
+				{"record", pyjson.O("commands", []any{pyjson.O("command", command, "outcome", tc.outcome)})},
+				{"string", pyjson.O("commands", commands, "outcomes", tc.outcome)},
+				{"object", pyjson.O("commands", commands, "outcomes", pyjson.O("checks", tc.outcome))},
+			} {
+				t.Run(shape.name, func(t *testing.T) {
+					err := ValidateSubmissionEvidence(shape.evidence)
+					if (err == nil) != tc.valid || err != nil && !strings.Contains(err.Error(), "concrete outcome") {
+						t.Errorf("ValidateSubmissionEvidence returned %v, valid=%v", err, tc.valid)
+					}
+					_, err = Validate("pr_preparation", pr, pyjson.O("submission_evidence", shape.evidence))
+					if (err == nil) != tc.valid || err != nil && !strings.Contains(err.Error(), "concrete outcome") {
+						t.Errorf("PR preparation validation returned %v, valid=%v", err, tc.valid)
+					}
+				})
 			}
 		})
 	}

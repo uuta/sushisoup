@@ -436,6 +436,8 @@ var (
 	outcomeLead         = regexp.MustCompile(`(?i)^(?:before|after)\s*[:,—–-]`)
 	executedLead        = regexp.MustCompile(`(?i)^(?:i |we |reviewer )?(?:ran|executed|tested|checked|invoked|verified)\b`)
 	commandResult       = regexp.MustCompile(`(?i)\b(pass(?:ed|es)?|ok|fail(?:ed|ure|ures)?|succeeded|completed successfully|successful(?:ly)?|exit(?:ed)?(?: code| status)? [0-9]+|green|no (?:errors|failures|diagnostics)|without (?:errors|failures|diagnostics))\b`)
+	resultLabel         = regexp.MustCompile(`(?i)\b(?:pass(?:ed)?\s*(?:/|\s+or\s+)\s*fail(?:ed)?|failure details|whether (?:it |they )?(?:pass(?:ed|es)?|fail(?:ed|s)?))\b`)
+	unquotedResult      = regexp.MustCompile(`(?:^.*?\s+[—–→]\s+)?(` + resultLabel.String() + `|` + commandResult.String() + `)`)
 	quotedCommand       = regexp.MustCompile("`([^`]+)`")
 	commandPrefix       = regexp.MustCompile(`(?i)^(?:go|git|rg|make|mise|npm|npx|pnpm|yarn|cargo|pytest|python[0-9.]*|bun|uv|docker|curl|sh|bash|env|rtk|swift|gradle|mvn|dotnet)\b|^[^\s]+[/=-][^\s]*|^\S+\s+-`)
 	proseSeparator      = regexp.MustCompile(`(?i)(?:\s+and(?:\s+(?:it|they))?|\s+with|\s+(?:it|they))$`)
@@ -443,6 +445,7 @@ var (
 	pointerCue          = regexp.MustCompile(`(?i)\b(?:see|refer to|inspect|find|open|read|in|at|from)\b`)
 	cleanWorktree       = regexp.MustCompile(`(?i)^(?:clean worktree|(?:the )?worktree (?:is |was )?clean)\b`)
 	recordedTiming      = regexp.MustCompile(`(?i)^median\b[^\n]*:\s*[0-9]+(?:\.[0-9]+)?\s*(?:ns|us|µs|μs|ms|s)(?:[.!])?$`)
+	descriptiveResult   = regexp.MustCompile(`(?i)\b(?:[0-9]+(?:\.[0-9]+)?(?:ns|us|[µμ]s|ms|s|m|h))+\b|\b(?:[0-9]+|no changes|unchanged|matches the schema dump)\b`)
 	pendingWork         = `\b(?:not (?:yet )?(?:run|executed|tested|verified)|pending|will (?:need to |have to )?run|should run|(?:need|required|left|yet|plan) to run|to be (?:run|verified)|must run)\b`
 	pendingCheck        = regexp.MustCompile(`(?i)` + pendingWork + `|^\s*(?:[-*]\s*)?(?:(?:please|then|still)\s+)?(?:run|rerun|repeat|verify|check|todo|pending|will|should|must|need)\b`)
 	unrecordedOutcome   = regexp.MustCompile(`(?i)` + pendingWork + `|\b(?:` +
@@ -750,8 +753,10 @@ func concreteRecordedOutcome(value any) bool {
 			return concreteOutcome(value)
 		}
 		// An omitted check can share a summary with a recorded result.
-		// Apply the same rule to each clause so descriptive results still count.
-		return slices.ContainsFunc(outcomeClauses.Split(value, -1), recordedOutcomeClause)
+		return slices.ContainsFunc(outcomeClauses.Split(value, -1), func(clause string) bool {
+			return !unrecordedOutcome.MatchString(strings.TrimSpace(clause)) &&
+				(checkResult.MatchString(clause) || descriptiveResult.MatchString(clause)) && concreteOutcome(clause)
+		})
 	case bool:
 		return true
 	case []any:
@@ -773,10 +778,6 @@ func concreteRecordedOutcome(value any) bool {
 		_, err := strconv.ParseFloat(pyjson.Str(value), 64)
 		return err == nil
 	}
-}
-
-func recordedOutcomeClause(value string) bool {
-	return !unrecordedOutcome.MatchString(strings.TrimSpace(value)) && concreteOutcome(value)
 }
 
 func namedOutcomes(value any) map[string]string {
@@ -834,7 +835,7 @@ func concreteOutcome(outcome string) bool {
 		return false
 	}
 	if ref := artifactReference.FindStringIndex(outcome); ref != nil {
-		report := outcome[:ref[0]]
+		report := resultLabel.ReplaceAllString(outcome[:ref[0]], "")
 		if cue := pointerCue.FindStringIndex(report); cue != nil {
 			report = report[:cue[0]]
 		}
@@ -852,10 +853,11 @@ func proseCheck(value string) (verificationCheck, bool) {
 	if quoted := quotedCommand.FindStringSubmatchIndex(statement); quoted != nil {
 		command = statement[quoted[2]:quoted[3]]
 		outcome = strings.TrimLeft(statement[quoted[1]:], " :;—–→-")
-	} else if status := commandResult.FindStringIndex(statement); status != nil && commandPrefix.MatchString(statement) {
-		command = strings.TrimRight(statement[:status[0]], " :;—–→-")
+	} else if status := unquotedResult.FindStringSubmatchIndex(statement); status != nil && commandPrefix.MatchString(statement) {
+		// Prefer a result after an explicit separator over words in command arguments.
+		command = strings.TrimRight(statement[:status[2]], " :;—–→-")
 		command = proseSeparator.ReplaceAllString(command, "")
-		outcome = statement[status[0]:]
+		outcome = statement[status[2]:]
 	}
 	outcome = strings.TrimSuffix(strings.TrimSpace(outcome), ".")
 	check := verificationCheck{command: command, outcome: outcome, prose: value}
