@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/uuta/sushisoup/internal/pmprotocol"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/pytext"
 	"github.com/uuta/sushisoup/internal/pyuuid"
@@ -172,6 +173,11 @@ func (s *Store) submitEngineer(a engineerSubmission, replayOnly bool) (submissio
 			}
 			submission = existing
 			return nil
+		}
+		if a.Kind == "candidate" {
+			if err := pmprotocol.ValidateSubmissionEvidence(reviewObject(a.Evidence)); err != nil {
+				return EngineerMalformed(err.Error() + `. Example: {"commands":["go test ./..."],"outcomes":["passed"]}`)
+			}
 		}
 		if replayOnly {
 			return nil

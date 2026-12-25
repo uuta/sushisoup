@@ -71,14 +71,32 @@ func (s *Store) CommandResume(repo string, issue int, reset bool, actor, reason 
 	status := "ready"
 	var preview *PMStep
 	if !cancelled && run.Get("pr_number") == nil {
-		preview, err = residualPreviewToResume(tx, run)
+		rejected, err := prFormatToResume(tx, run)
 		if err != nil {
 			return nil, err
 		}
-		if preview != nil {
+		var stepID string
+		if rejected != nil {
+			stepID, err = copyPMStep(tx, rejected, "resume:"+pyjson.Str(rejected.Get("step_execution_id"))+":retry")
+			if err != nil {
+				return nil, err
+			}
+			if stepID == "" {
+				return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "PR preparation already has a resume step; nothing resumed")
+			}
+		} else {
+			preview, err = residualPreviewToResume(tx, run)
+			if err != nil {
+				return nil, err
+			}
+			if preview != nil {
+				stepID = preview.ID
+			}
+		}
+		if stepID != "" {
 			status = "reviewing"
 			details.Set("resumed_status", status)
-			details.Set("resumed_pr_preparation_step_id", preview.ID)
+			details.Set("resumed_pr_preparation_step_id", stepID)
 		}
 	}
 	auditRaw, err := reviewJSON(audit)

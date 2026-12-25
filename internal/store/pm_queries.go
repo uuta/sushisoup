@@ -29,8 +29,8 @@ const pmClaim1SQL = `WITH candidate AS (
                    ORDER BY s.enqueued_at FOR UPDATE SKIP LOCKED LIMIT 1
                ) UPDATE pm_step_executions s
                  SET state='running',owner_token=$3,started_at=now()
-               FROM candidate WHERE s.step_execution_id=candidate.step_execution_id
-               RETURNING s.*`
+               FROM candidate, agent_runs r WHERE s.step_execution_id=candidate.step_execution_id AND r.run_id=s.agent_run_id
+               RETURNING s.*, CASE WHEN s.step_kind='pr_preparation' AND r.status='reviewing' THEN ` + prFormatRequest + ` END AS pr_format_request`
 
 // app/pm_steps.py:867; arguments: pid, pgid, id, owner, generation
 const pmRecordProcess1SQL = `UPDATE pm_step_executions SET process_pid=$1,

@@ -436,3 +436,47 @@ func TestEngineerSemanticRejection(t *testing.T) {
 		})
 	}
 }
+
+func TestEngineerCandidateMissingOutcomeAndReplay(t *testing.T) {
+	for _, replay := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replay=%t", replay), func(t *testing.T) {
+			s, _ := testStore(t)
+			a := seedEngineerSubmission(t, s, false)
+			corrected := a.Evidence
+			a.Evidence = pyjson.O("commands", []any{"fixture check"})
+			if replay {
+				_, _, payload, err := a.validate(false)
+				require.NoError(t, err)
+				run, err := s.reviewRun(a.Repo, a.Issue)
+				require.NoError(t, err)
+				payload.Set("agent_run_id", run.Get("run_id"))
+				payload.Set("pm_step_execution_id", a.Step)
+				payload.Set("run_generation", a.Generation)
+				hash, err := CommandHash(payload)
+				require.NoError(t, err)
+				launcherExec(t, s, `INSERT INTO engineer_submissions (submission_id,agent_run_id,pm_step_execution_id,run_generation,base_sha,submitted_head_sha,result_kind,verification_evidence,payload_sha256)
+VALUES ($1,$2,$3,$4,$5,$6,'candidate','{"commands":["fixture check"]}',$7)`, a.IDs[0], run.Get("run_id"), a.Step, a.Generation, a.Base, a.Head, hash)
+				row, created, err := s.submitEngineer(a, true)
+				require.NoError(t, err)
+				require.False(t, created)
+				require.Equal(t, hash, row.Get("payload_sha256"))
+				a.Evidence = corrected
+				_, _, err = s.submitEngineer(a, true)
+				require.ErrorContains(t, err, "different submission")
+				return
+			}
+			row, created, err := s.submitEngineer(a, true)
+			require.ErrorContains(t, err, "requires a concrete outcome for the commands")
+			require.ErrorContains(t, err, `"outcomes":["passed"]`)
+			require.True(t, reviewprotocol.IsClass(err, reviewprotocol.ClassEngineerReportMalformed))
+			require.False(t, created)
+			require.Nil(t, row)
+			require.Zero(t, engineerCount(t, s, "engineer_submissions"))
+			a.Evidence = corrected
+			row, created, err = s.submitEngineer(a, false)
+			require.NoError(t, err)
+			require.True(t, created)
+			require.Equal(t, a.IDs[0], row.Get("submission_id"))
+		})
+	}
+}
