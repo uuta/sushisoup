@@ -77,16 +77,23 @@ func TestWorktreeCleanupWithGit(t *testing.T) {
 				}
 				watcherExec(t, s, trigger)
 			}
-			var detached, interactive *exec.Cmd
-			var detachedExited, interactiveExited <-chan struct{}
+			type childProcess struct {
+				cmd    *exec.Cmd
+				exited <-chan struct{}
+			}
+			var children []childProcess
+			var interactivePID int
 			if scenario == "removed" || scenario == "terminal" {
-				detached = exec.Command("sh", "-c", "printf ready; exec sleep 60")
+				detached := exec.Command("sh", "-c", "printf ready; read line")
 				detached.Dir = wt
 				detached.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-				detachedExited = startCleanupTestProcess(t, detached)
+				// Keep the detached process alive until signaled or cleaned up.
+				_, err := detached.StdinPipe()
+				require.NoError(t, err)
+				children = append(children, childProcess{detached, startCleanupTestProcess(t, detached)})
 			}
 			if scenario == "terminal" {
-				interactive = exec.Command("python3", "-c", `import os, fcntl, termios
+				interactive := exec.Command("python3", "-c", `import os, fcntl, termios
 master, slave = os.openpty()
 os.setsid()
 fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
@@ -97,11 +104,37 @@ for fd in (0, 1, 2):
 os.execv("/bin/sh", ["sh", "-c", "read line"])
 `)
 				interactive.Dir = wt
-				interactiveExited = startCleanupTestProcess(t, interactive)
-				tty, err := exec.Command("ps", "-p", strconv.Itoa(interactive.Process.Pid), "-o", "tty=").Output()
-				require.NoError(t, err)
-				require.NotContains(t, strings.TrimSpace(string(tty)), "?")
-				require.NotEmpty(t, strings.TrimSpace(string(tty)))
+				children = append(children, childProcess{interactive, startCleanupTestProcess(t, interactive)})
+				interactivePID = interactive.Process.Pid
+			}
+			// Include the test runner so ps output has a row even without child fixtures.
+			// Only children can get a cwd entry for the worktree below.
+			pids := []string{strconv.Itoa(os.Getpid())}
+			for _, child := range children {
+				pids = append(pids, strconv.Itoa(child.cmd.Process.Pid))
+			}
+			terminals, err := exec.Command("ps", "-p", strings.Join(pids, ","), "-o", "pid=,tty=").Output()
+			require.NoError(t, err)
+			cwd, err := filepath.EvalSymlinks(wt)
+			require.NoError(t, err)
+			readProcesses := func(name string, _ ...string) ([]byte, error) {
+				switch name {
+				case "lsof":
+					var output []byte
+					for _, child := range children {
+						select {
+						case <-child.exited:
+						default:
+							output = fmt.Appendf(output, "p%d\x00\nn%s\x00\n", child.cmd.Process.Pid, cwd)
+						}
+					}
+					return output, nil
+				case "ps":
+					// Exited fixtures have no cwd entry and are ignored by the scan.
+					return terminals, nil
+				default:
+					return nil, fmt.Errorf("unexpected process scan command %q", name)
+				}
 			}
 			calls := 0
 			cleanup := func(run *WatcherRun) (WorktreeCleanup, func() WorktreeCleanup) {
@@ -113,7 +146,10 @@ os.execv("/bin/sh", ["sh", "-c", "read line"])
 						local.RemainingProcesses = 1
 						err = fmt.Errorf("injected stop failure (1 remaining)")
 					} else {
-						local, err = worktree.Remove(repo, target, "feat/1", head, nil)
+						local, err = worktree.RemoveWithProcessReader(repo, target, "feat/1", head, readProcesses)
+					}
+					if fault {
+						require.NoError(t, err, "local worktree removal failed")
 					}
 					outcome := WorktreeCleanup{Path: target, HeadSHA: local.HeadSHA, StoppedProcesses: &local.StoppedProcesses, RemainingProcesses: &local.RemainingProcesses, Outcome: "removed"}
 					if err != nil {
@@ -127,16 +163,17 @@ os.execv("/bin/sh", ["sh", "-c", "read line"])
 				}
 			}
 			observed := watcherRun(t, s)
-			err := s.CleanupFinishedWorktree(fixtureAs[WatcherRun](observed), cleanup)
+			err = s.CleanupFinishedWorktree(fixtureAs[WatcherRun](observed), cleanup)
 			if fault {
-				require.Error(t, err)
-				require.NoDirExists(t, wt)
 				if scenario == "connection_loss" {
+					require.Error(t, err)
 					s.conn, err = pgx.Connect(context.Background(), databaseURL)
 					require.NoError(t, err)
 				} else {
+					require.ErrorContains(t, err, "injected cleanup event failure")
 					watcherExec(t, s, "DROP TRIGGER fail_cleanup_event ON run_events")
 				}
+				require.NoDirExists(t, wt)
 				attempt, readErr := reviewOne(s.conn, "SELECT payload FROM run_events WHERE kind='worktree_cleanup_reserved' AND agent_run_id=$1", observed.Get("run_id"))
 				require.NoError(t, readErr)
 				require.NotNil(t, attempt)
@@ -185,15 +222,10 @@ os.execv("/bin/sh", ["sh", "-c", "read line"])
 				require.NoError(t, exec.Command("git", "-C", main, "show-ref", "--verify", "refs/heads/feat/1").Run())
 			}
 			if scenario == "terminal" {
-				require.Contains(t, result.Get("reason"), "controlling terminal")
+				require.Contains(t, result.Get("reason"), fmt.Sprintf("PID %d has a controlling terminal", interactivePID))
 				require.True(t, pyjson.Equal(0, result.Get("stopped_processes")))
 				require.True(t, pyjson.Equal(2, result.Get("remaining_processes")))
-				for _, child := range []struct {
-					cmd    *exec.Cmd
-					exited <-chan struct{}
-				}{
-					{detached, detachedExited}, {interactive, interactiveExited},
-				} {
+				for _, child := range children {
 					require.NoError(t, child.cmd.Process.Signal(syscall.Signal(0)))
 					select {
 					case <-child.exited:

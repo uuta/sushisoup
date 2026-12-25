@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/uuta/sushisoup/internal/config"
 )
@@ -22,8 +24,22 @@ func Remove(repo config.Repository, recordedPath, branch, mergedHead string, env
 }
 
 func RemoveContext(ctx context.Context, repo config.Repository, recordedPath, branch, mergedHead string, environment []string) (Removal, error) {
+	return removeWithProcessScan(ctx, repo, recordedPath, branch, mergedHead, func() (map[int]processInfo, error) {
+		return processDirectoriesWithEnvironment(ctx, environment)
+	}, environment)
+}
+
+// RemoveWithProcessReader lets tests supply lsof and ps output in memory while
+// exercising the same parsing, process protection, and Git removal as Remove.
+func RemoveWithProcessReader(repo config.Repository, recordedPath, branch, mergedHead string, read func(string, ...string) ([]byte, error)) (Removal, error) {
+	return removeWithProcessScan(context.Background(), repo, recordedPath, branch, mergedHead, func() (map[int]processInfo, error) {
+		return readProcessDirectories(read)
+	}, nil)
+}
+
+func removeWithProcessScan(ctx context.Context, repo config.Repository, recordedPath, branch, mergedHead string, scan func() (map[int]processInfo, error), environment []string) (Removal, error) {
 	return remove(ctx, repo, recordedPath, branch, mergedHead, func(target string) (int, int, error) {
-		return stopWorktreeProcesses(ctx, target, environment)
+		return terminateProcesses(target, 10*time.Second, time.Second, scan, syscall.Kill)
 	}, environment)
 }
 

@@ -39,6 +39,10 @@ func processDirectoriesWithEnvironment(parent context.Context, environment []str
 		}
 		return out, nil
 	}
+	return readProcessDirectories(read)
+}
+
+func readProcessDirectories(read func(string, ...string) ([]byte, error)) (map[int]processInfo, error) {
 	out, err := read("lsof", "-nP", "-a", "-d", "cwd", "-Fpn0")
 	if err != nil {
 		return nil, err
@@ -104,11 +108,6 @@ func parseProcessDirectories(out []byte) (map[int]string, error) {
 		}
 	}
 	return dirs, nil
-}
-
-func stopWorktreeProcesses(ctx context.Context, target string, environment []string) (int, int, error) {
-	directories := func() (map[int]processInfo, error) { return processDirectoriesWithEnvironment(ctx, environment) }
-	return terminateProcesses(target, 10*time.Second, time.Second, directories, syscall.Kill)
 }
 
 func terminateProcesses(target string, grace, killWait time.Duration, directories func() (map[int]processInfo, error), signal func(int, syscall.Signal) error) (int, int, error) {
