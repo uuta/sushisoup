@@ -336,8 +336,9 @@ func voidPRTag(tag string) bool {
 // not appear literally in the source. Check the same rendered tree used for
 // body validation so those forms fail closed instead of reaching GitHub.
 func credentialInRenderedEvidence(node *html.Node) bool {
-	text := evidenceText(node)
-	if redact.Credentials(text) != text {
+	var proseValueStarts []int
+	text := renderedText(node, false, &proseValueStarts)
+	if redact.CredentialsWithProse(text, proseValueStarts) != text {
 		return true
 	}
 	checkLink := func(n *html.Node) bool {
@@ -373,10 +374,10 @@ func hiddenHTML(node *html.Node) bool {
 }
 
 func evidenceText(node *html.Node) string {
-	return renderedText(node, false)
+	return renderedText(node, false, nil)
 }
 
-func renderedText(node *html.Node, useLocalPaths bool) string {
+func renderedText(node *html.Node, useLocalPaths bool, proseValueStarts *[]int) string {
 	var text strings.Builder
 	var visit func(*html.Node)
 	visit = func(n *html.Node) {
@@ -397,6 +398,15 @@ func renderedText(node *html.Node, useLocalPaths bool) string {
 		}
 		for child := range n.ChildNodes() {
 			visit(child)
+		}
+		// Record where prose immediately after inline code starts, without
+		// disrupting the joined text seen by the other credential patterns.
+		next := n.NextSibling
+		if proseValueStarts != nil && n.DataAtom == atom.Code && next != nil &&
+			next.Type == html.TextNode && n.Parent.DataAtom != atom.Pre {
+			if match := proseAfterCode.FindStringSubmatchIndex(next.Data); match != nil {
+				*proseValueStarts = append(*proseValueStarts, text.Len()+match[3])
+			}
 		}
 	}
 	visit(node)
@@ -429,6 +439,7 @@ func isVerificationHeading(node *html.Node, visible string) bool {
 }
 
 var (
+	proseAfterCode      = regexp.MustCompile(`^([ \t]+)\pL`)
 	verificationHeading = regexp.MustCompile(`(?i)^(?:(?:local|automated|manual) )?(?:verification|validation|tests?|checks?|testing)(?: (?:commands|results|evidence|logs|run))?\s*:?$`)
 	localArtifact       = regexp.MustCompile(`^(?:\.{1,2}/)*/?tmp/\S+`)
 	artifactPointer     = regexp.MustCompile(`!?\[[^\]]*\]\(<?((?:\./)?tmp/[^) >]+)>?\)`)
@@ -486,7 +497,7 @@ func pointerOnlyBlock(node *html.Node) bool {
 	if !hiddenHTML(node) {
 		switch node.DataAtom {
 		case atom.P, atom.Li, atom.Pre, 0:
-			if onlyArtifact(strings.TrimSpace(renderedText(node, true))) {
+			if onlyArtifact(strings.TrimSpace(renderedText(node, true, nil))) {
 				return true
 			}
 		}

@@ -205,6 +205,56 @@ func TestPRPreparationRejectsCredentialInModelDescription(t *testing.T) {
 	}
 }
 
+func TestPRPreparationInlineCodeCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		reject     bool
+	}{
+		{"token argument", "The script passes a quoted `--token` argument as a single value.", false},
+		{"password option", "The command has a new `--password` option.", false},
+		{"API key flag", "Reads the `--api-key` flag from the caller.", false},
+		{"two options", "Adds `--token` and `--password` to the command.", false},
+		{"assignment mention", "Checks that `API_KEY=` is set.", false},
+		{"list", "- The `--token` option.\n- The `--password` option.", false},
+		{"closing parenthesis", "The command accepts one credential (the `--token` option).", false},
+		{"closing double quote", "The help text says \"use the `--token` option\".", false},
+		{"closing single quote", "The help text says 'use the `--token` option'.", false},
+		{"code value", "The command uses `--token` `fixture7`.", true},
+		{"plain value", "The command uses `--token` fixture7.", true},
+		{"bold value", "The command uses `--token` **fixture7**.", true},
+		{"bold option", "The command uses **--token** fixture7.", true},
+		{"colon after code", "The command uses `password`: fixture7.", true},
+		{"adjacent assignment", "The command uses `API_KEY=`fixture7.", true},
+		{"assignment with code value", "The command uses `API_KEY=` `fixture7`.", true},
+		{"HTML split option", "The command uses --tok<b></b>en fixture7.", true},
+		{"authorization header", "The request uses `Authorization:` Basic fixture7.", true},
+		{"bearer header", "The request uses `Bearer` fixture.", true},
+		{"PEM header", "The fixture uses `-----BEGIN` PRIVATE KEY-----fixture7-----END PRIVATE KEY-----.", true},
+		{"nonbreaking space in value", "The command uses `--password` fixture.&nbsp;7.", true},
+		{"digits in adjacent formatting", "The command uses `--password` fixture<b>7</b>.", true},
+		{"letters in code value", "The command uses `--token` `fixture`.", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			value := result("open_pr")
+			value.Set("title", "Document command options")
+			value.Set("body", tc.body)
+			validated, err := Validate("pr_preparation", value, pyjson.O())
+			if tc.reject {
+				if err == nil || !strings.Contains(err.Error(), "open_pr body contains a credential in rendered text or a link") {
+					t.Fatalf("expected rendered credential rejection, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := Text(validated, "body"); got != tc.body {
+				t.Errorf("published body = %q, want %q", got, tc.body)
+			}
+		})
+	}
+}
+
 func TestPRPreparationRejectsCredentialInModelDrawer(t *testing.T) {
 	value := result("open_pr")
 	value.Set("title", "Publish masked verification evidence")

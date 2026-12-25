@@ -4,6 +4,7 @@ package redact
 import (
 	"encoding/json"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -204,20 +205,30 @@ var (
 	contraction = regexp.MustCompile(`(?i)^'(?:s|t|re|ve|d|ll|m)(?:\s|[,!.?:;]\s)`)
 	possessive  = regexp.MustCompile(`(?i)^s'(?:\s|[,!.?:;]\s)`)
 	variable    = regexp.MustCompile(`^\$(?:[a-zA-Z_][a-zA-Z_0-9]*|\{[a-zA-Z_][a-zA-Z_0-9]*\})$`)
+	proseValue  = regexp.MustCompile(`^\pL+[\p{Pe}\p{Pf}.,!?;:"']*$`)
 )
 
 // Credentials preserves command syntax and environment-variable references
 // while masking literal credentials before evidence is used as PR Markdown.
 func Credentials(s string) string {
-	s = maskCurl(s)
-	s = privateKey.ReplaceAllString(s, masked)
-	s = userInfo.ReplaceAllString(s, "${1}"+masked+"@")
-	s = authValue.ReplaceAllString(s, "${1}"+masked)
-	s = maskValues(s)
-	return KnownTokens(s)
+	return CredentialsWithProse(s, nil)
 }
 
-func maskValues(s string) string {
+// CredentialsWithProse masks rendered text. Sorted proseValueStarts mark
+// candidate value offsets after inline code, where a letters-only word
+// with optional sentence punctuation is allowed.
+func CredentialsWithProse(s string, proseValueStarts []int) string {
+	maskedText := maskCurl(s)
+	maskedText = privateKey.ReplaceAllString(maskedText, masked)
+	maskedText = userInfo.ReplaceAllString(maskedText, "${1}"+masked+"@")
+	maskedText = authValue.ReplaceAllString(maskedText, "${1}"+masked)
+	if maskedText != s {
+		proseValueStarts = nil // Masking may have shifted the offsets.
+	}
+	return KnownTokens(maskValues(maskedText, proseValueStarts))
+}
+
+func maskValues(s string, proseValueStarts []int) string {
 	prefixes := valuePrefix.FindAllStringSubmatchIndex(s, -1)
 	if len(prefixes) == 0 {
 		return s
@@ -281,6 +292,9 @@ func maskValues(s string) string {
 			continue
 		}
 		value := s[start : start+length]
+		if _, atBoundary := slices.BinarySearch(proseValueStarts, start); atBoundary && proseValue.MatchString(value) {
+			continue
+		}
 		close := 0
 		if width > 0 {
 			close = 1
