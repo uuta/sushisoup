@@ -2,9 +2,11 @@ package pmservice
 
 import (
 	"bytes"
+	"fmt"
 	"github.com/uuta/sushisoup/internal/store"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -205,6 +207,37 @@ func TestPMStreamFailureCodes(t *testing.T) {
 			call := model.EXPECT().Run(mock.Anything).Return(nil, sentinel).Once()
 			db.EXPECT().PMFail(passID, "owner", "generation", code, false).Return(nil).Once().NotBefore(call)
 			require.ErrorIs(t, w.execute(fixtureRow[store.PMStep](t, job), w.serviceCwd), sentinel)
+		})
+	}
+}
+
+func TestPMClaudeResultFailureCodes(t *testing.T) {
+	if err := exec.Command("/usr/bin/unshare", "--user", "--map-current-user", "--mount", "/usr/bin/bwrap",
+		"--unshare-pid", "--ro-bind", "/", "/", "--", "/bin/true").Run(); err != nil {
+		t.Skipf("Linux sandbox unavailable: %v", err)
+	}
+	for _, tc := range []struct {
+		status, exit int
+		code         string
+	}{
+		{401, 1, "provider_sign_in_failed"},
+		{500, 1, "nonzero_exit"},
+		{500, 0, "provider_failure"},
+	} {
+		t.Run(fmt.Sprintf("%d/exit%d", tc.status, tc.exit), func(t *testing.T) {
+			w, job, db, _ := executeFixture(t, "planning")
+			job.Set("engine", "claude")
+			job.Set("model", "claude-opus-5-5")
+			job.Set("effort", "medium")
+			job.Set("deadline_at", w.d.Now().Add(5*time.Second).Format(time.RFC3339Nano))
+			env := map[string]string{"HOME": w.serviceCwd, "PATH": w.serviceCwd + ":/usr/bin:/bin"}
+			w.d.Lookup = func(key string) (string, bool) { v, ok := env[key]; return v, ok }
+			w.d.Model = &reviewprocess.Runner{}
+			fixture := fmt.Sprintf("#!/bin/sh\n/bin/cat >/dev/null\nprintf '%%s\\n' '{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"api_error_status\":%d}'\nexit %d\n", tc.status, tc.exit)
+			require.NoError(t, os.WriteFile(filepath.Join(w.serviceCwd, "claude"), []byte(fixture), 0700))
+			started := db.EXPECT().PMRecordProcess(passID, "owner", "generation", mock.Anything, mock.Anything).Return(nil).Once()
+			db.EXPECT().PMFail(passID, "owner", "generation", tc.code, false).Return(nil).Once().NotBefore(started)
+			require.Equal(t, tc.code, errorCode(w.execute(fixtureRow[store.PMStep](t, job), w.serviceCwd)))
 		})
 	}
 }

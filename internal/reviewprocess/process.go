@@ -673,7 +673,22 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	if o.slicePlanning() {
 		directory = o.planning.directory
 	}
+	check := func() error {
+		if o.Cancelled() {
+			return executionError(reviewprotocol.CodeCancelled)
+		}
+		if !time.Now().Before(o.Deadline) {
+			return executionError(reviewprotocol.CodeDeadlineExceeded)
+		}
+		return nil
+	}
 	cmd := &exec.Cmd{Path: program, Args: argv, Dir: directory, Env: childEnv, Stdin: inR, Stdout: outW, Stderr: errW, ExtraFiles: mountFiles, SysProcAttr: &syscall.SysProcAttr{Setsid: true}}
+	if sandbox != nil && sandbox.renewClaude != nil {
+		sandbox.renewClaude()
+		if err := check(); err != nil {
+			return nil, err
+		}
+	}
 	startErr := cmd.Start()
 	switch {
 	case startErr != nil && needsSandbox && (usesBubblewrap || usesAgySandbox || o.planning != nil || o.PlanningCompetition):
@@ -696,26 +711,11 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 			}
 		}
 	}()
-	check := func() error {
-		if o.Cancelled() {
-			return executionError(reviewprotocol.CodeCancelled)
-		}
-		if !time.Now().Before(o.Deadline) {
-			return executionError(reviewprotocol.CodeDeadlineExceeded)
-		}
-		return nil
-	}
 	if sandbox != nil {
 		unavailable := sandboxUnavailable(o.Engine)
 		mounts, err := bubblewrapLaunchMounts(outR, o.Deadline)
 		if err != nil || !sandbox.launchMasksCurrent(mounts) {
 			return nil, unavailable
-		}
-		if sandbox.renewClaude != nil {
-			sandbox.renewClaude()
-			if err := check(); err != nil {
-				return nil, err
-			}
 		}
 		if _, err := io.WriteString(inW, "go\n"); err != nil {
 			return nil, unavailable
@@ -1224,7 +1224,7 @@ func prepareBubblewrap(o Options, argv []string, scratch, home string, search, e
 			}
 		}
 		configPath = configSource
-		sandbox.renewClaude = func() { renewClaude(o, configFD, argv[0], launchProgram, worktree, search, sandbox.env) }
+		sandbox.renewClaude = func() { renewClaude(o, configFD, configuredPath, argv[0], launchProgram, worktree, sandbox.env) }
 	}
 	if explicitConfig && configuredPath != "" {
 		// Keep the provider's config path independent of the host pathname,

@@ -2,20 +2,18 @@ package reviewprocess
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 )
 
 var claudeRenewal = make(chan struct{}, 1)
 
-func renewClaude(o Options, config *os.File, selected, program, worktree string, search, env []string) {
+func renewClaude(o Options, config *os.File, declared, selected, program, worktree string, env []string) {
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	stopping := func() bool { return o.Cancelled() || !time.Now().Before(o.Deadline) }
@@ -23,21 +21,36 @@ func renewClaude(o Options, config *os.File, selected, program, worktree string,
 		select {
 		case claudeRenewal <- struct{}{}:
 			defer func() { <-claudeRenewal }()
-			renewClaudeLocked(o, config, selected, program, worktree, search, env, tick)
+			renewClaudeLocked(o, config, declared, selected, program, worktree, env, tick)
 			return
 		case <-tick.C:
 		}
 	}
 }
 
-func renewClaudeLocked(o Options, config *os.File, selected, program, worktree string, search, env []string, tick *time.Ticker) {
+func renewClaudeLocked(o Options, config *os.File, declared, selected, program, worktree string, env []string, tick *time.Ticker) {
+	profile, err := resolveSandboxDirectory(declared, worktree)
+	pinned, pinErr := descriptorPath(config)
+	if err != nil || pinErr != nil || profile != pinned {
+		return
+	}
+	// Claude can write to the selected profile. Only read regular credentials
+	// that belong to it, without following file aliases.
+	path := "/proc/self/fd/" + strconv.FormatUint(uint64(config.Fd()), 10) + "/.credentials.json"
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+	if !singleRuntimeEnvLink(file) {
+		return
+	}
 	var credentials struct {
 		OAuth struct {
 			ExpiresAt *int64 `json:"expiresAt"`
 		} `json:"claudeAiOauth"`
 	}
-	configDir := "/proc/self/fd/"
-	raw, err := ReadArtifact(configDir + strconv.FormatUint(uint64(config.Fd()), 10) + "/.credentials.json")
+	raw, err := readRegularArtifact(file, maxArtifactBytes)
 	if err != nil || json.Unmarshal(raw, &credentials) != nil || credentials.OAuth.ExpiresAt == nil ||
 		time.Until(time.UnixMilli(*credentials.OAuth.ExpiresAt)) >= 5*time.Minute {
 		return
@@ -51,21 +64,33 @@ func renewClaudeLocked(o Options, config *os.File, selected, program, worktree s
 		return
 	}
 	defer os.RemoveAll(dir)
-	search = trustedRenewalPath(search, worktree)
-	if len(search) == 0 {
-		search = []string{"/dev/null"} // An empty PATH searches the working directory.
+	cwd, profile := filepath.Join(dir, "work"), filepath.Join(dir, "profile")
+	bwrap := systemBubblewrap()
+	if bwrap == "" || os.Mkdir(cwd, 0700) != nil || os.Mkdir(profile, 0700) != nil {
+		return
 	}
+	readyR, readyW, err := os.Pipe()
+	if err != nil {
+		return
+	}
+	defer readyR.Close()
+	defer readyW.Close()
 	// PID 1 waits for launcher children it adopts. Killing PID 1 makes
 	// Linux terminate and reap the namespace before Wait returns.
-	cmd := exec.Command("/bin/sh", "-c", `"$@"; while kill -0 -1 2>/dev/null; do /bin/sleep .02; done`,
-		"claude-renewal", program, "-p", "/cost", "--no-session-persistence", "--strict-mcp-config",
+	// Hide the candidate while leaving the host writable and PATH intact.
+	// Wait for approval in case the runner exits before Pdeathsig is set.
+	cmd := exec.Command("/bin/sh", "-c", `read -r ready <&4 || exit; exec 4<&-; "$@"; while kill -0 -1 2>/dev/null; do /bin/sleep .02; done`,
+		"claude-renewal", bwrap, "--unshare-user", "--disable-userns", "--bind", "/", "/", "--dev-bind", "/dev", "/dev", "--tmpfs", worktree,
+		"--bind-fd", "3", profile, "--chdir", cwd, "--",
+		program, "-p", "/cost", "--no-session-persistence", "--strict-mcp-config",
 		"--setting-sources", "", "--settings", claudeNoHooks)
-	cmd.Dir = dir
-	cmd.Env = append(slices.Clone(env), "TMPDIR="+dir, "CLAUDE_CONFIG_DIR="+configDir+"3", "PATH="+strings.Join(search, ":"))
-	cmd.ExtraFiles = []*os.File{config}
+	cmd.Dir = cwd
+	cmd.Env = append(slices.Clone(env), "TMPDIR="+cwd, "CLAUDE_CONFIG_DIR="+profile)
+	cmd.ExtraFiles = []*os.File{config, readyR}
 	uid, gid := os.Getuid(), os.Getgid()
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWPID,
+		Pdeathsig:   syscall.SIGKILL,
 		UidMappings: []syscall.SysProcIDMap{{ContainerID: uid, HostID: uid, Size: 1}},
 		GidMappings: []syscall.SysProcIDMap{{ContainerID: gid, HostID: gid, Size: 1}},
 	}
@@ -81,6 +106,11 @@ func renewClaudeLocked(o Options, config *os.File, selected, program, worktree s
 	if stopping() || cmd.Start() != nil {
 		return
 	}
+	readyR.Close()
+	if !stopping() {
+		_, _ = readyW.WriteString("go\n")
+	}
+	readyW.Close()
 	done := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(done) }()
 	timer := time.NewTimer(time.Until(deadline))
@@ -100,31 +130,4 @@ wait:
 	}
 	_ = cmd.Process.Kill()
 	<-done
-}
-
-// A trusted shim may reach any executable name through PATH. Keep only
-// directories whose entries cannot traverse the candidate worktree.
-func trustedRenewalPath(search []string, worktree string) []string {
-	var trusted []string
-	for _, dir := range search {
-		resolved, err := resolveSandboxDirectory(dir, worktree)
-		if err != nil {
-			continue
-		}
-		entries, err := os.ReadDir(resolved)
-		if err != nil {
-			continue
-		}
-		safe := !slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
-			if entry.Type()&os.ModeSymlink == 0 {
-				return false
-			}
-			_, err := resolveOutsideWorktree(filepath.Join(resolved, entry.Name()), worktree, false)
-			return err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ELOOP)
-		})
-		if safe {
-			trusted = append(trusted, resolved)
-		}
-	}
-	return trusted
 }

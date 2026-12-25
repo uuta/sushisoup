@@ -424,9 +424,10 @@ A configured directory that is absent maps to an absent path under a private
 read-only directory. The runner checks read and search access to an existing
 directory in both namespaces and validates the declared path during launch approval.
 Before a sandboxed Claude call on Linux, the runner makes a best-effort host
-`claude -p /cost` call to renew a sign-in whose access token expires within five
-minutes. A Claude result with API status 401 blocks the run with
-`provider_sign_in_failed` without an automatic retry.
+`claude -p /cost` call to renew a trusted sign-in whose access token expires within
+five minutes, with the worktree hidden from the launcher. A Claude result with
+API status 401 blocks the run with `provider_sign_in_failed` without an automatic
+retry.
 The runner rejects declared paths that resolve to the host `/tmp` root or
 match its device and inode, including paths outside the private `/tmp`.
 It hides inherited views of the host `/tmp` root and its files and directories.

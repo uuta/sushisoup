@@ -3,12 +3,14 @@ package reviewprocess
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/uuta/sushisoup/internal/pyshlex"
+	"github.com/uuta/sushisoup/internal/runtimeenv"
 )
 
 const renewedCredentials = `{"claudeAiOauth":{"expiresAt":4000000000000}}`
@@ -28,21 +30,39 @@ func TestClaudeRenewal(t *testing.T) {
 		{"timeout", expiredClaudeCredentials(), "hang", "", 1},
 		{"cancellation", expiredClaudeCredentials(), "hang", "", 1},
 		{"parallel", expiredClaudeCredentials(), "orphan", "renewed", 1},
-		{"selected config survives rename", expiredClaudeCredentials(), "rename", "renewed", 1},
+		{"config replaced during renewal", expiredClaudeCredentials(), "rename", "", 1},
+		{"runtime env linked during renewal", expiredClaudeCredentials(), "link", "", 1},
+		{"launcher alias replaced during renewal", expiredClaudeCredentials(), "replace-alias", "", 1},
+		{"worktree config", expiredClaudeCredentials(), "fail", "", 0},
+		{"aliased config from worktree", expiredClaudeCredentials(), "fail", "", 0},
+		{"credential symlink", expiredClaudeCredentials(), "fail", "", 0},
 		{"relative config from resolved worktree", expiredClaudeCredentials(), "renew", "renewed", 1},
 		{"worktree launcher", expiredClaudeCredentials(), "fail", "", 0},
 		{"aliased worktree launcher", expiredClaudeCredentials(), "fail", "", 0},
 		{"aliased worktree helper", expiredClaudeCredentials(), "helper", "renewed", 1},
+		{"search-only runtime", expiredClaudeCredentials(), "helper", "renewed", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
+			if tc.name == "aliased config from worktree" {
+				var err error
+				root, err = os.MkdirTemp("/var/tmp", "sushisoup-claude-config-alias-")
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, os.RemoveAll(root)) })
+			}
 			tree, home, bin := filepath.Join(root, "checkout", "tree"), filepath.Join(root, "home"), filepath.Join(root, "bin")
 			config := filepath.Join(home, ".claude")
 			env := map[string]string{"HOME": home, "PATH": bin + ":/usr/bin:/bin", "LANG": "C"}
 			switch tc.host {
 			case "rename":
+				env["CLAUDE_CONFIG_DIR"] = config
+			}
+			switch tc.name {
+			case "worktree config":
 				config = filepath.Join(tree, "claude")
 				env["CLAUDE_CONFIG_DIR"] = config
+			case "aliased config from worktree":
+				env["CLAUDE_CONFIG_DIR"] = filepath.Join(tree, "profile")
 			}
 			if tc.name == "relative config from resolved worktree" {
 				config = filepath.Join(root, "checkout", "claude")
@@ -52,7 +72,16 @@ func TestClaudeRenewal(t *testing.T) {
 				require.NoError(t, os.MkdirAll(dir, 0700))
 			}
 			if tc.credentials != "" {
-				require.NoError(t, os.WriteFile(filepath.Join(config, ".credentials.json"), []byte(tc.credentials), 0600))
+				credential := filepath.Join(config, ".credentials.json")
+				target := credential
+				if tc.name == "credential symlink" {
+					target = filepath.Join(home, "other-credentials")
+					require.NoError(t, os.Symlink(target, credential))
+				}
+				require.NoError(t, os.WriteFile(target, []byte(tc.credentials), 0600))
+			}
+			if tc.name == "aliased config from worktree" {
+				require.NoError(t, os.Symlink(config, env["CLAUDE_CONFIG_DIR"]))
 			}
 			pwd := tree
 			if tc.name == "relative config from resolved worktree" {
@@ -60,6 +89,7 @@ func TestClaudeRenewal(t *testing.T) {
 				require.NoError(t, os.Symlink(tree, pwd))
 			}
 			program := filepath.Join(bin, "claude")
+			var launcherAlias string
 			switch tc.name {
 			case "worktree launcher":
 				env["PATH"] = tree + ":" + env["PATH"]
@@ -79,6 +109,20 @@ func TestClaudeRenewal(t *testing.T) {
 				require.NoError(t, os.Symlink(helper, filepath.Join(unsafe, "helper")))
 				require.NoError(t, os.WriteFile(filepath.Join(bin, "helper"), []byte("#!/bin/sh\nexit 0\n"), 0700))
 				env["PATH"] = unsafe + ":" + env["PATH"]
+			case "search-only runtime":
+				runtimeBin := filepath.Join(root, "runtime")
+				require.NoError(t, os.Mkdir(runtimeBin, 0700))
+				require.NoError(t, os.WriteFile(filepath.Join(runtimeBin, "helper"), []byte("#!/bin/sh\nexit 0\n"), 0700))
+				require.NoError(t, os.Chmod(runtimeBin, 0100))
+				t.Cleanup(func() { require.NoError(t, os.Chmod(runtimeBin, 0700)) })
+				env["PATH"] = runtimeBin + ":" + env["PATH"]
+			case "launcher alias replaced during renewal":
+				aliases, err := os.MkdirTemp("/var/tmp", "sushisoup-claude-alias-")
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, os.RemoveAll(aliases)) })
+				launcherAlias = filepath.Join(aliases, "claude")
+				require.NoError(t, os.Symlink(program, launcherAlias))
+				env["PATH"] = aliases + ":" + env["PATH"]
 			}
 			script := fmt.Sprintf(`#!/bin/sh
 set -eu
@@ -99,6 +143,8 @@ if [ "${2:-}" = /cost ]; then
       /bin/mv %s %s
       /bin/mkdir %s
       renew ;;
+    link) /bin/ln "$HOME/runner.env" "$HOME/alias"; renew ;;
+    replace-alias) /bin/ln -sfn /bin/true %s; renew ;;
     hang)
       /bin/sh -c 'IFS= read -r stat < /proc/self/stat; printf "%%s" "${stat%%%% *}" > "$HOME/child"; exec /bin/sleep 5' &
       wait ;;
@@ -115,6 +161,7 @@ if ( : > "$directory/forbidden" ) 2>/dev/null; then exit 22; fi
 printf '%%s' %s
 `, pyshlex.Quote(renewedCredentials), pyshlex.Quote(tree), pyshlex.Quote(tc.host),
 				pyshlex.Quote(config), pyshlex.Quote(config+"-original"), pyshlex.Quote(config),
+				pyshlex.Quote(launcherAlias),
 				pyshlex.Quote(tc.sandbox), pyshlex.Quote(renewedCredentials),
 				pyshlex.Quote("{\"type\":\"result\",\"is_error\":false,\"subtype\":\"success\",\"structured_output\":{}}\n"))
 			require.NoError(t, os.WriteFile(program, []byte(script), 0700))
@@ -123,6 +170,18 @@ printf '%%s' %s
 				LogDir: filepath.Join(pwd, "logs"), Deadline: time.Now().Add(5 * time.Second), Grace: 40 * time.Millisecond,
 				LookupEnv: func(key string) (string, bool) { v, ok := env[key]; return v, ok },
 				Validate:  func(any) error { return nil },
+			}
+			if tc.host == "link" {
+				envFile := filepath.Join(home, "runner.env")
+				require.NoError(t, os.WriteFile(envFile, []byte("FIXTURE=fixture"), 0600))
+				info, err := os.Stat(envFile)
+				require.NoError(t, err)
+				o.RuntimeEnvFile = &runtimeenv.FileIdentity{Path: envFile, Info: info}
+			}
+			if tc.host == "replace-alias" {
+				scratch := t.TempDir()
+				o.planning = &planningInvocation{directory: scratch}
+				o.LogDir = filepath.Join(scratch, "logs")
 			}
 			if tc.name == "timeout" {
 				o.claudeRenewalTimeout = 300 * time.Millisecond
@@ -147,10 +206,15 @@ printf '%%s' %s
 				require.NoError(t, err)
 			} else {
 				_, err := new(Runner).Run(o)
-				if tc.name == "cancellation" {
-					require.Equal(t, "cancelled", codeOf(err))
-				} else {
-					require.NoError(t, err)
+				switch tc.host {
+				case "link", "rename", "replace-alias":
+					require.Equal(t, "claude_read_only_sandbox_unavailable", codeOf(err))
+				default:
+					if tc.name == "cancellation" {
+						require.Equal(t, "cancelled", codeOf(err))
+					} else {
+						require.NoError(t, err)
+					}
 				}
 			}
 			renewals := filepath.Join(home, "renewals")
@@ -158,7 +222,8 @@ printf '%%s' %s
 				require.NoFileExists(t, renewals)
 			} else {
 				raw, err := os.ReadFile(renewals)
-				require.NoError(t, err)
+				diag, _ := os.ReadFile(filepath.Join(home, "fixture-errors"))
+				require.NoError(t, err, "%s", diag)
 				require.Equal(t, "refresh\n", string(raw))
 			}
 			require.NoFileExists(t, filepath.Join(home, "unsafe"))
@@ -169,6 +234,9 @@ printf '%%s' %s
 			}
 			if tc.host == "rename" {
 				require.NoFileExists(t, filepath.Join(config, ".credentials.json"))
+				raw, err := os.ReadFile(filepath.Join(config+"-original", ".credentials.json"))
+				require.NoError(t, err)
+				require.Equal(t, renewedCredentials, string(raw))
 			}
 		})
 	}
@@ -180,6 +248,44 @@ func claudeCredentials(expiry time.Time) string {
 
 func expiredClaudeCredentials() string {
 	return claudeCredentials(time.UnixMilli(1))
+}
+
+func TestClaudeRenewalRunnerExit(t *testing.T) {
+	const helperRoot = "SUSHISOUP_TEST_CLAUDE_RENEWAL_ROOT"
+	if root := os.Getenv(helperRoot); root != "" {
+		config, err := os.Open(root)
+		require.NoError(t, err)
+		defer config.Close()
+		program := filepath.Join(root, "claude")
+		o := Options{Deadline: time.Now().Add(10 * time.Second), Cancelled: func() bool { return false }}
+		renewClaude(o, config, root, program, program, filepath.Join(root, "worktree"), []string{"HOME=" + root, "PATH=/usr/bin:/bin"})
+		return
+	}
+	requireReviewSandbox(t, "linux")
+	root := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(root, "worktree"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".credentials.json"), []byte(expiredClaudeCredentials()), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "claude"), []byte(`#!/bin/sh
+/bin/sh -c 'IFS= read -r stat < /proc/self/stat; printf "%s" "${stat%% *}" > "$HOME/child"; exec /bin/sleep 8' &
+wait
+`), 0700))
+	self, err := os.Executable()
+	require.NoError(t, err)
+	cmd := exec.Command(self, "-test.run=^TestClaudeRenewalRunnerExit$")
+	cmd.Env = []string{helperRoot + "=" + root}
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	var pid []byte
+	require.Eventually(t, func() bool {
+		pid, _ = os.ReadFile(filepath.Join(root, "child"))
+		return len(pid) != 0
+	}, 2*time.Second, 10*time.Millisecond)
+	require.NoError(t, cmd.Process.Kill())
+	require.Error(t, cmd.Wait())
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(filepath.Join("/proc", string(pid)))
+		return os.IsNotExist(err)
+	}, 2*time.Second, 10*time.Millisecond)
 }
 
 func TestClaudeResultErrorCodes(t *testing.T) {
