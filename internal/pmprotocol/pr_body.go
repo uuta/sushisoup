@@ -448,6 +448,7 @@ var (
 	descriptiveResult   = regexp.MustCompile(`(?i)\b(?:[0-9]+(?:\.[0-9]+)?(?:ns|us|[µμ]s|ms|s|m|h))+\b|\b(?:[0-9]+|no changes|unchanged|matches the schema dump)\b`)
 	pendingWork         = `\b(?:not (?:yet )?(?:run|executed|tested|verified)|pending|will (?:need to |have to )?run|should run|(?:need|required|left|yet|plan) to run|to be (?:run|verified)|must run)\b`
 	pendingCheck        = regexp.MustCompile(`(?i)` + pendingWork + `|^\s*(?:[-*]\s*)?(?:(?:please|then|still)\s+)?(?:run|rerun|repeat|verify|check|todo|pending|will|should|must|need)\b`)
+	verifyInstruction   = regexp.MustCompile(`(?i)^\s*(?:[-*]\s*)?(?:(?:please|then|still)\s+)*verify\b`)
 	unrecordedOutcome   = regexp.MustCompile(`(?i)` + pendingWork + `|\b(?:` +
 		`not (?:yet )?(?:recorded|available)|never (?:run|executed|tested|verified|recorded|available)|` +
 		`no (?:(?:recorded|available|test|verification|command) )*(?:outcomes?|results?) (?:was |were |is |are )?(?:recorded|available|captured)|` +
@@ -754,7 +755,7 @@ func concreteRecordedOutcome(value any) bool {
 		}
 		// An omitted check can share a summary with a recorded result.
 		return slices.ContainsFunc(outcomeClauses.Split(value, -1), func(clause string) bool {
-			return !unrecordedOutcome.MatchString(strings.TrimSpace(clause)) &&
+			return !unrecordedOutcome.MatchString(strings.TrimSpace(clause)) && !verifyInstruction.MatchString(clause) &&
 				(checkResult.MatchString(clause) || descriptiveResult.MatchString(clause)) && concreteOutcome(clause)
 		})
 	case bool:
@@ -853,15 +854,27 @@ func proseCheck(value string) (verificationCheck, bool) {
 	if quoted := quotedCommand.FindStringSubmatchIndex(statement); quoted != nil {
 		command = statement[quoted[2]:quoted[3]]
 		outcome = strings.TrimLeft(statement[quoted[1]:], " :;—–→-")
-	} else if status := unquotedResult.FindStringSubmatchIndex(statement); status != nil && commandPrefix.MatchString(statement) {
-		// Prefer a result after an explicit separator over words in command arguments.
-		command = strings.TrimRight(statement[:status[2]], " :;—–→-")
+	} else if start := unquotedOutcomeStart(statement); start >= 0 && commandPrefix.MatchString(statement) {
+		command = strings.TrimRight(statement[:start], " :;—–→-")
 		command = proseSeparator.ReplaceAllString(command, "")
-		outcome = statement[status[2]:]
+		outcome = statement[start:]
 	}
 	outcome = strings.TrimSuffix(strings.TrimSpace(outcome), ".")
 	check := verificationCheck{command: command, outcome: outcome, prose: value}
 	return check, command != "" && !onlyArtifact(command) && commandResult.MatchString(outcome) && concreteOutcome(outcome)
+}
+
+func unquotedOutcomeStart(statement string) int {
+	status := unquotedResult.FindStringSubmatchIndex(statement)
+	if status == nil {
+		return -1
+	}
+	start := status[2]
+	// A label after the separator can introduce a log note for an earlier result.
+	if earlier := unquotedResult.FindStringSubmatchIndex(statement[:start]); earlier != nil && resultLabel.MatchString(statement[start:status[3]]) {
+		start = earlier[2]
+	}
+	return start
 }
 
 func verificationDrawer(checks []verificationCheck) string {

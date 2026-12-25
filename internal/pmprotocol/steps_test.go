@@ -468,6 +468,8 @@ func TestPRPreparationBody(t *testing.T) {
 			{"`go test ./...` — whether it passed is in tmp/a.log", false},
 			{"rg 'whether it passed in CI' docs — exit 0; full log in tmp/a.log", true},
 			{"go test ./... passed — full log in tmp/a.log", true},
+			{"go test ./... passed — failure details in tmp/a.log", true},
+			{"go test ./... passed — pass/fail counts in tmp/a.log", true},
 		} {
 			t.Run(tc.record, func(t *testing.T) {
 				got, err := validate(lead, nil, tc.record)
@@ -722,6 +724,9 @@ func TestRecordedVerificationOutcomes(t *testing.T) {
 		valid   bool
 	}{
 		{"Tests were not run. Then verify the results.", false},
+		{"Tests were not run. Then verify 2 results.", false},
+		{"Tests were not run. Then verify 26 screenshots.", false},
+		{"Tests were not run. Then verify whether it passed.", false},
 		{"Build and test summary. The checks were not run.", false},
 		{"Verification is still pending; CI will handle it.", false},
 		{"Pass/fail status is in tmp/review-result.json.", false},
