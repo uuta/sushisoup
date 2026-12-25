@@ -1,6 +1,7 @@
 package pmprotocol
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -10,6 +11,132 @@ import (
 func result(action string) *pyjson.Object {
 	return pyjson.O("action", action, "summary", "Fixture", "instructions", nil, "title", nil, "body", nil, "human_attention_reason", nil)
 }
+
+func TestPRPreparationMasksCurlEvidence(t *testing.T) {
+	const outcome = `Smoke check passed after "curl -u bob:outcome-fixture https://x.dev/a"`
+	const safeOutcome = `Smoke check passed after "curl -u bob:[REDACTED] https://x.dev/a"`
+	const safeReview = "I ran: `curl --user=bob:[REDACTED] https://x.dev/a` and it passed."
+	review := strings.Replace(safeReview, "[REDACTED]", "review-fixture", 1)
+	for _, tc := range []struct {
+		name      string
+		command   any
+		published string
+	}{
+		{"string", "curl --user bob:command-fixture", "curl --user bob:[REDACTED]"},
+		{"record", pyjson.O("command", "curl -u 'bob:command-fixture with spaces'", "outcome", outcome),
+			"curl -u 'bob:[REDACTED]'"},
+		{"single-quoted literal dollar", "curl -u 'bob:$API_PASS'", "curl -u 'bob:[REDACTED]'"},
+		{"argv", []any{"curl", "-u", "bob:command-fixture 'with spaces'"},
+			"curl -u 'bob:[REDACTED]'"},
+		{"argv record", pyjson.O("command", []any{"curl", "--user=bob:$API_PASS"}, "outcome", outcome),
+			"curl '--user=bob:[REDACTED]'"},
+		{"container named curl", "docker run --name curl -u 1000:1000 img", "docker run --name curl -u 1000:[REDACTED] img"},
+		{"filename named curl", "sort curl -u a:b", "sort curl -u a:[REDACTED]"},
+		{"conditional command", "if curl -u bob:command-fixture https://x.dev; then echo ok; fi",
+			"if curl -u bob:[REDACTED] https://x.dev; then echo ok; fi"},
+		{"wrapped argv", []any{"docker", "exec", "app", "curl", "-u", "bob:command-fixture"},
+			"docker exec app curl -u 'bob:[REDACTED]'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			evidence := pyjson.O("commands", []any{tc.command})
+			if _, inline := tc.command.(*pyjson.Object); !inline {
+				evidence.Set("outcomes", []any{outcome})
+			}
+			input := pyjson.O("submission_evidence", evidence, "verification", []any{review},
+				"review_summary", "The check exposed a password after curl -u bob:summary-fixture https://x.dev/a",
+				"must_fix", []any{pyjson.O("evidence", "I ran: curl -u bob:finding-fixture https://x.dev/a")})
+			for _, step := range []string{"pr_preparation", "fix_handoff"} {
+				prompt, err := Prompt(step, input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, secret := range []string{"command-fixture", "outcome-fixture", "review-fixture", "$API_PASS", "summary-fixture", "finding-fixture"} {
+					if strings.Contains(prompt, secret) {
+						t.Errorf("literal %s password survived in %s prompt", secret, step)
+					}
+				}
+				for _, want := range []string{
+					`Smoke check passed after \"curl -u bob:[REDACTED] https://x.dev/a\"`,
+					safeReview,
+					"The check exposed a password after curl -u bob:[REDACTED] https://x.dev/a",
+					"I ran: curl -u bob:[REDACTED] https://x.dev/a",
+				} {
+					if !strings.Contains(prompt, want) {
+						t.Errorf("%s prompt missing %q", step, want)
+					}
+				}
+			}
+			const lead = "Verification evidence now protects Basic Auth passwords."
+			drawer := "<details>\n<summary>Verification evidence</summary>\n\n"
+			value := result("open_pr")
+			value.Set("title", "Protect curl credentials")
+			value.Set("body", lead+"\n\n"+drawer+"- `"+tc.published+"` — passed.\n\n</details>")
+			validated, err := Validate("pr_preparation", value, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := Text(validated, "body")
+			for _, secret := range []string{"command-fixture", "outcome-fixture", "review-fixture", "$API_PASS"} {
+				if strings.Contains(body, secret) {
+					t.Errorf("literal %s password survived in the PR body", secret)
+				}
+			}
+			for _, want := range []string{drawer, "Command: " + tc.published + "\nOutcome: " + safeOutcome, safeReview} {
+				if !strings.Contains(body, want) {
+					t.Errorf("body missing %q:\n%s", want, body)
+				}
+			}
+		})
+	}
+}
+
+func TestPRPreparationPreservesCurlEvidenceBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, published, forbidden string
+		outcome                            bool
+	}{
+		{"prose from curl",
+			"Smoke check succeeded with status 0 from curl -u bob:outcome-fixture https://x.dev/a",
+			"Smoke check succeeded with status 0 from curl -u bob:[REDACTED] https://x.dev/a", "outcome-fixture", true},
+		{"sort operands without curl", "sort with -u a:b", "sort with -u a:b", "a:[REDACTED]", false},
+		{"sort operands after curl", "sort with curl -u a:b", "sort with curl -u a:[REDACTED]", "a:b", false},
+		{"escaped argument quotes",
+			`Passed after "curl -u \"bob:first-fixture second-fixture\" https://x.dev/a"`,
+			`Passed after "curl -u \"bob:[REDACTED]\" https://x.dev/a"`, "second-fixture", true},
+		{"quoted outcome after ordinary wording",
+			`The command was "curl -u bob:outcome-fixture https://x.dev/a". Exit 0.`,
+			`The command was "curl -u bob:[REDACTED] https://x.dev/a". Exit 0.`, "outcome-fixture", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			command, outcome := tc.source, "exit 0"
+			line := "Command: " + tc.published
+			if tc.outcome {
+				command, outcome = "fixture-check --local", tc.source
+				line = "Outcome: " + tc.published
+			}
+			input := pyjson.O("submission_evidence", pyjson.O("commands", []any{command}, "outcomes", []any{outcome}))
+			prompt, err := Prompt("pr_preparation", input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(prompt, strconv.Quote(tc.published)) || strings.Contains(prompt, tc.forbidden) {
+				t.Fatal("prompt did not preserve the expected evidence")
+			}
+			value := result("open_pr")
+			value.Set("title", "Fixture")
+			value.Set("body", "The fixture completed.")
+			validated, err := Validate("pr_preparation", value, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := Text(validated, "body")
+			if !strings.Contains(body, line+"\n") || strings.Contains(body, tc.forbidden) {
+				t.Fatalf("drawer did not preserve the expected evidence: %q", body)
+			}
+		})
+	}
+}
+
 func TestValidationPreservesPythonWhitespaceAndTrustedBody(t *testing.T) {
 	root := t.TempDir()
 	for _, key := range []string{"HOME", "PATH", "TMPDIR"} {

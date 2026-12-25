@@ -502,10 +502,11 @@ func submittedChecks(input *pyjson.Object) ([]verificationCheck, error) {
 		group := false
 		for i, entry := range commands {
 			record := Object(entry)
-			command := recordedCommand(entry)
+			commandValue := entry
 			if _, ok := entry.(*pyjson.Object); ok {
-				command = recordedCommand(record.Get("command"))
+				commandValue = record.Get("command")
 			}
+			command := recordedCommand(commandValue)
 			if command == "" {
 				alternate, err := alternateCommand(record)
 				if err != nil {
@@ -524,9 +525,11 @@ func submittedChecks(input *pyjson.Object) ([]verificationCheck, error) {
 					outcome = strings.TrimSpace(result)
 				}
 			}
-			safeCommand := redact.Credentials(command)
-			if argv, ok := record.Get("command").([]any); ok {
+			var safeCommand string
+			if argv, ok := commandValue.([]any); ok {
 				safeCommand = recordedCommand(publicationArgv(argv))
+			} else {
+				safeCommand = redact.Credentials(command)
 			}
 			if onlyArtifact(safeCommand) {
 				return nil, fmt.Errorf("open_pr submitted verification requires a concrete command")
@@ -562,14 +565,7 @@ func recordedCommand(value any) string {
 	case string:
 		return strings.TrimSpace(value)
 	case []any:
-		args := make([]string, 0, len(value))
-		for _, arg := range value {
-			s, ok := arg.(string)
-			if !ok {
-				return ""
-			}
-			args = append(args, s)
-		}
+		args := commandArgs(value)
 		if len(args) > 0 && args[0] != "" {
 			return pyshlex.Join(args)
 		}
@@ -577,9 +573,23 @@ func recordedCommand(value any) string {
 	return ""
 }
 
+func commandArgs(value []any) []string {
+	args := make([]string, len(value))
+	for i, arg := range value {
+		s, ok := arg.(string)
+		if !ok {
+			return nil
+		}
+		args[i] = s
+	}
+	return args
+}
+
 // Mask whole argument values before shell quoting can split them into pieces.
 func publicationArgv(args []any) []any {
 	safe := make([]any, len(args))
+	words := commandArgs(args)
+	redact.CurlArgv(words)
 	var previous string
 	for i, arg := range args {
 		value, ok := arg.(string)
@@ -587,6 +597,9 @@ func publicationArgv(args []any) []any {
 			safe[i] = publicationValue(arg)
 			previous = ""
 			continue
+		}
+		if words != nil {
+			value = words[i]
 		}
 		redacted := redact.Credentials(value)
 		if key, assigned, ok := strings.Cut(value, "="); ok {
@@ -889,7 +902,7 @@ func looseVerification(node *html.Node, checks []verificationCheck) bool {
 // Use the same strings for the PM prompt and deterministic evidence matching.
 func publicationEvidence(input *pyjson.Object) *pyjson.Object {
 	copy := input.Copy()
-	for _, field := range []string{"submission_evidence", "verification"} {
+	for _, field := range []string{"submission_evidence", "verification", "must_fix", "review_summary"} {
 		if value, ok := input.Lookup(field); ok {
 			copy.Set(field, publicationValue(value))
 		}
@@ -933,6 +946,16 @@ func publicationValue(value any) any {
 					switch field.Key {
 					case "command", "cmd", "argv", "invocation":
 						safe = publicationArgv(value)
+					case "commands":
+						commands := make([]any, len(value))
+						for i, entry := range value {
+							if argv, ok := entry.([]any); ok {
+								commands[i] = publicationArgv(argv)
+							} else {
+								commands[i] = publicationValue(entry)
+							}
+						}
+						safe = commands
 					default:
 						safe = publicationValue(value)
 					}
