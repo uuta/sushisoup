@@ -216,6 +216,7 @@ func TestPRPreparationOptionMentionsInModelDescription(t *testing.T) {
 		{"two options", "Adds `--token` and `--password` to the command.", false},
 		{"assignment name", "Checks that `API_KEY=` is set.", false},
 		{"option list", "- `--token` supplies a credential.\n- `--password` configures access.", false},
+		{"closing punctuation", "The command accepts one credential (the `--token` option).", false},
 		{"code value", "The command uses `--token` `fixture7`.", true},
 		{"plain value", "The command uses `--token` fixture7.", true},
 		{"bold value", "The command uses `--token` **fixture7**.", true},
@@ -225,6 +226,8 @@ func TestPRPreparationOptionMentionsInModelDescription(t *testing.T) {
 		{"assignment with code value", "The command sets `API_KEY=` `fixture7`.", true},
 		{"split option", "The command uses --tok<b></b>en fixture7.", true},
 		{"split value", "The command uses `--token` fixture<b></b>7.", true},
+		{"authorization header", "The header is `Authorization:` Basic Zml4dHVyZTc=.", true},
+		{"private key header", "The example contains `-----BEGIN` PRIVATE KEY-----\nfixture7\n-----END PRIVATE KEY-----.", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			value := result("open_pr")

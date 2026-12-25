@@ -336,8 +336,8 @@ func voidPRTag(tag string) bool {
 // not appear literally in the source. Check the same rendered tree used for
 // body validation so those forms fail closed instead of reaching GitHub.
 func credentialInRenderedEvidence(node *html.Node) bool {
-	text := renderedText(node, credentialText)
-	if redact.Credentials(text) != text {
+	text, proseBoundaries := readRenderedText(node, credentialText)
+	if redact.HasRenderedCredentials(text, proseBoundaries) {
 		return true
 	}
 	checkLink := func(n *html.Node) bool {
@@ -384,9 +384,14 @@ const (
 	credentialText
 )
 
-var proseAfterCode = regexp.MustCompile(`^([\s\p{Z}\x{0085}]+\pL+)[.!?,;:]*(?:[\s\p{Z}\x{0085}]|$)`)
+var proseAfterCode = regexp.MustCompile(`^([\s\p{Z}\x{0085}]+\pL+)[.!?,;:\p{Pe}\p{Pf}]*(?:[\s\p{Z}\x{0085}]|$)`)
 
 func renderedText(node *html.Node, mode renderedTextMode) string {
+	text, _ := readRenderedText(node, mode)
+	return text
+}
+
+func readRenderedText(node *html.Node, mode renderedTextMode) (string, []int) {
 	var text strings.Builder
 	type codeEnd struct{ offset, plainLength int }
 	var codeEnds []codeEnd
@@ -416,21 +421,14 @@ func renderedText(node *html.Node, mode renderedTextMode) string {
 	}
 	visit(node)
 	joined := text.String()
-	var checked strings.Builder
-	start := 0
+	var proseBoundaries []int
 	for _, end := range codeEnds {
 		// Check the joined text so markup cannot hide a continuation of the word.
 		if match := proseAfterCode.FindStringSubmatchIndex(joined[end.offset:]); match != nil && match[3] <= end.plainLength {
-			checked.WriteString(joined[start:end.offset])
-			checked.WriteByte('`')
-			start = end.offset
+			proseBoundaries = append(proseBoundaries, end.offset)
 		}
 	}
-	if checked.Len() == 0 {
-		return joined
-	}
-	checked.WriteString(joined[start:])
-	return checked.String()
+	return joined, proseBoundaries
 }
 
 func hasLeadProse(node *html.Node) bool {
