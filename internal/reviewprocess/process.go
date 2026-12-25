@@ -59,6 +59,7 @@ type Options struct {
 	MaxOutputBytes                   int64
 	PlanningCompetition              bool // Private provider writes and no candidate logs in the worktree.
 	planning                         *planningInvocation
+	claudeRenewalTimeout             time.Duration
 }
 
 func executionError(code reviewprotocol.Code) error {
@@ -204,14 +205,15 @@ func supportedEngine(engine string) bool {
 }
 
 type eventResult struct {
-	engine     string
-	terminal   int
-	failed     bool
-	result     any
-	validate   func(any) error
-	strictJSON bool
-	usage      Usage
-	onUsage    func(Usage)
+	engine       string
+	terminal     int
+	failed       bool
+	signInFailed bool
+	result       any
+	validate     func(any) error
+	strictJSON   bool
+	usage        Usage
+	onUsage      func(Usage)
 }
 
 func (p *eventResult) accept(line []byte) (*pyjson.Object, error) {
@@ -281,6 +283,7 @@ func (p *eventResult) accept(line []byte) (*pyjson.Object, error) {
 	case "claude":
 		if kind == "result" {
 			p.terminal++
+			p.signInFailed = p.signInFailed || pyjson.Equal(event.Get("api_error_status"), 401)
 			p.failed = p.failed || event.Get("is_error") != false || event.Get("subtype") != "success"
 			p.result = event.Get("structured_output")
 		}
@@ -288,6 +291,9 @@ func (p *eventResult) accept(line []byte) (*pyjson.Object, error) {
 	return event, nil
 }
 func (p *eventResult) finish(code int) (any, error) {
+	if p.signInFailed {
+		return nil, executionError(reviewprotocol.CodeProviderSignInFailed)
+	}
 	if p.failed && (p.engine == "opencode" || p.engine == "agy" || p.engine == "sakana" || code == 0) {
 		return nil, executionError(reviewprotocol.CodeProviderFailure)
 	}
@@ -607,6 +613,7 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	}
 	var mountFiles []*os.File
 	var sandbox *bubblewrapSandbox
+	hostProgram, hostEnv := program, childEnv
 	switch {
 	case usesBubblewrap:
 		home, _ := o.LookupEnv("HOME")
@@ -666,7 +673,22 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	if o.slicePlanning() {
 		directory = o.planning.directory
 	}
+	check := func() error {
+		if o.Cancelled() {
+			return executionError(reviewprotocol.CodeCancelled)
+		}
+		if !time.Now().Before(o.Deadline) {
+			return executionError(reviewprotocol.CodeDeadlineExceeded)
+		}
+		return nil
+	}
 	cmd := &exec.Cmd{Path: program, Args: argv, Dir: directory, Env: childEnv, Stdin: inR, Stdout: outW, Stderr: errW, ExtraFiles: mountFiles, SysProcAttr: &syscall.SysProcAttr{Setsid: true}}
+	if usesBubblewrap && o.Engine == "claude" {
+		o.renewClaudeSignIn(hostProgram, hostEnv)
+		if e := check(); e != nil {
+			return nil, e
+		}
+	}
 	startErr := cmd.Start()
 	switch {
 	case startErr != nil && needsSandbox && (usesBubblewrap || usesAgySandbox || o.planning != nil || o.PlanningCompetition):
@@ -709,15 +731,6 @@ func (r *Runner) run(o Options, platform string, findSandbox func() string) (res
 	}
 	// Check before starting the writer, even if a signal arrived while GitHub
 	// verification was in progress. Start itself deliberately precedes this.
-	check := func() error {
-		if o.Cancelled() {
-			return executionError(reviewprotocol.CodeCancelled)
-		}
-		if !time.Now().Before(o.Deadline) {
-			return executionError(reviewprotocol.CodeDeadlineExceeded)
-		}
-		return nil
-	}
 	if e := check(); e != nil {
 		return nil, e
 	}

@@ -337,7 +337,7 @@ func TestReviewArtifactPathRestart(t *testing.T) {
 
 // Outcomes replace app.review_service.execute_review failure classification.
 func TestReviewModelFailureClassification(t *testing.T) {
-	for _, code := range []string{"malformed_stream", "nonzero_exit", "provider_failure", "missing_or_duplicate_terminal", "truncated_stream", "deadline_exceeded", "event_limit_exceeded", "output_limit_exceeded", "descendants_remaining", "cancelled", "process_cleanup_uncertain", "invalid_final_result", "KeyError"} {
+	for _, code := range []string{"provider_sign_in_failed", "malformed_stream", "nonzero_exit", "provider_failure", "missing_or_duplicate_terminal", "truncated_stream", "deadline_exceeded", "event_limit_exceeded", "output_limit_exceeded", "descendants_remaining", "cancelled", "process_cleanup_uncertain", "invalid_final_result", "KeyError"} {
 		t.Run(code, func(t *testing.T) {
 			w, db, model, job, request, dir := executionFixture(t)
 			profile, err := reviewprotocol.Specification(reviewprotocol.Lightweight)

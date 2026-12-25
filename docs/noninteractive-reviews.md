@@ -423,6 +423,11 @@ resolved provider executable, executable search directories, and existing
 A configured directory that is absent maps to an absent path under a private
 read-only directory. The runner checks read and search access to an existing
 directory in both namespaces and validates the declared path during launch approval.
+On Linux, before a sandboxed Claude call, the runner asks Claude to renew a
+token that has expired or expires within five minutes by running `claude -p
+/cost` from a private empty directory on the host. If the sandboxed call
+returns a Claude result with HTTP 401, the run blocks with
+`provider_sign_in_failed` without retrying.
 The runner rejects declared paths that resolve to the host `/tmp` root or
 match its device and inode, including paths outside the private `/tmp`.
 It hides inherited views of the host `/tmp` root and its files and directories.

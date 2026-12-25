@@ -128,7 +128,7 @@ func TestPMRetryFences(t *testing.T) {
 	}
 }
 func TestPMRetryExcludedFailures(t *testing.T) {
-	for _, code := range []string{"queue_deadline_exceeded", "service_shutdown_before_start", "deadline_exceeded_before_start", "service_restarted_with_unconfirmed_writer", "deadline_exceeded", "pr_create_failed"} {
+	for _, code := range []string{"provider_sign_in_failed", "queue_deadline_exceeded", "service_shutdown_before_start", "deadline_exceeded_before_start", "service_restarted_with_unconfirmed_writer", "deadline_exceeded", "pr_create_failed"} {
 		for _, kind := range []string{"planning", "review_selection"} {
 			if kind == "planning" && strings.Contains(code, "before_start") || kind == "planning" && code == "queue_deadline_exceeded" {
 				continue
