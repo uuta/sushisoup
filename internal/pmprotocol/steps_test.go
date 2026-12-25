@@ -13,10 +13,10 @@ func result(action string) *pyjson.Object {
 }
 
 func TestPRPreparationMasksMultilineNamedCredentials(t *testing.T) {
-	const command = "tool --token \"command-first\ncommand-last\" --dry-run"
-	const outcome = "Exit 0 after `tool --token 'outcome-first\noutcome-last' --dry-run`."
-	const safeCommand = `tool --token "[REDACTED]" --dry-run`
-	const safeOutcome = "Exit 0 after `tool --token '[REDACTED]' --dry-run`."
+	const command = "tool --token\\\n  \"command-first\ncommand-last\" --dry-run"
+	const outcome = "It's run as tool --token part'outcome-first\noutcome-last',outcome-tail --dry-run. Exit 0."
+	const safeCommand = "tool --token\\\n  \"[REDACTED]\" --dry-run"
+	const safeOutcome = "It's run as tool --token [REDACTED] --dry-run. Exit 0."
 	const safeArgv = "tool --token '[REDACTED]' --dry-run"
 	for _, tc := range []struct {
 		name, command, promptValue string
@@ -45,7 +45,7 @@ func TestPRPreparationMasksMultilineNamedCredentials(t *testing.T) {
 				t.Fatal(err)
 			}
 			body := Text(validated, "body")
-			for _, secret := range []string{"command-first", "command-last", "outcome-first", "outcome-last"} {
+			for _, secret := range []string{"command-first", "command-last", "outcome-first", "outcome-last", "outcome-tail"} {
 				if strings.Contains(prompt, secret) || strings.Contains(body, secret) {
 					t.Errorf("literal %s survived publication", secret)
 				}

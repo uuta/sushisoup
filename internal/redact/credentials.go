@@ -178,13 +178,14 @@ func asciiAlnum(b byte) bool {
 }
 
 const (
-	shellEscape = `\\(?:\r\n|(?s:.))`
-	doubleQuote = `"(?:[^"\\]|` + shellEscape + `)*"`
-	shellQuote  = `(?:'[^']*'|\$?` + doubleQuote + `)`
-	ansiQuote   = `\$'(?:[^'\\]|` + shellEscape + `)*'`
-	quotedPart  = `(?:\\"(?:\\{3}"|\\[^"]|[^"\\])*\\"|` + ansiQuote + `|` + shellQuote + `)`
-	barePart    = `(?:` + shellEscape + `|[^\s\\$&;,'"` + "`" + `<>()|]+|\$)`
-	valueGap    = `(?:\\\r?\n[ \t]*)*`
+	shellEscape  = `\\(?:\r\n|(?s:.))`
+	doubleQuote  = `"(?:[^"\\]|` + shellEscape + `)*"`
+	shellQuote   = `(?:'[^']*'|\$?` + doubleQuote + `)`
+	ansiQuote    = `\$'(?:[^'\\]|` + shellEscape + `)*'`
+	quotedPart   = `(?:\\"(?:\\{3}"|\\[^"]|[^"\\])*\\"|` + ansiQuote + `|` + shellQuote + `)`
+	barePart     = `(?:` + shellEscape + `|[^\s\\$&;'"` + "`" + `<>()|]+|\$)`
+	continuation = `\\\r?\n`
+	valueGap     = `(?:` + continuation + `[ \t]*)*`
 )
 
 var (
@@ -194,11 +195,12 @@ var (
 	valuePrefix = regexp.MustCompile(`(?i)([?&](?:(token|secret|password)|signature|sig|x-amz-credential|x-amz-signature|x-amz-security-token)=)|` +
 		`\b(?:[a-z0-9]+[_-])*(?:token|secret|password|pgpassword|mysql_pwd|passwd|api[_-]?key|private[_-]?key)(?:[_-][a-z0-9]+)*` +
 		`(?:(["'][ \t]*:)|["']?(?:\*\*|__)?[ \t]*[:=])(?:\*\*|__)?[ \t]*` + valueGap +
-		`|\B--(?:token|secret|password|passwd|api-key|private-key)[ \t]+` + valueGap)
-	shellValue = regexp.MustCompile(`^(?:(` + quotedPart + `)|` + barePart + `)(?:` + quotedPart + `|` + barePart + `)*`)
-	queryValue = regexp.MustCompile(`^(?:"(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*'|\[REDACTED\]|[^\s&;,'"` + "`" + `<>()|]+)`)
-	quoteSpans = regexp.MustCompile(`(` + ansiQuote + `|` + shellQuote + `)|` + shellEscape)
-	variable   = regexp.MustCompile(`^\$(?:[a-zA-Z_][a-zA-Z_0-9]*|\{[a-zA-Z_][a-zA-Z_0-9]*\})$`)
+		`|\B--(?:token|secret|password|passwd|api-key|private-key)(?:` + continuation + `)*[ \t]+` + valueGap)
+	shellValue  = regexp.MustCompile(`^(?:(` + quotedPart + `)|` + barePart + `)(?:` + quotedPart + `|` + barePart + `)*`)
+	queryValue  = regexp.MustCompile(`^(?:"(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*'|\[REDACTED\]|[^\s&;,'"` + "`" + `<>()|]+)`)
+	quoteSpans  = regexp.MustCompile(`(` + ansiQuote + `|` + shellQuote + `)|` + shellEscape)
+	contraction = regexp.MustCompile(`(?i)^'(?:s|t|re|ve|d|ll|m)(?:\s|[,!.?:;]\s)`)
+	variable    = regexp.MustCompile(`^\$(?:[a-zA-Z_][a-zA-Z_0-9]*|\{[a-zA-Z_][a-zA-Z_0-9]*\})$`)
 )
 
 // Credentials preserves command syntax and environment-variable references
@@ -229,12 +231,14 @@ func maskValues(s string) string {
 			quotes = quotes[1:]
 		}
 		limit := len(s)
-		// An enclosing command's closing quote cannot start another value part.
-		if len(quotes) > 0 && quotes[0][2] >= 0 && quotes[0][0] < prefix[0] && start < quotes[0][1]-1 {
-			limit = quotes[0][1] - 1
+		if len(quotes) > 0 {
+			limit = enclosingQuoteLimit(s, quotes[0], prefix[0], start)
 		}
 		length, width := 0, 0
 		query := prefix[2] >= 0
+		// An ampersand can also be a shell background operator. Look for
+		// the query delimiter in the same field before giving it URL boundaries.
+		urlQuery := query && inQueryField(s[:prefix[0]+1])
 		if !query || prefix[4] >= 0 {
 			match := shellValue.FindStringSubmatchIndex(s[start:limit])
 			// A quote in prose can appear to enclose the name and end
@@ -244,8 +248,9 @@ func maskValues(s string) string {
 			}
 			if match != nil {
 				length = match[1]
-				// A quoted object property ends with its first complete value.
-				if prefix[6] >= 0 && match[3] >= 0 {
+				// Quoted object properties and URL parameters end at the
+				// first complete quoted value.
+				if (prefix[6] >= 0 || urlQuery) && match[3] >= 0 {
 					length = match[3]
 				}
 				if match[3] == length {
@@ -257,12 +262,12 @@ func maskValues(s string) string {
 			}
 		}
 		if query {
-			// Keep the legacy query match when it covers the value. A named
-			// assignment can extend farther, for example across quoted lines.
+			// Keep the legacy comma boundary for URL parameters. A named
+			// assignment can extend a partial match across shell fragments.
 			legacy := queryValue.FindString(s[start:])
-			if len(legacy) >= length && legacy != "" {
+			if len(legacy) >= length || urlQuery && s[start+len(legacy)] == ',' {
 				length, width = len(legacy), 0
-				if legacy[0] == '"' || legacy[0] == '\'' {
+				if length > 0 && (legacy[0] == '"' || legacy[0] == '\'') {
 					width = 1
 				}
 			}
@@ -290,4 +295,22 @@ func maskValues(s string) string {
 	}
 	out.WriteString(s[end:])
 	return out.String()
+}
+
+func inQueryField(prefix string) bool {
+	start := strings.LastIndexAny(prefix, " \t\r\n`<>") + 1
+	return strings.ContainsRune(prefix[start:], '?')
+}
+
+func enclosingQuoteLimit(s string, span []int, nameStart, valueStart int) int {
+	open, close := span[2], span[1]-1
+	switch {
+	case open < 0 || open >= nameStart || close <= valueStart:
+		return len(s)
+	case open > 0 && asciiAlnum(s[open-1]) && contraction.MatchString(s[open:nameStart]):
+		// A paired prose apostrophe can end at a quote in the credential.
+		return len(s)
+	default:
+		return close
+	}
 }
