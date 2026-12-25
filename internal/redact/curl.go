@@ -1,6 +1,7 @@
 package redact
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -68,11 +69,16 @@ func (next *curlOperand) password(arg string, source []curlSourceByte) int {
 	if password == "" || password == masked {
 		return -1
 	}
-	// A shell-escaped dollar sign is literal even in a variable-shaped value.
-	if variable.MatchString(password) && (source == nil || source[start].end-source[start].start == 1) {
+	if source != nil && variable.MatchString(password) && shellExpansion(source[start:]) {
 		return -1
 	}
 	return start
+}
+
+func shellExpansion(source []curlSourceByte) bool {
+	return !slices.ContainsFunc(source, func(b curlSourceByte) bool {
+		return b.literal || b.part != source[0].part
+	})
 }
 
 // An offset of -1 means the option changes how the next argument is read.
@@ -132,9 +138,40 @@ func CurlArgv(args []string) {
 
 const curlWordBreak = " \t\r\n;&|()<>`"
 
+var shellAssignment = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z_0-9]*=`)
+
+// A command can start a shell segment or follow an introduction in evidence
+// prose. Ordinary operands do not move the scanner back to command position.
+type curlCommandPosition struct {
+	canStart, shellOptions bool
+}
+
+func (p *curlCommandPosition) advance(word string) {
+	switch {
+	case p.canStart && (word == "rtk" || word == "proxy" || word == "env" || word == "command" || word == "-" || shellAssignment.MatchString(word)):
+		return
+	case strings.HasPrefix(word, "-"):
+		p.shellOptions = true
+	}
+	p.canStart = !p.shellOptions && introducesCommand(word)
+}
+
+func introducesCommand(word string) bool {
+	if strings.HasSuffix(word, ":") {
+		return true
+	}
+	switch strings.ToLower(word) {
+	case "after", "before", "using", "via", "with", "ran", "running", "executed", "invoked", "tested", "checked", "verified":
+		return true
+	}
+	return false
+}
+
 func maskCurl(s string) string {
 	var out strings.Builder
 	var next curlOperand
+	var outer byte
+	position := curlCommandPosition{canStart: true}
 	active, redirect, written := false, false, 0
 	for i := 0; i < len(s); {
 		if active {
@@ -148,6 +185,10 @@ func maskCurl(s string) string {
 			i += 2
 		case s[i] == ' ' || s[i] == '\t':
 			i++
+		case outer != 0 && s[i] == outer:
+			outer, active, redirect, next = 0, false, false, curlOption
+			position = curlCommandPosition{}
+			i++
 		case active && s[i] == '#':
 			end := strings.IndexAny(s[i:], "\r\n")
 			if end < 0 {
@@ -157,13 +198,21 @@ func maskCurl(s string) string {
 			}
 		case strings.IndexByte(curlWordBreak, s[i]) >= 0:
 			active, redirect, next = false, false, curlOption
+			position = curlCommandPosition{canStart: true}
 			i++
 		default:
-			word, source, end := curlWord(s, i, active)
+			if !active && position.canStart && outer == 0 && (s[i] == '\'' || s[i] == '"') {
+				word, _, end := curlWord(s, i+1, false, s[i])
+				if isCurl(word) && end < len(s) && (s[end] == ' ' || s[end] == '\t') {
+					outer, i, active = s[i], end, true
+					continue
+				}
+			}
+			word, source, end := curlWord(s, i, active, outer)
 			i = end
 			if !active {
-				// Evidence can introduce an invocation in ordinary prose.
-				active = isCurl(word)
+				active = position.canStart && isCurl(word)
+				position.advance(word)
 				continue
 			}
 			if redirect {
@@ -207,25 +256,31 @@ func redirectionEnd(s string, start int) int {
 	return start
 }
 
-type curlSourceByte struct{ start, end int }
+type curlSourceByte struct {
+	start, end, part int
+	literal          bool
+}
 
 // Read a word and map its decoded bytes back to the source. The caller can
 // replace a password without changing the username, quoting or other words.
-func curlWord(s string, start int, active bool) (string, []curlSourceByte, int) {
+func curlWord(s string, start int, active bool, outer byte) (string, []curlSourceByte, int) {
 	var word strings.Builder
 	var source []curlSourceByte
 	var quote byte
+	part := 0
 	i := start
 	for i < len(s) {
 		b := s[i]
 		switch {
-		case quote == 0 && strings.IndexByte(curlWordBreak, b) >= 0, !active && (b == '\r' || b == '\n'):
+		case quote == 0 && (outer != 0 && b == outer || strings.IndexByte(curlWordBreak, b) >= 0), !active && (b == '\r' || b == '\n'):
 			return word.String(), source, i
 		case quote != 0 && b == quote:
 			quote = 0
+			part++
 			i++
 		case quote == 0 && (b == '\'' || b == '"') && (active || i == start || s[i-1] == '='):
 			quote = b
+			part++
 			i++
 		default:
 			from := i
@@ -240,7 +295,7 @@ func curlWord(s string, start int, active bool) (string, []curlSourceByte, int) 
 			word.WriteByte(b)
 			i++
 			if active {
-				source = append(source, curlSourceByte{from, i})
+				source = append(source, curlSourceByte{start: from, end: i, part: part, literal: quote == '\'' || i-from > 1})
 			}
 		}
 	}

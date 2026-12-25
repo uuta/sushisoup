@@ -902,7 +902,7 @@ func looseVerification(node *html.Node, checks []verificationCheck) bool {
 // Use the same strings for the PM prompt and deterministic evidence matching.
 func publicationEvidence(input *pyjson.Object) *pyjson.Object {
 	copy := input.Copy()
-	for _, field := range []string{"submission_evidence", "verification"} {
+	for _, field := range []string{"submission_evidence", "verification", "must_fix", "review_summary"} {
 		if value, ok := input.Lookup(field); ok {
 			copy.Set(field, publicationValue(value))
 		}

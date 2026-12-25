@@ -12,8 +12,8 @@ func result(action string) *pyjson.Object {
 }
 
 func TestPRPreparationMasksCurlEvidence(t *testing.T) {
-	const outcome = "Smoke check passed after curl -u bob:outcome-fixture https://x.dev/a"
-	const safeOutcome = "Smoke check passed after curl -u bob:[REDACTED] https://x.dev/a"
+	const outcome = `Smoke check passed after "curl -u bob:outcome-fixture https://x.dev/a"`
+	const safeOutcome = `Smoke check passed after "curl -u bob:[REDACTED] https://x.dev/a"`
 	const safeReview = "I ran: `curl --user=bob:[REDACTED] https://x.dev/a` and it passed."
 	review := strings.Replace(safeReview, "[REDACTED]", "review-fixture", 1)
 	for _, tc := range []struct {
@@ -24,29 +24,41 @@ func TestPRPreparationMasksCurlEvidence(t *testing.T) {
 		{"string", "curl --user bob:command-fixture", "curl --user bob:[REDACTED]"},
 		{"record", pyjson.O("command", "curl -u 'bob:command-fixture with spaces'", "outcome", outcome),
 			"curl -u 'bob:[REDACTED]'"},
+		{"single-quoted literal dollar", "curl -u 'bob:$API_PASS'", "curl -u 'bob:[REDACTED]'"},
 		{"argv", []any{"curl", "-u", "bob:command-fixture 'with spaces'"},
 			"curl -u 'bob:[REDACTED]'"},
-		{"argv record", pyjson.O("command", []any{"curl", "--user=bob:command-fixture"}, "outcome", outcome),
+		{"argv record", pyjson.O("command", []any{"curl", "--user=bob:$API_PASS"}, "outcome", outcome),
 			"curl '--user=bob:[REDACTED]'"},
+		{"container named curl", "docker run --name curl -u 1000:1000 img", "docker run --name curl -u 1000:1000 img"},
+		{"filename named curl", "sort curl -u a:b", "sort curl -u a:b"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			evidence := pyjson.O("commands", []any{tc.command})
 			if _, inline := tc.command.(*pyjson.Object); !inline {
 				evidence.Set("outcomes", []any{outcome})
 			}
-			input := pyjson.O("submission_evidence", evidence, "verification", []any{review})
+			input := pyjson.O("submission_evidence", evidence, "verification", []any{review},
+				"review_summary", "The check exposed a password after curl -u bob:summary-fixture https://x.dev/a",
+				"must_fix", []any{pyjson.O("evidence", "I ran: curl -u bob:finding-fixture https://x.dev/a")})
 			for _, step := range []string{"pr_preparation", "fix_handoff"} {
 				prompt, err := Prompt(step, input)
 				if err != nil {
 					t.Fatal(err)
 				}
-				for _, secret := range []string{"command-fixture", "outcome-fixture", "review-fixture"} {
+				for _, secret := range []string{"command-fixture", "outcome-fixture", "review-fixture", "$API_PASS", "summary-fixture", "finding-fixture"} {
 					if strings.Contains(prompt, secret) {
 						t.Errorf("literal %s password survived in %s prompt", secret, step)
 					}
 				}
-				if !strings.Contains(prompt, safeOutcome) || !strings.Contains(prompt, safeReview) {
-					t.Errorf("%s prompt lost the masked outcome or reviewer verification", step)
+				for _, want := range []string{
+					`Smoke check passed after \"curl -u bob:[REDACTED] https://x.dev/a\"`,
+					safeReview,
+					"The check exposed a password after curl -u bob:[REDACTED] https://x.dev/a",
+					"I ran: curl -u bob:[REDACTED] https://x.dev/a",
+				} {
+					if !strings.Contains(prompt, want) {
+						t.Errorf("%s prompt missing %q", step, want)
+					}
 				}
 			}
 			const lead = "Verification evidence now protects Basic Auth passwords."
@@ -59,7 +71,7 @@ func TestPRPreparationMasksCurlEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			body := Text(validated, "body")
-			for _, secret := range []string{"command-fixture", "outcome-fixture", "review-fixture"} {
+			for _, secret := range []string{"command-fixture", "outcome-fixture", "review-fixture", "$API_PASS"} {
 				if strings.Contains(body, secret) {
 					t.Errorf("literal %s password survived in the PR body", secret)
 				}

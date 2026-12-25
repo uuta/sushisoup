@@ -31,10 +31,17 @@ func TestCurlCredentials(t *testing.T) {
 		{"comment", "curl https://x.dev # wasn't checked\ncurl -u 'bob:p w'", "curl https://x.dev # wasn't checked\ncurl -u '" + maskedUser + "'"},
 		{"prose", "Smoke check passed after curl -u bob:pw https://x.dev/a", "Smoke check passed after curl -u " + maskedUser + " https://x.dev/a"},
 		{"colon prose", "I ran: curl -u bob:pw https://x.dev/a", "I ran: curl -u " + maskedUser + " https://x.dev/a"},
+		{"double-quoted invocation", "Passed after \"curl -u bob:pw https://x.dev/a\"", "Passed after \"curl -u " + maskedUser + " https://x.dev/a\""},
+		{"single-quoted invocation with argument quotes", "Passed after 'curl -u \"bob:p w\"'", "Passed after 'curl -u \"" + maskedUser + "\"'"},
+		{"invocation quote adjacent to password", "Passed after \"curl -u bob:pw\" and reported success", "Passed after \"curl -u " + maskedUser + "\" and reported success"},
+		{"quoted executable", "'curl' -u bob:pw", "'curl' -u " + maskedUser},
 		{"long option operands", "curl --header --user --data '--proxy-user=bob:payload' --resolve=x:80:127.0.0.1 -u bob:pw", "curl --header --user --data '--proxy-user=bob:payload' --resolve=x:80:127.0.0.1 -u " + maskedUser},
 		{"short option operands", "curl -sH-u -o -U --user bob:pw", "curl -sH-u -o -U --user " + maskedUser},
 		{"literal dollar", "curl -u bob:pw$API_PASS", "curl -u " + maskedUser},
 		{"escaped dollar", "curl -u bob:\\$API_PASS", "curl -u " + maskedUser},
+		{"single-quoted dollar", "curl -u 'bob:$API_PASS'", "curl -u '" + maskedUser + "'"},
+		{"single-quoted password", "curl -u bob:'${API_PASS}'", "curl -u bob:'[REDACTED]'"},
+		{"partially literal dollar", "curl -u bob:$API'_PASS'", "curl -u " + maskedUser + "''"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := Credentials(tc.source)
@@ -56,10 +63,13 @@ func TestCurlCredentials(t *testing.T) {
 		"curl --data --user bob:payload",
 		"docker run --user 1000:1000 img",
 		"docker run -u node:node img",
+		"docker run --name curl -u 1000:1000 img",
 		"git push -u origin HEAD:main",
 		"psql -U postgres -d db",
 		"sort -u a:b",
+		"sort curl -u a:b",
 		"curl https://x.dev && docker run -u node:node img",
+		"curl https://x.dev && docker run --name curl -u 1000:1000 img",
 	} {
 		t.Run(source, func(t *testing.T) {
 			if got := Credentials(source); got != source {
@@ -75,7 +85,8 @@ func TestCurlArgv(t *testing.T) {
 		{[]string{"curl", "--user=bob:pw"}, []string{"curl", "--user=bob:[REDACTED]"}},
 		{[]string{"rtk", "proxy", "curl", "-u", "bob:pw"}, []string{"rtk", "proxy", "curl", "-u", "bob:[REDACTED]"}},
 		{[]string{"curl", "--data", "--user=bob:payload", "--header", "--user", "-u", "bob:p w\n'pw"}, []string{"curl", "--data", "--user=bob:payload", "--header", "--user", "-u", "bob:[REDACTED]"}},
-		{[]string{"curl", "-U", "$API_USER:$API_PASS"}, []string{"curl", "-U", "$API_USER:$API_PASS"}},
+		{[]string{"curl", "-U", "$API_USER:$API_PASS"}, []string{"curl", "-U", "$API_USER:[REDACTED]"}},
+		{[]string{"curl", "--user=bob:${API_PASS}"}, []string{"curl", "--user=bob:[REDACTED]"}},
 		{[]string{"docker", "run", "-u", "node:node"}, []string{"docker", "run", "-u", "node:node"}},
 	} {
 		args := slices.Clone(tc.source)
