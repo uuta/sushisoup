@@ -40,36 +40,19 @@ type mergeCheck struct {
 
 var scopedTitle = regexp.MustCompile(`^\[[^\[\]\s][^\[\]\r\n]*\] \S[^\r\n]*$`)
 var drivePath = regexp.MustCompile(`^[A-Za-z]:`)
-var localCommand = regexp.MustCompile("^\x60[^\x60\\r\\n]+\x60(?:[ .:—-].*)?$")
-var hostedCheck = regexp.MustCompile(`(?i)\b(?:github actions|github checks?|hosted (?:ci|workflow|pipeline)|ci-only|statuscheckrollup|check-runs|check-suites|workflow runs?|pipeline runs?|ci (?:job|run|workflow|check|status|pipeline|result|dashboard)|checks tab|gh\s+(?:run|workflow|api|pr|issue|release)\b|https?://[^\s]+/(?:actions|checks)(?:/|\b)|(?:ci|pipeline|workflow|checks)\s+(?:is |are )?(?:green|passing|passes|succeeds|success(?:ful)?)\b)`)
+var inlineCommand = regexp.MustCompile("\x60[^\x60\\r\\n]+\x60")
+var hostedCheck = regexp.MustCompile(`(?i)\b(?:github actions|github checks?|hosted (?:ci|workflow|pipeline)|ci-only|statuscheckrollup|check-runs|check-suites|workflow runs?|pipeline runs?|ci (?:job|run|workflow|check|status|pipeline|result|dashboard)|checks tab|gh\s+(?:run|workflow|api|pr|issue|release)\b|(?:ci|pipeline|workflow|checks)\s+(?:is |are )?(?:green|passing|passes|succeeds|success(?:ful)?)\b)`)
 var tmpEvidence = regexp.MustCompile(`(?i)(?:^|[^\w.-])(?:\./)?tmp/`)
 
-const observationWords = `expect(?:ed|s)?|shows?|returns?|contains?|reports?|renders?|prints?|emits?|exits?|matches?|displays?|outputs?|appears?|fails?|passes?|remains?|changes?|equals?|includes?|rejects?|produces?|supports?|writes?|records?|uses?|creates?|loads?|accepts?|yields?|handles?|provides?|exposes?|blocks?|recognizes?|specifies|lists?|documents?|(?:is|are) (?:added|updated|documented|removed|committed|covered|stored)`
-
-var observation = regexp.MustCompile(`(?i)\b(?:` + observationWords + `)\b`)
 var vagueTarget = regexp.MustCompile(`(?i)^(?:verify|confirm|check|test|ensure|run|inspect)\s+(?:that\s+)?(?:everything|it|the changes?|the feature|the implementation|tests?|all tests|correctness)\s*(?:works?|passes?|correctly|as expected)?[.!]?$`)
-var expectationClause = regexp.MustCompile(`(?i)\band\s+(?:confirm|verify|check|ensure)\s+(?:that\s+)?`)
-var proseCheck = regexp.MustCompile(`(?i)^(?:verify|confirm|ensure|inspect|check|open|review|test|run|look)\b`)
-var researchText = regexp.MustCompile(`(?i)\b(?:as (?:reading material|reference|background)|for (?:reference|review|inspection)|(?:reading|inspection|review|assessment) of|whether (?:to|we|the)|(?:findings|recommendations) (?:from|are|in)|existing (?:behavior|policy) only)\b`)
-var externalPlace = regexp.MustCompile(`(?i)\b(?:issue (?:comments?|body|description|thread)|(?:github|issue|pr|pull request) comments?|slack|meeting|discussion)\b`)
-
-const repositoryActors = `CLI|parser|handler|renderer|command|function|component|local tests?|adapter|service|script|source|config|code`
-
-var repositoryActor = regexp.MustCompile(`(?i)\b(?:` + repositoryActors + `)\b`)
-var repositoryBehavior = regexp.MustCompile(`(?i)\b(?:` + repositoryActors + `)\s+(?:(?:now|always|only|also|correctly)\s+)?(?:` + observationWords + `)\b`)
-var investigation = regexp.MustCompile(`(?i)\b(?:investigat\w*|clarif\w*|decid\w*|decision|recommend\w*|audit|research\w*|discuss\w*|determin\w*|proposal|assess\w*)\b`)
-var policySubject = regexp.MustCompile(`(?i)\b(?:policy|specification)\b`)
 var readOnlyWork = regexp.MustCompile(`(?i)^(?:only\s+)?(?:read|inspect|review|study|audit|investigate|research|analy[sz]e|discuss|decide|recommend|determine|clarify|assess|survey|collect|summarize)\b`)
 var noRepoChange = regexp.MustCompile(`(?i)\b(?:no (?:code|source|repo(?:sitory)?|file|worktree) (?:changes?|edits?|diff)|without (?:any )?(?:code|source|repo(?:sitory)?|file) (?:changes?|edits?)|(?:checkout|worktree|repository|code|source) (?:stays?|remains?) unchanged)\b`)
-var coordinationOutcome = regexp.MustCompile(`(?i)\b(?:stakeholders?|consensus|agreement|agree(?:s|d)?|sign[ -]?off|approval decision|meeting|slack|recommendation|written decision|decision (?:is|has been) (?:recorded|made))\b`)
-
-// A standalone grep invocation may search for a URL as data. Exclude shell
-// substitutions, operators, and redirects outside literal arguments.
-var literalURLSearch = regexp.MustCompile(`^grep(?:[ \t]+(?:'[^'\r\n]*'|"[^"\\$` + "`" + `\r\n]*"|[^\s'";|&<>()$` + "`" + `\\]+)+)+$`)
+var networkClient = regexp.MustCompile(`(?i)(?:^|[;|&(` + "`" + `\n])\s*(?:run\s+)?(?:[\w./-]+/)?(curl|wget|httpie|http|https|fetch|nc|ncat|ssh|scp|sftp)(?:[ \t]+|$)((?:'[^'\r\n]*'|"[^"\r\n]*"|[^'";|&()\x60\r\n])*)`)
 var remoteAddress = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s` + "`" + `<>"']+`)
-var networkClient = regexp.MustCompile(`(?i)(?:^|[;|&` + "`" + `])\s*(?:[\w./-]+/)?(?:curl|wget|httpie|http|https|fetch|nc|ncat|ssh|scp|sftp)(?:$|[\s;|&])`)
+var localPath = regexp.MustCompile(`^(?:\./)?(?:[\w.@+-]+/)+(?:[\w.@*+-]+)?$|^[\w@+-]+(?:\.[\w@+-]+)+$`)
 var ciVariable = regexp.MustCompile(`(?i)\$\{?(?:[A-Z0-9_]*CI(?:_|[A-Z0-9_]*(?:URL|HOST|TOKEN))|[A-Z0-9_]*(?:PIPELINE|WORKFLOW|BUILD)_(?:URL|HOST|TOKEN))`)
-var checkoutDiff = regexp.MustCompile(`(?i)\b(?:git diff|repo(?:sitory)? (?:diff|change)|(?:reviewable|committed|tracked) (?:diff|change|edit|file))\b`)
+var commandPart = regexp.MustCompile(`(?:'[^'\r\n]*'|"[^"\r\n]*"|[^'";|&\r\n])+`)
+var shellArg = regexp.MustCompile(`(?:'[^'\r\n]*'|"[^"\r\n]*"|[^'"\s])+`)
 
 func nonblank(text string) bool { return strings.TrimSpace(text) != "" }
 
@@ -89,112 +72,112 @@ func validPath(name string) bool {
 
 func validVerification(text string) bool {
 	text = strings.TrimSpace(text)
-	if hostedCheck.MatchString(text) || tmpEvidence.MatchString(text) || vagueTarget.MatchString(text) || ciVariable.MatchString(text) {
+	if vagueTarget.MatchString(text) || remoteNetworkCommand(text) {
 		return false
 	}
-	command := text
-	if localCommand.MatchString(text) {
-		command = strings.Split(text, "`")[1]
+	commands := inlineCommand.FindAllString(text, -1)
+	quoted := len(commands) > 0
+	if !quoted {
+		commands = []string{text}
 	}
-	concrete := concreteCommand(command)
-	localSearch := concrete && literalURLSearch.MatchString(command)
-	localAddress := false
-	for _, address := range remoteAddress.FindAllString(text, -1) {
-		target, err := url.Parse(address)
-		if err != nil {
-			return false
-		}
-		host := target.Hostname()
-		loopback := strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
-		if !loopback && !localSearch {
-			return false
-		}
-		localAddress = localAddress || loopback
-	}
-	if networkClient.MatchString(text) && (!localAddress || strings.Contains(text, "$")) {
-		return false
-	}
-	if concrete {
-		return true
-	}
-	// A manual check can identify a local target and state the expected
-	// observation in a separate clause without using a specific result verb.
-	if clause := expectationClause.FindStringIndex(text); clause != nil && proseCheck.MatchString(text) {
-		expected := strings.TrimSpace(text[clause[1]:])
-		if vagueTarget.MatchString("verify " + expected) {
-			return false
-		}
-		if nonblank(expected) && (localAddress || strings.ContainsAny(text[:clause[0]], "`/")) {
+	for _, command := range commands {
+		if slices.ContainsFunc(commandPart.FindAllString(strings.Trim(command, "`"), -1), func(part string) bool {
+			return concreteCommand(strings.TrimSpace(part), quoted)
+		}) {
 			return true
 		}
 	}
-	return observation.MatchString(text) && (localAddress || strings.ContainsAny(text, "`/"))
-}
-
-var testPredicate = regexp.MustCompile(`^test\s+(?:![ \t]+)?-[bcdefghLprSstuwx]\s+\S+`)
-
-func concreteCommand(text string) bool {
-	fields := strings.Fields(text)
-	if len(fields) == 0 || !commandName.MatchString(fields[0]) {
+	if nonlocalEvidence(text) {
 		return false
 	}
-	if fields[0] == "test" {
-		return testPredicate.MatchString(text)
-	}
-	if proseCheck.MatchString(text) {
-		return false
-	}
-	if len(fields) == 1 {
-		return strings.Contains(fields[0], "/") || commandAction.MatchString(fields[0]) || standaloneCheck.MatchString(fields[0])
-	}
-	// A bare executable plus arbitrary prose does not identify an invocation.
-	return slices.ContainsFunc(fields[1:], func(arg string) bool {
-		return strings.HasPrefix(arg, "-") || strings.ContainsAny(arg, "/.=\\") || commandAction.MatchString(arg)
+	return slices.ContainsFunc(strings.Fields(text), func(word string) bool {
+		return localPath.MatchString(strings.TrimRight(strings.Trim(word, "`\"'(),:;!?[]<>"), "."))
 	})
 }
 
+func nonlocalEvidence(text string) bool {
+	withoutURLs := remoteAddress.ReplaceAllString(text, "")
+	return hostedCheck.MatchString(withoutURLs) || ciVariable.MatchString(text) || tmpEvidence.MatchString(withoutURLs)
+}
+
+func remoteNetworkCommand(text string) bool {
+	for _, call := range networkClient.FindAllStringSubmatch(text, -1) {
+		if strings.Contains(call[2], "$") || !loopbackCommand(strings.ToLower(call[1]), shellArg.FindAllString(call[2], -1)) {
+			return true
+		}
+	}
+	return false
+}
+
+func loopbackCommand(client string, args []string) bool {
+	found := false
+	for i := 0; i < len(args); i++ {
+		arg := strings.Trim(args[i], "\"'")
+		switch arg {
+		case "-H", "-o", "-d", "-X", "--header", "--output", "--data":
+			i++
+			continue
+		}
+		if (client == "ssh" || client == "sftp" || client == "scp") && (arg == "-p" || arg == "-P" || arg == "-i" || arg == "-l") ||
+			client == "wget" && arg == "-O" {
+			i++
+			continue
+		}
+		arg = strings.TrimPrefix(arg, "--url=")
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		address := arg
+		if !strings.Contains(address, "://") {
+			if client == "scp" {
+				host, _, remote := strings.Cut(address, ":")
+				if !remote || strings.Contains(host, "/") {
+					continue
+				}
+				address = host
+			}
+			address = "//" + address
+		}
+		target, err := url.Parse(address)
+		if err != nil || !strings.EqualFold(target.Hostname(), "localhost") && !net.ParseIP(target.Hostname()).IsLoopback() {
+			return false
+		}
+		found = true
+		switch client {
+		case "ssh", "sftp", "nc", "ncat", "http", "https", "httpie":
+			return true
+		}
+	}
+	return found || client == "scp"
+}
+
+var proseCheck = regexp.MustCompile(`(?i)^(?:verify|confirm|ensure|inspect|check|open|review|run|look)\b`)
 var commandName = regexp.MustCompile(`^(?:\./)?[\w][\w./+-]*$`)
 var standaloneCheck = regexp.MustCompile(`^(?:make|pytest|rspec|rubocop|ruff|golangci-lint|shellcheck|eslint|prettier)$`)
 var commandAction = regexp.MustCompile(`^(?:test[s]?|build|lint|check|typecheck|vet|run|exec|diff|status|verify|format|fmt|validate|check-format|test-[\w-]+|[\w.-]+:[\w.-]+)$`)
 
-func implementation(c contract) bool {
-	if noRepoChange.MatchString(c.Goal) {
+func concreteCommand(text string, quoted bool) bool {
+	fields := strings.Fields(text)
+	if len(fields) == 0 || !commandName.MatchString(fields[0]) || nonlocalEvidence(text) ||
+		vagueTarget.MatchString(text) || !quoted && proseCheck.MatchString(text) {
 		return false
 	}
-	for _, outcome := range c.DoneWhen {
-		if noRepoChange.MatchString(outcome) {
-			return false
-		}
+	return standaloneCheck.MatchString(fields[0]) || strings.HasPrefix(fields[0], "./") || networkClient.MatchString(text) ||
+		quoted && len(fields) > 1 || slices.ContainsFunc(fields[1:], func(arg string) bool {
+		return strings.HasPrefix(arg, "-") || localPath.MatchString(arg) || commandAction.MatchString(arg)
+	})
+}
+
+func implementation(c contract) bool {
+	if noRepoChange.MatchString(c.Goal) || slices.ContainsFunc(c.DoneWhen, noRepoChange.MatchString) {
+		return false
 	}
-	// Reading a listed file only informs a decision. Require an acceptance
-	// condition that describes the resulting checkout or software behavior.
-	inspectionGoal := readOnlyWork.MatchString(strings.TrimSpace(c.Goal))
-	for _, outcome := range c.DoneWhen {
-		text := strings.TrimSpace(outcome)
-		if readOnlyWork.MatchString(text) || researchText.MatchString(text) {
-			continue
-		}
-		if externalPlace.MatchString(text) || coordinationOutcome.MatchString(text) {
-			if repositoryBehavior.MatchString(text) {
-				return true
-			}
-			continue
-		}
-		investigative := investigation.MatchString(text)
-		policyOnly := investigative || policySubject.MatchString(text)
-		hasTarget := false
-		targetOutcome := false
-		for _, name := range c.TouchedPaths {
-			_, detail, found := strings.Cut(text, name)
-			if found {
-				hasTarget = true
-				// A condition naming a changed file can describe its content
-				// directly, independently of the choice of result verb.
-				targetOutcome = targetOutcome || strings.ContainsAny(strings.TrimLeft(detail, "` :"), " \t")
-			}
-		}
-		if checkoutDiff.MatchString(text) || targetOutcome && !investigative && !inspectionGoal ||
-			observation.MatchString(text) && (hasTarget || repositoryActor.MatchString(text) || !policyOnly) {
+	if !readOnlyWork.MatchString(strings.TrimSpace(c.Goal)) {
+		return true
+	}
+	for _, name := range c.TouchedPaths {
+		mention := regexp.MustCompile(`(?:^|[^\w./-])` + regexp.QuoteMeta(name) + `(?:$|[^\w./-]|\.(?:$|\s))`)
+		if slices.ContainsFunc(c.DoneWhen, mention.MatchString) {
 			return true
 		}
 	}
