@@ -659,6 +659,8 @@ For a customized primary, match its engine and model. Effort can differ.
 `sushisoup model-settings reset pm.challenger` restores the built-in Claude
 challenger. Settings changes apply to new claims. Already queued and pre-start
 retry steps keep their planning policy.
+See the [migration 038 runtime note](../app/db/README.md#finite-planning-challenger-migration-038)
+for how the launcher snapshots the effective challenger.
 
 Before merge, the Supervisor pauses production claims, builds the PR head,
 and runs `sushisoup db migrate && sushisoup doctor`. Expect
