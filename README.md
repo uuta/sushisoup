@@ -21,6 +21,12 @@ Write an issue and add `status:ready`. sushisoup plans the work, starts a coding
 sushisoup runs `codex`, `claude`, `opencode`, and `agy` for Engineer, PM, and review roles. Each CLI handles its own login; sushisoup stores no model API keys.
 On Linux, `sakana` (Sakana Code) is also available for PM and all review roles.
 
+Finite planning uses `pm.challenger`, which defaults to
+`claude/claude-opus-5-5/medium`, already seeded in `model_catalog`. For
+single-call planning, set the challenger to match the active `pm` engine and
+model. With the default primary, run
+`sushisoup model-settings set pm.challenger codex gpt-6.1-sol low`.
+
 ## How a run goes
 
 <p align="center">

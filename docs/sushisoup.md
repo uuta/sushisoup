@@ -642,20 +642,25 @@ for both `pm` and `review`. Restore both overrides after the check, using
 `reset` for roles that were unset. If the check fails, leave schema version
 37 in place and preserve the recorded usage.
 
-### Opt-in finite planning competition
+### Finite planning competition
 
-Set the challenger to a model different from the active `pm` engine/model.
-The role picker offers the same PM engines, including Sakana on Linux.
+The built-in `pm.challenger` defaults to `claude/claude-opus-5-5/medium`,
+already seeded in `model_catalog`. Finite planning runs a competition when the
+effective challenger differs from `pm` in engine or model. The role picker
+offers the same PM engines, including Sakana on Linux.
+
+For single-call planning with the default primary, run:
 
 ```sh
-sushisoup model-settings show --json
-sushisoup model-settings set pm.challenger claude claude-opus-5-5 high
-sushisoup model-settings reset pm.challenger
+sushisoup model-settings set pm.challenger codex gpt-6.1-sol low
 ```
 
-An unset challenger, an identical engine/model, or an effort-only difference
-uses single-call planning. Settings changes apply to new claims. Already queued
-and pre-start retry steps keep their planning policy.
+For a customized primary, match its engine and model. Effort can differ.
+`sushisoup model-settings reset pm.challenger` restores the built-in Claude
+challenger. Settings changes apply to new claims. Already queued and pre-start
+retry steps keep their planning policy.
+See the [migration 038 runtime note](../app/db/README.md#finite-planning-challenger-migration-038)
+for how the launcher snapshots the effective challenger.
 
 Before merge, the Supervisor pauses production claims, builds the PR head,
 and runs `sushisoup db migrate && sushisoup doctor`. Expect

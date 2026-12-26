@@ -759,12 +759,17 @@ Migration 038 adds `pm.challenger` to the `model_role_settings` role constraint.
 entries and overrides. The paired down migration fails while a challenger
 override exists. Reset `pm.challenger` before rolling back.
 
-The launcher reads both policies in one transaction and includes
-`challenger_policy` in the hashed planning input only for an explicitly
-configured challenger with a different engine or model. Pre-start retry copies
-the input, hash, and primary columns. The completed synthesis and
-`planning_competition` event commit together after all three usage records
-exist. Event payloads contain the step ID, both model triples, candidate
+The launcher resolves both policies in one transaction. It uses the
+`pm.challenger` override when set and otherwise uses
+`claude/claude-opus-5-5/medium`, which is already in `model_catalog`. The hashed
+planning input includes `challenger_policy` when the effective challenger
+differs from `pm` in engine or model. For single-call planning, set
+`pm.challenger` to match the active `pm` engine and model. With the default
+primary, run `sushisoup model-settings set pm.challenger codex gpt-6.1-sol low`.
+
+Pre-start retry copies the input, hash, and primary columns. The completed
+synthesis and `planning_competition` event commit together after all three usage
+records exist. Event payloads contain the step ID, both model triples, candidate
 summaries and touched paths, and final action. `run-evidence` exposes the events
 as `planning_events` for their recorded generation. Generations without a
 competition return an empty array.

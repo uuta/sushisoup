@@ -167,6 +167,9 @@ func CanonicalBytes(input map[string]any) ([]byte, error) {
 const DefaultPMEngine = "codex"
 const DefaultPMModel = "gpt-6.1-sol"
 const DefaultPMEffort = "low"
+const DefaultPMChallengerEngine = "claude"
+const DefaultPMChallengerModel = "claude-opus-5-5"
+const DefaultPMChallengerEffort = "medium"
 
 func (s *Store) EnqueuePlanning(ctx context.Context, expected LauncherRun, input map[string]any) error {
 	input = maps.Clone(input)
@@ -246,8 +249,11 @@ func (s *Store) EnqueuePlanning(ctx context.Context, expected LauncherRun, input
 	if configured, ok := overrides.Get("pm").([]any); ok {
 		primary = configured
 	}
-	if challenger, ok := overrides.Get("pm.challenger").([]any); ok &&
-		(challenger[0] != primary[0] || challenger[1] != primary[1]) {
+	challenger := []any{DefaultPMChallengerEngine, DefaultPMChallengerModel, DefaultPMChallengerEffort}
+	if configured, ok := overrides.Get("pm.challenger").([]any); ok {
+		challenger = configured
+	}
+	if challenger[0] != primary[0] || challenger[1] != primary[1] {
 		input["challenger_policy"] = challenger
 	}
 	raw, e := CanonicalBytes(input)

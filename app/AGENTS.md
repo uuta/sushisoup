@@ -142,8 +142,10 @@ terminal target from either.
   Fixed-effort models use `default`.
 - Schema version 37 supports `sakana` for PM and all review roles on Linux.
   Engineer cannot use it. Schema version 38 adds `pm.challenger` with the PM
-  engine choices. Finite planning requires an explicit challenger override
-  with a different engine or model before it runs a competition.
+  engine choices. Its built-in default is `claude/claude-opus-5-5/medium`,
+  already seeded in `model_catalog`. To opt out of competition, set
+  `pm.challenger` to match the active `pm` engine and model. For the default
+  primary, run `sushisoup model-settings set pm.challenger codex gpt-6.1-sol low`.
   The owner logs in through Sakana and runs it once to
   populate `$HOME/.sakana/models.json`. Discovery and execution use
   `$HOME/.sakana`. Custom `SAKANA_HOME` is unsupported. Sakana efforts are
