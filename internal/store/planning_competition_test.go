@@ -76,7 +76,8 @@ func TestEnqueuePlanningChallengerSnapshot(t *testing.T) {
 		primary, challenger []string
 		want                []string
 	}{
-		{name: "unset"},
+		{name: "unset", want: []string{"claude", "claude-opus-5-5", "medium"}},
+		{name: "exact match", challenger: []string{"codex", DefaultPMModel, "low"}},
 		{name: "primary override only", primary: []string{"claude", "claude-opus-5-5", "high"}},
 		{name: "effort only", challenger: []string{"codex", DefaultPMModel, "high"}},
 		{name: "different engine", challenger: []string{"claude", "claude-opus-5-5", "high"}, want: []string{"claude", "claude-opus-5-5", "high"}},
@@ -109,17 +110,33 @@ func TestEnqueuePlanningChallengerSnapshot(t *testing.T) {
 			raw, err := CanonicalBytes(expected)
 			require.NoError(t, err)
 			require.JSONEq(t, string(raw), string(step.Input))
+			wantPrimary := fixture.primary
+			if wantPrimary == nil {
+				wantPrimary = []string{"codex", "gpt-6.1-sol", "low"}
+			}
+			require.Equal(t, wantPrimary, []string{step.Engine, step.Model, step.Effort})
 			var hash string
 			require.NoError(t, s.conn.QueryRow(ctx, "SELECT input_sha256 FROM pm_step_executions WHERE step_execution_id=$1", step.ID).Scan(&hash))
 			require.Equal(t, fmt.Sprintf("%x", sha256.Sum256(raw)), hash)
-			if fixture.want == nil {
+			switch fixture.name {
+			case "unset":
+				_, err = s.ModelSettings(ctx, "set", []string{"pm", "claude", "claude-opus-5-5", "medium"})
+			case "exact match":
+				_, err = s.ModelSettings(ctx, "reset", []string{"pm.challenger"})
+			default:
 				return
 			}
-			_, err = s.ModelSettings(ctx, "reset", []string{"pm.challenger"})
-			require.NoError(t, err)
-			_, err = s.ModelSettings(ctx, "set", []string{"pm", "claude", "claude-opus-5-5", "medium"})
 			require.NoError(t, err)
 			require.NoError(t, s.EnqueuePlanning(ctx, run, input))
+			var count int
+			require.NoError(t, s.conn.QueryRow(ctx, "SELECT count(*) FROM pm_step_executions WHERE agent_run_id=$1", run.ID).Scan(&count))
+			require.Equal(t, 1, count)
+			var reenqueuedID, reenqueuedHash string
+			var reenqueuedInput []byte
+			require.NoError(t, s.conn.QueryRow(ctx, "SELECT step_execution_id, input_sha256, input FROM pm_step_executions WHERE agent_run_id=$1", run.ID).Scan(&reenqueuedID, &reenqueuedHash, &reenqueuedInput))
+			require.Equal(t, step.ID, reenqueuedID)
+			require.JSONEq(t, string(step.Input), string(reenqueuedInput))
+			require.Equal(t, hash, reenqueuedHash)
 			require.NoError(t, s.PMFail(step.ID, selectionOwner, step.Generation, string(reviewprotocol.CodeDeadlineExceededBeforeStart), false))
 			retried, err := s.PMRetryBeforeStart(step.ID)
 			require.NoError(t, err)
@@ -128,8 +145,9 @@ func TestEnqueuePlanningChallengerSnapshot(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, step.Input, retry.Input)
 			require.Equal(t, step.Policy(), retry.Policy())
-			require.NoError(t, s.conn.QueryRow(ctx, "SELECT input_sha256 FROM pm_step_executions WHERE step_execution_id=$1", retry.ID).Scan(&hash))
-			require.Equal(t, fmt.Sprintf("%x", sha256.Sum256(raw)), hash)
+			var retryHash string
+			require.NoError(t, s.conn.QueryRow(ctx, "SELECT input_sha256 FROM pm_step_executions WHERE step_execution_id=$1", retry.ID).Scan(&retryHash))
+			require.Equal(t, hash, retryHash)
 		})
 	}
 }

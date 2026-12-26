@@ -370,9 +370,13 @@ patterns complement kernel-enforced filesystem confinement.
 
 ### Finite planning competition
 
-Finite `planning` uses one PM call until the owner sets `pm.challenger` to a
-different engine or model. An effort-only difference keeps planning single-call.
-The launcher snapshots that opt-in with the issue contract at enqueue time.
+Finite `planning` uses competition when the effective `pm.challenger` and
+`pm` differ in engine or model. The challenger defaults to
+`claude/claude-opus-5-5/medium`, already seeded in `model_catalog`. To opt out,
+set `pm.challenger` to match the active `pm` engine and model. With the default
+primary, run `sushisoup model-settings set pm.challenger codex gpt-6.1-sol low`.
+Matching engine and model uses one call regardless of effort. The launcher
+snapshots the challenger for competition with the issue contract at enqueue time.
 Each planner receives the same contract and read-only worktree independently.
 The primary then synthesizes the smallest correct plan from both candidates.
 Concrete unresolved product or permission decisions produce `human_attention`.

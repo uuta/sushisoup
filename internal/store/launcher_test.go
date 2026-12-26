@@ -256,8 +256,9 @@ func TestLauncherPlanning(t *testing.T) {
 			var deadline time.Time
 			require.NoError(t, s.conn.QueryRow(ctx, `SELECT input_sha256,dedupe_key,state,input,deadline_at,engine,model,effort FROM pm_step_executions WHERE run_generation=$1`, r.Generation()).Scan(&hash, &key, &state, &stored, &deadline, &engine, &model, &effort))
 			// Literal replaces app.pm_steps.sha256 for this fixed planning input.
-			require.Equal(t, "700fcf884425e48aea800c0bd60a8de94331c72a9dc8a8b811fc954b55e605d9", hash)
+			require.Equal(t, "62343ca84036e11d81af724e83396aa4ea3e126697e5ce84eb4867538b48f2d1", hash)
 			require.Equal(t, input["issue_contract"], stored["issue_contract"])
+			require.Equal(t, []any{"claude", "claude-opus-5-5", "medium"}, stored["challenger_policy"])
 			require.Equal(t, "claim:"+r.Generation(), key)
 			require.Equal(t, "queued", state)
 			require.Equal(t, "codex", engine)

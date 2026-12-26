@@ -14,7 +14,7 @@ func TestRoleDefaults(t *testing.T) {
 	// app.model_settings.DEFAULTS and app.review_service.LENS_POLICY.
 	roles := map[string][]any{
 		"engineer": {"codex", "gpt-6.1-sol", "medium"}, "pm": {"codex", "gpt-6.1-sol", "low"},
-		"pm.challenger":                  {"codex", "gpt-6.1-sol", "low"},
+		"pm.challenger":                  {"claude", "claude-opus-5-5", "medium"},
 		"review.standard.requirements":   {"codex", "gpt-6.1-sol", "low"},
 		"review.standard.correctness":    {"codex", "gpt-6.1-sol", "medium"},
 		"review.standard.security":       {"codex", "gpt-6.1-sol", "medium"},
