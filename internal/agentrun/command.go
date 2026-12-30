@@ -231,6 +231,8 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 		optional = []string{"worktree"}
 	case "resume":
 		optional = []string{"reset-fix-rounds", "reason"}
+	case "cancel":
+		required = []string{"run", "reason"}
 	case "mark-blocked":
 		required = []string{"reason"}
 	case "record-ci-failure-classification":
@@ -243,14 +245,17 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 	default:
 		return 2
 	}
-	selectsRun := name != "model-settings" && name != "provision-labels"
+	selectsRun := name != "model-settings" && name != "provision-labels" && name != "cancel"
 	if selectsRun {
 		optional = append(optional, "run", "repo", "issue")
 	}
 	o, err := parse(args, required, optional, name == "model-settings" || name == "resume")
 	synopsis := name
-	if name == "resume" {
+	switch name {
+	case "resume":
 		synopsis += " <owner/repo>#<issue> [--reset-fix-rounds] [--reason <text>]"
+	case "cancel":
+		synopsis += " --run <id> --reason '<text>'"
 	}
 	usage := func(e error) int {
 		fmt.Fprintf(errout, "usage: sushisoup %s\nsushisoup %s: error: %s\n", synopsis, name, e)
@@ -291,11 +296,16 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 			return usage(err)
 		}
 	}
-	if name == "resume" {
+	switch name {
+	case "resume":
 		if err = validateResume(&o); err != nil {
 			return usage(err)
 		}
 		issue, _ = launcher.ParseIssueNumber(v["issue"])
+	case "cancel":
+		if err = validateCancel(o); err != nil {
+			return usage(err)
+		}
 	}
 	if selectsRun {
 		if err = store.RunSelection(v["run"], v["repo"], issue); err != nil {
@@ -368,7 +378,7 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 			return fail(err)
 		}
 	}
-	db, err := d.Open(name == "model-settings" || name == "resume")
+	db, err := d.Open(name == "model-settings" || name == "resume" || name == "cancel")
 	if err != nil {
 		return fail(err)
 	}
@@ -392,6 +402,8 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 	switch name {
 	case "resume":
 		return resume(db, o, issue, d, out, errout, fail)
+	case "cancel":
+		return cancelRun(db, o, d.GH, out, errout, fail)
 	case "engineer-result":
 		return engineer(db, report, dir, d, n, out, errout)
 	case "mark-blocked":

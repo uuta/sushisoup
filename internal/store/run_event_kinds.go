@@ -8,6 +8,7 @@ const (
 	RunEventWorktreeCleanup         = "worktree_cleanup"              // One terminal worktree cleanup outcome per run.
 	RunEventEnqueued                = "run_enqueued"                  // The run was queued by the run command.
 	RunEventResumed                 = "run_resumed"                   // Owner explicitly resumed a stopped run.
+	RunEventCancelled               = "run_cancelled"                 // Owner explicitly cancelled an external run.
 	RunEventSlackBlocked            = "slack_blocked_notified"        // Workflow monitor confirmed delivery for one blocked transition.
 	RunEventSlackReadyToMerge       = "slack_ready_to_merge_notified" // Slack confirmed delivery for one PR ready-to-merge entry.
 	RunEventForeignCommitCheck      = "foreign_commit_check"          // PR watcher counted pre-claim commits for one PR/head/base.
@@ -33,6 +34,7 @@ var runEventKinds = map[string]string{
 	RunEventWorktreeCleanup:         "pr-watcher",
 	RunEventEnqueued:                "run",
 	RunEventResumed:                 "resume",
+	RunEventCancelled:               "cancel",
 	RunEventSlackBlocked:            "workflow-monitor",
 	RunEventSlackReadyToMerge:       "pr-watcher",
 	RunEventForeignCommitCheck:      "pr-watcher",
