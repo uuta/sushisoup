@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -97,7 +99,7 @@ func expectCalls(t *testing.T, db *MockStore, model *MockModel, job *store.Revie
 		return value, err
 	}).Times(len(calls))
 }
-func expectPublication(t *testing.T, w *worker, db *MockStore, job *store.ReviewExecution, stale bool) {
+func expectPublication(t *testing.T, w *worker, db *MockStore, job *store.ReviewExecution, stale bool, candidateIDs ...string) {
 	t.Helper()
 	tx := NewMockPublishTx(t)
 	db.EXPECT().ReviewLockedRun("o/r", 1, mock.Anything).RunAndReturn(func(_ string, _ int, fn func(PublishTx, *store.ReviewRunSnapshot) error) error {
@@ -110,13 +112,52 @@ func expectPublication(t *testing.T, w *worker, db *MockStore, job *store.Review
 	tx.EXPECT().ExecutionForUpdate("job").Return(job, nil).Once()
 	tx.EXPECT().PersistReviewResult(mock.MatchedBy(func(p store.ReviewPublication) bool {
 		return p.ExecutionID == job.ExecutionID && deref(p.ResultSHA256) == deref(job.ResultSHA256)
-	})).Return(nil).Once()
+	})).Run(func(p store.ReviewPublication) {
+		if candidateIDs != nil {
+			requireDispositionIDs(t, p.Document, candidateIDs...)
+			require.Len(t, p.Candidates, len(candidateIDs))
+			for i, id := range candidateIDs {
+				require.Equal(t, id, p.Candidates[i].ID)
+			}
+		}
+	}).Return(nil).Once()
 	if stale {
 		tx.EXPECT().PublishObsolete("job").Return(nil).Once()
 	} else {
 		tx.EXPECT().PublishComplete("job").Return(nil).Once()
 	}
 }
+
+func requireDispositionIDs(t *testing.T, doc any, want ...string) {
+	t.Helper()
+	dispositions := array(object(doc).Get("dispositions"))
+	require.Len(t, dispositions, len(want))
+	for i, id := range want {
+		require.Regexp(t, `^sha256:[0-9a-f]{64}$`, id)
+		require.Equal(t, id, object(dispositions[i]).Get("candidate_id"))
+	}
+}
+
+func requireSavedDispositionIDs(t *testing.T, dir string, want ...string) {
+	t.Helper()
+	for _, name := range []string{"manager.json", "result.json"} {
+		doc, err := reviewprocess.ReadJSON(filepath.Join(dir, name))
+		require.NoError(t, err)
+		requireDispositionIDs(t, doc, want...)
+	}
+}
+
+func promptCandidates(t *testing.T, prompt string) []any {
+	t.Helper()
+	_, tail, ok := strings.Cut(prompt, "\nMANAGER CANDIDATES:\n")
+	require.True(t, ok)
+	raw, _, ok := strings.Cut(tail, "\nLENS RESULTS:\n")
+	require.True(t, ok)
+	v, err := reviewprocess.DecodeJSON([]byte(raw))
+	require.NoError(t, err)
+	return array(v)
+}
+
 func TestReviewFullPaths(t *testing.T) {
 	for _, name := range []string{"review-legacy-standard-clean", "review-candidate-standard-clean", "review-lightweight", "review-candidate-unicode", "review-follow-up", "review-oversized-diff", "review-retry-success"} {
 		t.Run(name, func(t *testing.T) {
@@ -179,7 +220,9 @@ func TestReviewFullPaths(t *testing.T) {
 				require.NoError(t, os.Remove(filepath.Join(dir, "request.json")))
 			}
 			correctnessDone := make(chan struct{})
+			var candidateIDs []string
 			if name == "review-candidate-unicode" {
+				candidateIDs = []string{"sha256:aa9860c9f41cb6ce4b15d6e75ce4b699fc48e1d834abe33a995656c190ad6b39"}
 				db.EXPECT().ReviewCallEvent("job", "owner", callCompletionKey("correctness", 1), mock.Anything).Run(func(_, _, _ string, _ store.ReviewCall) { close(correctnessDone) }).Return(nil).Once()
 			}
 			expectCalls(t, db, model, job, calls, func(call string, o reviewprocess.Options) (any, error) {
@@ -211,13 +254,10 @@ func TestReviewFullPaths(t *testing.T) {
 						doc.Set("must_fix", []any{pyjson.O("id", id, "title", title, "description", "Concrete failure", "location", "content:1", "severity", severity, "evidence", "Observed", "contract", "AC")})
 					}
 					if call == "manager" {
-						_, tail, ok := strings.Cut(o.Prompt, "\nMANAGER CANDIDATES:\n")
-						require.True(t, ok)
-						raw, _, _ := strings.Cut(tail, "\nLENS RESULTS:\n")
-						v, err := reviewprocess.DecodeJSON([]byte(raw))
-						require.NoError(t, err)
-						require.Len(t, array(v), 1)
-						c := object(array(v)[0])
+						candidates := promptCandidates(t, o.Prompt)
+						require.Len(t, candidates, 1)
+						c := object(candidates[0])
+						require.Equal(t, "C1", c.Get("candidate_id"))
 						f := object(c.Get("finding"))
 						require.Equal(t, "correct-2", f.Get("id"))
 						require.True(t, pyjson.Equal([]any{"correctness", "requirements"}, c.Get("source_lenses")))
@@ -238,8 +278,11 @@ func TestReviewFullPaths(t *testing.T) {
 				job.Events.Artifacts = f.Artifacts
 				return job, nil
 			}).Once()
-			expectPublication(t, w, db, job, false)
+			expectPublication(t, w, db, job, false, candidateIDs...)
 			require.NoError(t, w.execute("o/r", 1, w.serviceCwd, job))
+			if name == "review-candidate-unicode" {
+				requireSavedDispositionIDs(t, dir, candidateIDs...)
+			}
 			raw, err := os.ReadFile(filepath.Join(dir, "result.json"))
 			require.NoError(t, err)
 			exported, err := os.ReadFile(filepath.Join(w.serviceCwd, "tmp/review-result.json"))
@@ -414,6 +457,12 @@ func TestReviewOptionalFlows(t *testing.T) {
 			request.Set("optional_lenses", gates)
 			saveRequest(t, dir, job, request)
 			finding := pyjson.O("id", "f1", "title", "Defect", "description", "Broken", "location", "file:1", "severity", "high", "evidence", "Observed", "contract", "AC")
+			var candidateIDs []string
+			if name == "floor-finding" {
+				id, err := reviewprotocol.FindingCandidateID(finding)
+				require.NoError(t, err)
+				candidateIDs = []string{id}
+			}
 			expectCalls(t, db, model, job, calls, func(call string, o reviewprocess.Options) (any, error) {
 				if name == "claude" && (call == "requirements" || call == "manager") {
 					require.Equal(t, "claude", o.Engine)
@@ -436,11 +485,9 @@ func TestReviewOptionalFlows(t *testing.T) {
 					doc.Set("must_fix", []any{finding})
 				}
 				if name == "floor-finding" && call == "manager" {
-					id, err := reviewprotocol.FindingCandidateID(finding)
-					require.NoError(t, err)
 					doc.Set("status", "fix_required")
 					doc.Set("must_fix", []any{finding})
-					doc.Set("dispositions", []any{pyjson.O("candidate_id", id, "source_lenses", []any{"requirements"}, "disposition", "accepted_must_fix", "reason", "Contract violation", "result_finding_index", 0)})
+					doc.Set("dispositions", []any{pyjson.O("candidate_id", "C1", "source_lenses", []any{"requirements"}, "disposition", "accepted_must_fix", "reason", "Contract violation", "result_finding_index", 0)})
 				}
 				return doc, nil
 			})
@@ -463,9 +510,12 @@ func TestReviewOptionalFlows(t *testing.T) {
 				db.EXPECT().ReviewTransition("job", "owner", "publishing", "failed", mock.MatchedBy(func(f store.ReviewTransition) bool { return *f.Code == "saved_result_invalid" })).Return(&store.ReviewExecution{State: "failed"}, nil).Once()
 			}
 			if !skipped {
-				expectPublication(t, w, db, job, false)
+				expectPublication(t, w, db, job, false, candidateIDs...)
 			}
 			require.NoError(t, w.execute("o/r", 1, w.serviceCwd, job))
+			if name == "floor-finding" {
+				requireSavedDispositionIDs(t, dir, candidateIDs...)
+			}
 			decisions, err := reviewprocess.ReadJSON(filepath.Join(dir, "optional-lens-decisions.json"))
 			require.NoError(t, err)
 			for _, field := range object(decisions).Fields {
@@ -523,7 +573,7 @@ func TestReviewCallEventsAndTips(t *testing.T) {
 }
 
 func TestReviewManagerArtifacts(t *testing.T) {
-	for _, name := range []string{"review-invalid-lens", "review-invalid-manager", "review-invalid-manager-key", "review-manager-external-resolution", "review-manager-verification-resolution"} {
+	for _, name := range []string{"review-invalid-lens", "review-invalid-manager", "review-invalid-manager-key", "review-manager-external-resolution", "review-manager-verification-resolution", "unknown-alias", "raw-hash", "omitted-candidate", "missing-candidate-id", "repeated-alias"} {
 		t.Run(name, func(t *testing.T) {
 			e, db, model := lensExecution(t)
 			call := "manager"
@@ -533,7 +583,9 @@ func TestReviewManagerArtifacts(t *testing.T) {
 			doc := executionDocument(true)
 			lenses := pyjson.O()
 			candidates := []any{}
+			canonicalIDs := map[string]string{}
 			expected := ""
+			message := ""
 			wantStatus := "clean"
 			switch name {
 			case "review-invalid-lens":
@@ -549,13 +601,15 @@ func TestReviewManagerArtifacts(t *testing.T) {
 				doc.Set("status", "blocked")
 				doc.Set("blocker_kind", "verification")
 				doc.Set("verification", []any{"PR CI test results"})
-			case "review-manager-verification-resolution":
+			default:
 				finding := pyjson.O("id", "f1", "title", "Defect", "description", "Broken", "location", "file:1", "severity", "high", "evidence", "Observed", "contract", "AC")
 				other := finding.Copy()
 				other.Set("title", "Another defect")
 				for i, f := range []*pyjson.Object{finding, other} {
 					id, err := reviewprotocol.FindingCandidateID(f)
 					require.NoError(t, err)
+					alias := fmt.Sprintf("C%d", i+1)
+					canonicalIDs[alias] = id
 					candidates = append(candidates, pyjson.O("candidate_id", id, "source_lenses", []any{"requirements"}, "finding", f))
 					kind := "accepted_must_fix"
 					var index any = 0
@@ -563,7 +617,30 @@ func TestReviewManagerArtifacts(t *testing.T) {
 						kind = "escalated"
 						index = nil
 					}
-					doc.Set("dispositions", append(array(doc.Get("dispositions")), pyjson.O("candidate_id", id, "source_lenses", []any{"requirements"}, "disposition", kind, "reason", "Concrete violation", "result_finding_index", index)))
+					doc.Set("dispositions", append(array(doc.Get("dispositions")), pyjson.O("candidate_id", alias, "source_lenses", []any{"requirements"}, "disposition", kind, "reason", "Concrete violation", "result_finding_index", index)))
+				}
+				dispositions := array(doc.Get("dispositions"))
+				slices.Reverse(dispositions)
+				first := object(dispositions[0])
+				switch name {
+				case "unknown-alias":
+					first.Set("candidate_id", "C3")
+					message = "manager dispositions contain an unknown candidate"
+				case "raw-hash":
+					first.Set("candidate_id", canonicalIDs["C2"])
+					message = "manager dispositions contain an unknown candidate"
+				case "omitted-candidate":
+					doc.Set("dispositions", dispositions[1:])
+					message = "manager dispositions must cover every candidate exactly once"
+				case "missing-candidate-id":
+					first.Delete("candidate_id")
+					message = "invalid manager disposition shape"
+				case "repeated-alias":
+					first.Set("candidate_id", "C1")
+					message = "manager dispositions contain a duplicate candidate"
+				}
+				if message != "" {
+					expected = "ValueError"
 				}
 				doc.Set("status", "blocked")
 				doc.Set("blocker_kind", "verification")
@@ -573,13 +650,7 @@ func TestReviewManagerArtifacts(t *testing.T) {
 			}
 			validate := lensValidator
 			if call == "manager" {
-				validate = func(v any) (any, error) {
-					d, err := reviewprotocol.NormalizeReviewResult(lenses, object(v))
-					if err != nil {
-						return nil, err
-					}
-					return reviewprotocol.ValidateManagerResult(d, candidates, false)
-				}
+				validate = managerValidator(lenses, candidates, canonicalIDs)
 			}
 			db.EXPECT().ReviewCallEvent("job", "old-owner", call+"_policy_attempt_1", mock.Anything).Return(nil).Once()
 			db.EXPECT().ReviewEvent("job", "old-owner", call+"_started").Return(nil).Once()
@@ -588,15 +659,29 @@ func TestReviewManagerArtifacts(t *testing.T) {
 			} else {
 				db.EXPECT().ReviewCallEvent("job", "old-owner", callCompletionKey(call, 1), mock.Anything).Return(nil).Once()
 			}
+			input := ascii(doc)
 			model.EXPECT().Run(mock.Anything).RunAndReturn(func(o reviewprocess.Options) (any, error) {
 				if call != "manager" {
 					return nil, o.Validate(doc)
 				}
+				validationErr := o.Validate(doc)
+				switch {
+				case expected == "":
+					require.NoError(t, validationErr)
+				case message != "":
+					require.EqualError(t, validationErr, message)
+				default:
+					require.Equal(t, expected, errorCode(validationErr))
+				}
 				return doc, nil
 			}).Once()
 			got, err := e.call(call, []any{"codex", "gpt-6.1-sol", "low"}, "prompt", "manager", "schema.json", validate)
+			require.Equal(t, input, ascii(doc))
 			if expected != "" {
 				require.Equal(t, expected, errorCode(err))
+				if message != "" {
+					require.EqualError(t, err, message)
+				}
 				require.NoFileExists(t, filepath.Join(e.directory, "manager.json"))
 				return
 			}
@@ -610,6 +695,7 @@ func TestReviewManagerArtifacts(t *testing.T) {
 				require.True(t, pyjson.Equal([]any{"PR CI test results"}, object(saved).Get("unverifiable_external")))
 			} else {
 				require.Contains(t, ascii(object(saved).Get("verification")), "local")
+				requireDispositionIDs(t, saved, canonicalIDs["C2"], canonicalIDs["C1"])
 			}
 		})
 	}
@@ -645,7 +731,7 @@ func TestReviewStopModel(t *testing.T) {
 }
 
 func TestManagerFormatRetry(t *testing.T) {
-	for _, scenario := range []string{"success", "invalid-again", "deadline-too-close", "already-retried", "head-changed", "request-changed", "generation-changed"} {
+	for _, scenario := range []string{"success", "decode-failure", "invalid-again", "deadline-too-close", "already-retried", "head-changed", "request-changed", "generation-changed"} {
 		t.Run(scenario, func(t *testing.T) {
 			w, db, model, job, _, dir := executionFixture(t)
 			if scenario == "deadline-too-close" {
@@ -663,7 +749,8 @@ func TestManagerFormatRetry(t *testing.T) {
 				db.EXPECT().ReviewRunSnapshot("o/r", 1).Return(&store.ReviewRunSnapshot{Status: "reviewing", Metadata: store.ReviewRunMetadata{ExecutionID: pointer("job"), Generation: int64(generation)}}, nil).Once()
 			}
 			attempt := job.AttemptCount
-			retries := scenario == "success" || scenario == "invalid-again"
+			succeeds := scenario == "success" || scenario == "decode-failure"
+			retries := succeeds || scenario == "invalid-again"
 			calls := []string{"requirements", "correctness", "security", "manager"}
 			if retries {
 				calls = append(calls, "manager-format-retry")
@@ -682,31 +769,45 @@ func TestManagerFormatRetry(t *testing.T) {
 			}
 			var first reviewprocess.Options
 			managerCalls := 0
+			const unknown = "manager dispositions contain an unknown candidate"
+			finding := pyjson.O("id", "f1", "title", "Defect", "description", "Broken", "location", "file:1", "severity", "high", "evidence", "Observed", "contract", "AC")
 			expectCalls(t, db, model, job, calls, func(name string, o reviewprocess.Options) (any, error) {
 				if name != "manager" && name != "manager-format-retry" {
-					return executionDocument(false), nil
+					doc := executionDocument(false)
+					if name == "requirements" {
+						doc.Set("optional", []any{finding})
+					}
+					return doc, nil
 				}
 				managerCalls++
 				outcome := "failed"
-				if scenario == "success" && managerCalls == 2 {
+				if succeeds && managerCalls == 2 {
 					outcome = "completed"
 				}
 				db.EXPECT().RecordModelCallUsage(mock.MatchedBy(func(u store.ModelCallUsage) bool {
 					return u.ExecutionID == "job" && u.CallName == name && u.Attempt == attempt && u.Outcome == outcome && u.Engine == "codex" && u.Model == "gpt-6.1-sol" && u.Effort == "low" && u.InputFresh == 40
 				})).Return(nil).Once()
 				o.OnUsage(reviewprocess.Usage{InputFresh: 40})
+				doc := executionDocument(true)
+				disposition := pyjson.O("candidate_id", "C9", "source_lenses", []any{"requirements"}, "disposition", "rejected", "reason", "Insufficient evidence", "result_finding_index", nil)
+				doc.Set("dispositions", []any{disposition})
 				if managerCalls == 1 {
 					first = o
 					// Provider tips must not change the retry's prepared input.
 					require.NoError(t, os.WriteFile(filepath.Join(w.serviceCwd, "app/provider_tips/codex.txt"), []byte("changed tip"), 0600))
 				} else {
-					require.Equal(t, first.Prompt, o.Prompt)
+					diagnostic := unknown
+					if scenario == "decode-failure" {
+						diagnostic = "invalid_final_result"
+					}
+					require.Equal(t, first.Prompt+"\nPrevious manager response failed validation: "+fmt.Sprintf("%q", diagnostic), o.Prompt)
 					require.Equal(t, first.Argv, o.Argv)
 					require.Equal(t, first.Deadline, o.Deadline)
 					require.Equal(t, first.Worktree, o.Worktree)
 					require.NotEqual(t, first.LogDir, o.LogDir)
-					if scenario == "success" {
-						return executionDocument(true), nil
+					if succeeds {
+						disposition.Set("candidate_id", "C1")
+						return doc, nil
 					}
 				}
 				if scenario == "head-changed" {
@@ -715,21 +816,27 @@ func TestManagerFormatRetry(t *testing.T) {
 				if scenario == "request-changed" {
 					require.NoError(t, os.WriteFile(filepath.Join(dir, "request.json"), []byte("changed"), 0600))
 				}
-				invalid := executionDocument(true)
-				invalid.Set("status", "nonsense")
-				require.Error(t, o.Validate(invalid))
+				switch {
+				case managerCalls == 2:
+					disposition.Delete("candidate_id")
+					require.EqualError(t, o.Validate(doc), "invalid manager disposition shape")
+				case scenario != "decode-failure":
+					require.EqualError(t, o.Validate(doc), unknown)
+				}
 				return nil, &reviewprotocol.Error{Class: "ReviewExecutionError", Code: "invalid_final_result", MustFixDetails: fmt.Sprintf("must-fix from call %d", managerCalls)}
 			})
-			if scenario == "success" {
+			if succeeds {
 				db.EXPECT().ReviewTransition("job", "owner", "running", "publishing", mock.Anything).RunAndReturn(func(_, _, _, _ string, f store.ReviewTransition) (*store.ReviewExecution, error) {
 					job.State = "publishing"
 					job.ResultSHA256 = f.SHA
 					job.Events.Artifacts = f.Artifacts
 					return job, nil
 				}).Once()
-				expectPublication(t, w, db, job, false)
+				id, err := reviewprotocol.FindingCandidateID(finding)
+				require.NoError(t, err)
+				expectPublication(t, w, db, job, false, id)
 				require.NoError(t, w.execute("o/r", 1, w.serviceCwd, job))
-				require.FileExists(t, filepath.Join(dir, "manager.json"))
+				requireSavedDispositionIDs(t, dir, id)
 			} else {
 				wantCode, state := "invalid_final_result", "failed"
 				if scenario == "head-changed" || scenario == "request-changed" || scenario == "generation-changed" {
@@ -750,6 +857,7 @@ func TestManagerFormatRetry(t *testing.T) {
 					return true
 				})).Return(nil, nil).Once()
 				require.Equal(t, wantCode, errorCode(w.execute("o/r", 1, w.serviceCwd, job)))
+				require.NoFileExists(t, filepath.Join(dir, "manager.json"))
 			}
 			wantCalls := 1
 			if retries {
@@ -783,40 +891,106 @@ func TestReviewSakanaSchemaAtModelBoundary(t *testing.T) {
 	testReviewSchemaAtModelBoundary(t, "sakana", "fugu-max")
 }
 
+func TestReviewCodexSchemaAtModelBoundary(t *testing.T) {
+	testReviewSchemaAtModelBoundary(t, "codex", "gpt-6.1-sol")
+}
+
 func testReviewSchemaAtModelBoundary(t *testing.T, engine, slug string) {
 	t.Helper()
-	for _, name := range []string{"requirements", "manager"} {
-		t.Run(name, func(t *testing.T) {
-			e, db, model := lensExecution(t)
-			home := t.TempDir()
-			env, err := runtimeenv.Resolve(func() (string, error) { return e.w.serviceCwd, nil },
-				[]string{"HOME=owner", runtimeenv.FileKey + "="}, func() (string, error) { return home, nil })
-			require.NoError(t, err)
-			e.w.d.sakanaHome = env.SakanaHome
-			require.NoError(t, os.WriteFile(filepath.Join(e.w.serviceCwd, "app/provider_tips", engine+".txt"), nil, 0600))
-			schema := filepath.Join(e.directory, engine+"-schema.json")
-			raw := `{"type":"object","description":"` + name + ` schema"}`
-			require.NoError(t, os.WriteFile(schema, []byte(raw), 0600))
-			db.EXPECT().ReviewCallEvent("job", "old-owner", name+"_policy_attempt_1", mock.Anything).Return(nil).Once()
-			db.EXPECT().ReviewEvent("job", "old-owner", name+"_started").Return(nil).Once()
-			db.EXPECT().ReviewCallEvent("job", "old-owner", callCompletionKey(name, 1), mock.Anything).Return(nil).Once()
-			model.EXPECT().Run(mock.Anything).RunAndReturn(func(o reviewprocess.Options) (any, error) {
-				require.Equal(t, engine, o.Engine)
-				resolved, err := o.SakanaHome()
-				require.NoError(t, err)
-				require.Equal(t, filepath.Join(home, "owner"), resolved)
-				require.True(t, strings.HasSuffix(o.Prompt, raw))
-				require.Contains(t, o.Prompt, "git status")
-				return executionDocument(name == "manager"), nil
-			}).Once()
-			validate := lensValidator
-			if name == "manager" {
-				validate = func(v any) (any, error) { return v, nil }
-			}
-			_, err = e.call(name, []any{engine, slug, "high"}, "prompt", "floor", schema, validate)
-			require.NoError(t, err)
-		})
+	w, db, model, job, request, dir := executionFixture(t)
+	home := t.TempDir()
+	env, err := runtimeenv.Resolve(func() (string, error) { return w.serviceCwd, nil },
+		[]string{"HOME=owner", runtimeenv.FileKey + "="}, func() (string, error) { return home, nil })
+	require.NoError(t, err)
+	w.d.sakanaHome = env.SakanaHome
+	require.NoError(t, os.WriteFile(filepath.Join(w.serviceCwd, "app/provider_tips", engine+".txt"), nil, 0600))
+	profile, err := reviewprotocol.Specification(reviewprotocol.Standard)
+	require.NoError(t, err)
+	effort := "high"
+	if engine == "codex" {
+		effort = "low"
 	}
+	policy := []any{engine, slug, effort}
+	object(profile.Get("lenses")).Set("requirements", policy)
+	profile.Set("manager", policy)
+	request.Set("review_profile", profile)
+	saveRequest(t, dir, job, request)
+
+	first := pyjson.O("id", "f1", "title", "Defect", "description", "Broken", "location", "file:1", "severity", "high", "evidence", "Observed", "contract", "AC")
+	second := first.Copy()
+	second.Set("id", "f2")
+	second.Set("title", "Another defect")
+	findings := []any{first, second}
+	var canonicalIDs []string
+	for _, f := range findings {
+		id, err := reviewprotocol.FindingCandidateID(f)
+		require.NoError(t, err)
+		canonicalIDs = append(canonicalIDs, id)
+	}
+	expectCalls(t, db, model, job, []string{"requirements", "correctness", "security", "manager"}, func(name string, o reviewprocess.Options) (any, error) {
+		doc := executionDocument(name == "manager")
+		if name != "manager" && name != "requirements" {
+			return doc, nil
+		}
+
+		require.Equal(t, engine, o.Engine)
+		resolved, err := o.SakanaHome()
+		require.NoError(t, err)
+		require.Equal(t, filepath.Join(home, "owner"), resolved)
+		schemaPath := filepath.Join(dir, "schema.json")
+		if name == "manager" {
+			schemaPath = filepath.Join(dir, "manager-schema.json")
+		}
+		var raw []byte
+		if engine == "codex" {
+			flag := slices.Index(o.Argv, "--output-schema")
+			require.GreaterOrEqual(t, flag, 0)
+			require.Equal(t, schemaPath, o.Argv[flag+1])
+			raw, err = os.ReadFile(o.Argv[flag+1])
+			require.NoError(t, err)
+		} else {
+			_, schema, ok := strings.Cut(o.Prompt, "Return only JSON matching this schema:\n")
+			require.True(t, ok)
+			require.Contains(t, o.Prompt, "git status")
+			raw = []byte(schema)
+		}
+		if name == "requirements" {
+			require.JSONEq(t, asset("review_schema.json"), string(raw))
+			doc.Set("optional", findings)
+			return doc, nil
+		}
+
+		candidates := promptCandidates(t, o.Prompt)
+		require.Len(t, candidates, len(findings))
+		schema, err := reviewprocess.DecodeJSON(raw)
+		require.NoError(t, err)
+		dispositions := object(object(object(schema).Get("properties")).Get("dispositions"))
+		properties := object(object(dispositions.Get("items")).Get("properties"))
+		rule, err := regexp.Compile(text(object(properties.Get("candidate_id")), "pattern"))
+		require.NoError(t, err)
+		answers := make([]any, len(candidates))
+		for i, value := range candidates {
+			c := object(value)
+			alias := fmt.Sprintf("C%d", i+1)
+			require.Equal(t, alias, c.Get("candidate_id"))
+			require.True(t, pyjson.Equal(findings[i], c.Get("finding")))
+			require.Equal(t, []any{"requirements"}, c.Get("source_lenses"))
+			require.True(t, rule.MatchString(alias))
+			require.False(t, rule.MatchString(canonicalIDs[i]))
+			require.NotContains(t, o.Prompt, canonicalIDs[i])
+			answers[i] = pyjson.O("candidate_id", alias, "source_lenses", c.Get("source_lenses"), "disposition", "rejected", "reason", "Insufficient evidence", "result_finding_index", nil)
+		}
+		doc.Set("dispositions", answers)
+		return doc, nil
+	})
+	db.EXPECT().ReviewTransition("job", "owner", "running", "publishing", mock.Anything).RunAndReturn(func(_, _, _, _ string, f store.ReviewTransition) (*store.ReviewExecution, error) {
+		job.State = "publishing"
+		job.ResultSHA256 = f.SHA
+		job.Events.Artifacts = f.Artifacts
+		return job, nil
+	}).Once()
+	expectPublication(t, w, db, job, false, canonicalIDs...)
+	require.NoError(t, w.execute("o/r", 1, w.serviceCwd, job))
 }
 
 func TestReviewModelOutsideCheckout(t *testing.T) {
