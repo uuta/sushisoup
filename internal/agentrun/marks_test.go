@@ -22,26 +22,26 @@ func markArguments(name string) []string {
 	return append(args, "--pr", "7")
 }
 func markRun(status string, pr any, meta *pyjson.Object) *pyjson.Object {
-	return pyjson.O("repository_full_name", "o/r", "github_issue_number", 1, "status", status, "pr_number", pr, "branch_name", "feat/1", "runner_id", "runner", "machine_id", "machine", "block_reason", "Fixture blocker", "metadata", meta)
+	return pyjson.O("run_id", "selected-run", "repository_full_name", "o/r", "github_issue_number", 1, "status", status, "pr_number", pr, "branch_name", "feat/1", "runner_id", "runner", "machine_id", "machine", "block_reason", "Fixture blocker", "metadata", meta)
 }
 
 // app.blocked.blocked_comment_body: fixed recovery text replaces the Python oracle.
-const blockedRecovery = "Recovery: investigate the cause and confirm the state of any uncertain external effects before retrying. Once safe, run the command below; it requires exactly one blocked run and records who resumed it, when and why. Add --reset-fix-rounds only to reset the PR review repair allowance (pr_review_fix_rounds) to zero. Changing GitHub labels cannot retry an existing run. A row with pr_number resumes at pr_open through the existing PR watcher; a row without a PR resumes pre-PR planning and engineering."
+const blockedRecovery = "Recovery: investigate the cause and confirm the state of any uncertain external effects before retrying. Once safe, run the command below; it requires a resumable run and records who resumed it, when and why. Add --reset-fix-rounds only to reset the PR review repair allowance (pr_review_fix_rounds) to zero. Changing GitHub labels cannot retry an existing run. A row with pr_number resumes at pr_open through the existing PR watcher; a row without a PR resumes pre-PR planning and engineering."
 
 func blockedBody(reason, fence string) string {
-	return "Agent run blocked:\n- reason (quoted data):\n\n" + fence + "\n" + reason + "\n" + fence + "\n\n" + blockedRecovery + "\n\n```sh\nsushisoup resume 'o/r#1' --reason 'Block investigated; safe to retry'\n```\n"
+	return "Agent run blocked:\n- reason (quoted data):\n\n" + fence + "\n" + reason + "\n" + fence + "\n\n" + blockedRecovery + "\n\n```sh\nsushisoup resume --run selected-run --reason 'Block investigated; safe to retry'\n```\n"
 }
 func TestMarkBlockedNotifications(t *testing.T) {
 	for _, kind := range []string{"success", "gh-failure", "gh-undecodable", "no-webhook"} {
 		t.Run("commands-mark-blocked-notify-"+kind, func(t *testing.T) {
-			db := NewMockStore(t)
+			db := newSelectedStore(t)
 			github := NewMockGitHub(t)
 			slackMock := NewMockSlack(t)
 			reason := "  Specific owner's ~~~ prerequisite " + strings.Repeat("界", 1300) + "  "
 			meta := pyjson.O()
 			run := markRun("blocked", nil, meta)
 			run.Set("block_reason", reason)
-			transition := db.EXPECT().CommandMarkBlocked("o/r", 1, reason).Return(fixtureRow[store.PMRun](t, run), nil).Once()
+			transition := db.EXPECT().CommandMarkBlocked("selected-run", reason).Return(fixtureRow[store.PMRun](t, run), nil).Once()
 			var previous *mock.Call = transition
 			warning := ""
 			closeBefore := db.EXPECT().Close().Once().NotBefore(previous)
@@ -79,7 +79,7 @@ func TestMarkBlockedArguments(t *testing.T) {
 			scenario = "commands-mark-blocked-blank"
 		}
 		t.Run(scenario, func(t *testing.T) {
-			db := NewMockStore(t)
+			db := newSelectedStore(t)
 			github := NewMockGitHub(t)
 			slackMock := NewMockSlack(t)
 			args := markArguments("mark-blocked")
@@ -104,7 +104,7 @@ func TestMarkBlockedArguments(t *testing.T) {
 			if variant == "equals" || variant == "repeated" {
 				run := markRun("blocked", nil, pyjson.O())
 				run.Set("block_reason", reason)
-				db.EXPECT().CommandMarkBlocked("o/r", 1, reason).Return(fixtureRow[store.PMRun](t, run), nil).Once()
+				db.EXPECT().CommandMarkBlocked("selected-run", reason).Return(fixtureRow[store.PMRun](t, run), nil).Once()
 				db.EXPECT().Close().Twice()
 				github.EXPECT().Run([]string{"issue", "comment", "1", "--repo", "o/r", "--body", blockedBody(reason, "~~~")}).Return(gh.Result{}).Once()
 			}
@@ -136,8 +136,8 @@ func TestMarkPRDoesNotNotifySlack(t *testing.T) {
 				if previousPR != nil {
 					meta.Set("slack_pr_open_notified", pyjson.O("pr_number", previousPR))
 				}
-				read := db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, markRun("pr_watching", 7, meta)), nil).Once()
-				db.EXPECT().CommandMarkPROpen("o/r", 1, 7, (*string)(nil)).Return(fixtureRow[store.PMRun](t, markRun("pr_open", 7, meta)), nil).Once().NotBefore(read)
+				read := db.EXPECT().ReadPMRun("selected-run").Return(fixtureRow[store.PMRun](t, markRun("pr_watching", 7, meta)), nil).Once()
+				db.EXPECT().CommandMarkPROpen("selected-run", 7, (*string)(nil)).Return(fixtureRow[store.PMRun](t, markRun("pr_open", 7, meta)), nil).Once().NotBefore(read)
 				code, out, errout := runOwner(t, "mark-pr-open", []string{"--repo=o/r", "--issue=1", "--pr=7"}, d)
 				require.Zero(t, code)
 				require.Empty(t, out)
@@ -171,7 +171,7 @@ func TestMarkPRGate(t *testing.T) {
 			if kind == "missing-run" {
 				current = nil
 			}
-			db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, current), readErr).Once()
+			db.EXPECT().ReadPMRun("selected-run").Return(fixtureRow[store.PMRun](t, current), readErr).Once()
 			tree := t.TempDir()
 			args := append(markArguments("mark-pr-open"), "--worktree", tree)
 			expected := 0
@@ -198,7 +198,7 @@ func TestMarkPRGate(t *testing.T) {
 				if kind == "incomplete-result" {
 					durable.Set("state", "running")
 				}
-				db.EXPECT().CommandCurrentResult("o/r", 1).Return(fixtureRow[store.CurrentReviewResult](t, durable), nil).Once()
+				db.EXPECT().CommandCurrentResult("selected-run").Return(fixtureRow[store.CurrentReviewResult](t, durable), nil).Once()
 				if durable == nil || kind == "incomplete-result" {
 					expected = 2
 					message = "current review has no completed durable result"
@@ -239,7 +239,7 @@ func TestMarkPRGate(t *testing.T) {
 							expected = 2
 							message = "invalid persisted result"
 						}
-						db.EXPECT().ApplyCurrentResult("o/r", 1, "execution", strings.Repeat("a", 40), mock.Anything).Return(fixtureRow[store.AppliedReviewResult](t, applied), applyErr).Once()
+						db.EXPECT().ApplyCurrentResult("selected-run", "execution", strings.Repeat("a", 40), mock.Anything).Return(fixtureRow[store.AppliedReviewResult](t, applied), applyErr).Once()
 						if kind == "clean" || kind == "write-error" {
 							var writeErr error
 							if kind == "write-error" {
@@ -247,7 +247,7 @@ func TestMarkPRGate(t *testing.T) {
 								expected = 1
 								message = "RuntimeError: stale execution\n"
 							}
-							db.EXPECT().CommandMarkPROpen("o/r", 1, 7, new("execution")).Return(fixtureRow[store.PMRun](t, markRun("pr_open", 7, pyjson.O())), writeErr).Once()
+							db.EXPECT().CommandMarkPROpen("selected-run", 7, new("execution")).Return(fixtureRow[store.PMRun](t, markRun("pr_open", 7, pyjson.O())), writeErr).Once()
 						}
 					}
 				}
@@ -281,9 +281,9 @@ func TestMarkPROpenRevalidatesResidualProof(t *testing.T) {
 			current := markRun("reviewing", nil, pyjson.O("review_backend", "noninteractive", "review_execution_id", "execution"))
 			durable := pyjson.O("state", "completed", "head_sha", head, "execution_id", "execution")
 			applied := pyjson.O("status", "fix_required", "next_step", "open_pr")
-			db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, current), nil).Once()
-			db.EXPECT().CommandCurrentResult("o/r", 1).Return(fixtureRow[store.CurrentReviewResult](t, durable), nil).Once()
-			db.EXPECT().ApplyCurrentResult("o/r", 1, "execution", head, mock.Anything).Return(fixtureRow[store.AppliedReviewResult](t, applied), nil).Once()
+			db.EXPECT().ReadPMRun("selected-run").Return(fixtureRow[store.PMRun](t, current), nil).Once()
+			db.EXPECT().CommandCurrentResult("selected-run").Return(fixtureRow[store.CurrentReviewResult](t, durable), nil).Once()
+			db.EXPECT().ApplyCurrentResult("selected-run", "execution", head, mock.Anything).Return(fixtureRow[store.AppliedReviewResult](t, applied), nil).Once()
 			proof := gh.ResidualPR{Repository: "o/r", Number: 7, HeadSHA: head, HeadBranch: "feat/1", BaseBranch: "main",
 				Section: "Residual review findings filed for pre-release triage:\n- #44: Remaining defect"}
 			state, remoteHead, body := "open", head, proof.Section
@@ -305,8 +305,8 @@ func TestMarkPROpenRevalidatesResidualProof(t *testing.T) {
 				"base", pyjson.O("ref", "main", "repo", pyjson.O("full_name", "o/r"))), pyjson.Unicode)
 			require.NoError(t, err)
 			github.EXPECT().Run([]string{"api", "repos/o/r/pulls/7", "--hostname", "github.com", "-H", "Accept: application/vnd.github.html+json"}).Return(gh.Result{Out: string(response)}).Once()
-			db.EXPECT().CommandMarkPROpen("o/r", 1, 7, new("execution"), mock.Anything).
-				RunAndReturn(func(_ string, _, _ int, _ *string, verify ...func(gh.ResidualPR) error) (*store.PMRun, error) {
+			db.EXPECT().CommandMarkPROpen("selected-run", 7, new("execution"), mock.Anything).
+				RunAndReturn(func(_ string, _ int, _ *string, verify ...func(gh.ResidualPR) error) (*store.PMRun, error) {
 					require.Len(t, verify, 1)
 					if err := verify[0](proof); err != nil {
 						return nil, err
@@ -337,10 +337,10 @@ func TestMarkStoreErrors(t *testing.T) {
 			d.GH = NewMockGitHub(t)
 			d.Slack = NewMockSlack(t)
 			if name == "mark-blocked" {
-				db.EXPECT().CommandMarkBlocked("o/r", 1, "Fixture blocker").Return(nil, reviewprotocol.NewError(reviewprotocol.ClassAgentRunNotFound, "agent_runs row was not found")).Once()
+				db.EXPECT().CommandMarkBlocked("selected-run", "Fixture blocker").Return(nil, reviewprotocol.NewError(reviewprotocol.ClassAgentRunNotFound, "agent_runs row was not found")).Once()
 			} else {
-				read := db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, markRun("blocked", 7, pyjson.O())), nil).Once()
-				db.EXPECT().CommandMarkPROpen("o/r", 1, 7, (*string)(nil)).Return(nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "refusing to move o/r#1 to 'pr_open': its status is 'blocked', which is not one of claimed, pm_started, engineering, reviewing, fixing, pr_open, pr_watching, ready_to_merge")).Once().NotBefore(read)
+				read := db.EXPECT().ReadPMRun("selected-run").Return(fixtureRow[store.PMRun](t, markRun("blocked", 7, pyjson.O())), nil).Once()
+				db.EXPECT().CommandMarkPROpen("selected-run", 7, (*string)(nil)).Return(nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "refusing to move o/r#1 to 'pr_open': its status is 'blocked', which is not one of claimed, pm_started, engineering, reviewing, fixing, pr_open, pr_watching, ready_to_merge")).Once().NotBefore(read)
 			}
 			code, out, errout := runOwner(t, name, markArguments(name), d)
 			require.Equal(t, 1, code)

@@ -29,7 +29,7 @@ func runOwner(t *testing.T, name string, args []string, d Dependencies) (int, st
 }
 func ownerDB(t *testing.T, owner bool) (*MockStore, Dependencies) {
 	t.Helper()
-	db := NewMockStore(t)
+	db := newSelectedStore(t)
 	db.EXPECT().Close().Once()
 	return db, Dependencies{Open: func(got bool) (Store, error) { require.Equal(t, owner, got); return db, nil }}
 }
@@ -87,7 +87,7 @@ func TestOwnerArguments(t *testing.T) {
 		}
 		for scenario, args := range cases {
 			t.Run(scenario, func(t *testing.T) {
-				db := NewMockStore(t)
+				db := newSelectedStore(t)
 				github := NewMockGitHub(t)
 				direct := NewMockDirectGitHub(t)
 				d := Dependencies{Open: func(bool) (Store, error) { t.Fatal("arguments reached store"); return db, nil }, GH: github, DirectGH: direct, Home: func() (string, error) { t.Fatal("arguments reached config discovery"); return "", nil }}
@@ -124,7 +124,7 @@ func TestOwnerArguments(t *testing.T) {
 func TestOwnerIdentity(t *testing.T) {
 	for _, name := range []string{"model-settings", "record-ci-failure-classification", "mark-blocked", "mark-pr-open", "engineer-result"} {
 		t.Run(name, func(t *testing.T) {
-			db := NewMockStore(t)
+			db := newSelectedStore(t)
 			args := []string{"show"}
 			if name != "model-settings" {
 				args = ciArguments("valid_must_fix")
@@ -258,7 +258,7 @@ func TestCIClassificationCLI(t *testing.T) {
 			direct := NewMockDirectGitHub(t)
 			d.DirectGH = direct
 			d.GH = NewMockGitHub(t)
-			db.EXPECT().ReadCIFailures("o/r", 1).Return(fixtureRows[store.CIFailure](t, []*pyjson.Object{pyjson.O("failure_key", "other"), pyjson.O("failure_key", "0123456789abcdef", "pr_number", 7, "head_sha", strings.Repeat("a", 40))}), nil).Once()
+			db.EXPECT().ReadCIFailures("selected-run").Return(fixtureRows[store.CIFailure](t, []*pyjson.Object{pyjson.O("failure_key", "other"), pyjson.O("failure_key", "0123456789abcdef", "pr_number", 7, "head_sha", strings.Repeat("a", 40))}), nil).Once()
 			head := strings.Repeat("a", 40)
 			if classification == "obsolete" {
 				head = strings.Repeat("b", 40)
@@ -270,7 +270,7 @@ func TestCIClassificationCLI(t *testing.T) {
 				user = "Approve fixture change"
 				args = append(args, "--user-action", user)
 			}
-			db.EXPECT().CommandClassifyCI("o/r", 1, "0123456789abcdef", classification, "Fixture failure", []string{"tmp/ci.log"}, user).Return(fixtureRow[store.CIFailure](t, pyjson.O("failure_key", "0123456789abcdef", "classification", classification, "head_sha", strings.Repeat("a", 40))), nil).Once()
+			db.EXPECT().CommandClassifyCI("selected-run", "0123456789abcdef", classification, "Fixture failure", []string{"tmp/ci.log"}, user).Return(fixtureRow[store.CIFailure](t, pyjson.O("failure_key", "0123456789abcdef", "classification", classification, "head_sha", strings.Repeat("a", 40))), nil).Once()
 			code, out, errout := runOwner(t, "record-ci-failure-classification", args, d)
 			// app.record_ci_failure_classification.main.
 			require.Zero(t, code)
@@ -295,7 +295,7 @@ func TestCIClassificationRefusals(t *testing.T) {
 			if kind == "missing-key" {
 				rows = nil
 			}
-			db.EXPECT().ReadCIFailures("o/r", 1).Return(fixtureRows[store.CIFailure](t, rows), listErr).Once()
+			db.EXPECT().ReadCIFailures("selected-run").Return(fixtureRows[store.CIFailure](t, rows), listErr).Once()
 			result := gh.Result{Out: `{"headRefOid":"` + strings.Repeat("a", 40) + `"}`}
 			var directErr error
 			wantCode := 2
@@ -364,7 +364,7 @@ func TestCIClassificationRefusals(t *testing.T) {
 					message = "write failed"
 					wantCode = 1
 				}
-				db.EXPECT().CommandClassifyCI("o/r", 1, "0123456789abcdef", classification, "Fixture failure", []string{"tmp/ci.log"}, "").Return(nil, reviewprotocol.NewError(reviewprotocol.Class(cls), message)).Once()
+				db.EXPECT().CommandClassifyCI("selected-run", "0123456789abcdef", classification, "Fixture failure", []string{"tmp/ci.log"}, "").Return(nil, reviewprotocol.NewError(reviewprotocol.Class(cls), message)).Once()
 				want = message
 			case "list-error":
 				wantCode = 1
@@ -403,9 +403,9 @@ func TestCIArgumentForms(t *testing.T) {
 			} else {
 				args = append([]string{"--repo", "other/repo", "--issue", "2", "--summary", "old"}, args...)
 			}
-			db.EXPECT().ReadCIFailures("o/r", 1).Return(fixtureRows[store.CIFailure](t, []*pyjson.Object{pyjson.O("failure_key", "0123456789abcdef", "pr_number", 7, "head_sha", "aaa")}), nil).Once()
+			db.EXPECT().ReadCIFailures("selected-run").Return(fixtureRows[store.CIFailure](t, []*pyjson.Object{pyjson.O("failure_key", "0123456789abcdef", "pr_number", 7, "head_sha", "aaa")}), nil).Once()
 			direct.EXPECT().Run([]string{"pr", "view", "7", "--repo", "o/r", "--json", "headRefOid"}).Return(gh.Result{Out: `{"headRefOid":"aaa"}`}, nil).Once()
-			db.EXPECT().CommandClassifyCI("o/r", 1, "0123456789abcdef", "valid_must_fix", summary, []string{"tmp/ci.log", "tmp/extra.log"}, "").Return(fixtureRow[store.CIFailure](t, pyjson.O("failure_key", "0123456789abcdef", "classification", "valid_must_fix", "head_sha", "aaa")), nil).Once()
+			db.EXPECT().CommandClassifyCI("selected-run", "0123456789abcdef", "valid_must_fix", summary, []string{"tmp/ci.log", "tmp/extra.log"}, "").Return(fixtureRow[store.CIFailure](t, pyjson.O("failure_key", "0123456789abcdef", "classification", "valid_must_fix", "head_sha", "aaa")), nil).Once()
 			code, out, errout := runOwner(t, "record-ci-failure-classification", args, d)
 			require.Zero(t, code)
 			require.Empty(t, out)
@@ -458,7 +458,7 @@ func TestProvisionLabels(t *testing.T) {
 				args = []string{"--config", "missing.yml", "--config", path}
 			}
 			github := NewMockGitHub(t)
-			db := NewMockStore(t)
+			db := newSelectedStore(t)
 			direct := NewMockDirectGitHub(t)
 			d := Dependencies{Get: func(string) string { return "" }, GH: github, DirectGH: direct, Home: func() (string, error) { return home, nil }, Open: func(bool) (Store, error) { t.Fatal("provisioning opened store"); return db, nil }}
 			if location != "missing" && location != "config-error" {
@@ -501,6 +501,39 @@ func TestProvisionLabels(t *testing.T) {
 			default:
 				require.Zero(t, code)
 				require.Empty(t, errout.String())
+			}
+		})
+	}
+}
+
+func TestRunMutationSelectorRefusesBeforeEffects(t *testing.T) {
+	const one = "11111111-1111-4111-8111-111111111111"
+	const two = "22222222-2222-4222-8222-222222222222"
+	a := store.LauncherRun{ID: one, Parent: "main", Branch: "feat/1", Run: store.Run{Status: "engineering"}}
+	b := store.LauncherRun{ID: two, Parent: "develop", Branch: "feat/1-22222222", Run: store.Run{Status: "reviewing"}}
+	for _, tc := range []struct {
+		command string
+		args    []string
+	}{
+		{"engineer-result", engineerArguments()},
+		{"mark-pr-open", markArguments("mark-pr-open")},
+		{"mark-blocked", markArguments("mark-blocked")},
+		{"record-ci-failure-classification", ciArguments("valid_must_fix")},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			for _, id := range []string{"", two} {
+				db, github := NewMockStore(t), NewMockGitHub(t)
+				args := tc.args
+				refusal := store.AmbiguousRuns("o/r", 1, []store.LauncherRun{a, b})
+				if id != "" {
+					args = append(append([]string{}, args...), "--run", id)
+					refusal = fmt.Errorf("the supplied run does not belong to the supplied issue")
+				}
+				db.EXPECT().ResolveRun(mock.Anything, id, "o/r", 1).Return(store.LauncherRun{}, refusal).Once()
+				db.EXPECT().Close().Once()
+				code, _, errout := runOwner(t, tc.command, args, Dependencies{Open: func(bool) (Store, error) { return db, nil }, GH: github})
+				require.Equal(t, 2, code)
+				require.Contains(t, errout, refusal.Error())
 			}
 		})
 	}

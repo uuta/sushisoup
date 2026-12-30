@@ -21,31 +21,32 @@ const deliveryKey = "pr_watcher_delivery"
 
 // Store owns the watcher pass, reconciliation, and notification queries.
 type Store interface {
+	CloseMergedIssue(*store.WatcherRun, func() (bool, error)) (bool, error)
 	ReviewExternalRequirements(string) ([]string, error)
-	RecordRunNotification(string, int, string, store.WatcherEvent) (bool, error)
-	RunEventRecorded(string, int, string, store.WatcherEvent) (bool, error)
-	ListReviewComments(string, int) ([]*store.ReviewComment, error)
-	MarkReviewCommentHandedOff(string, int, string) (*store.ReviewComment, error)
-	UpsertReviewComment(string, int, store.ReviewCommentFields) (*store.ReviewComment, error)
-	MarkRequiredCheckFailuresObsolete(string, int, int, string) ([]*store.CIFailure, error)
-	PruneCIRetryValidationUnavailable(string, int, store.CIRetryPrune) (store.CIRetryMutation, error)
-	UpsertRequiredCheckFailure(string, int, store.RequiredCheckFailure) (*store.CIFailure, error)
-	ReadCIFailures(string, int) ([]*store.CIFailure, error)
-	RecordRequiredCheckHandoffAttempt(string, int, string, bool) (*store.CIFailure, error)
-	BeginCIRemediation(string, int, []string, string, int) (*store.WatcherRun, error)
-	ClearCIRetryValidationUnavailable(string, int, int, string, string) (*store.WatcherRun, error)
-	RecordCIRetryValidationUnavailable(string, int, store.CIRetryUnavailable) (store.CIRetryMutation, error)
-	WatcherRun(string, int) (*store.WatcherRun, error)
-	MarkBlocked(string, int, string, *store.WatcherMetadata, []string) (*store.WatcherRun, error)
-	MarkDone(string, int, *store.WatcherMetadata, []string) (*store.WatcherRun, error)
-	MarkPRWatcherFixing(string, int, *big.Int, store.PRFields) (*store.WatcherRun, error)
-	UpdatePRFields(string, int, store.PRFields) (*store.WatcherRun, error)
-	ForeignCommitCheck(string, int, int, string, string) (*store.ForeignCommitObservation, string, error)
+	RecordRunNotification(string, string, store.WatcherEvent) (bool, error)
+	RunEventRecorded(string, string, store.WatcherEvent) (bool, error)
+	ListReviewComments(string) ([]*store.ReviewComment, error)
+	MarkReviewCommentHandedOff(string, string) (*store.ReviewComment, error)
+	UpsertReviewComment(string, store.ReviewCommentFields) (*store.ReviewComment, error)
+	MarkRequiredCheckFailuresObsolete(string, int, string) ([]*store.CIFailure, error)
+	PruneCIRetryValidationUnavailable(string, store.CIRetryPrune) (store.CIRetryMutation, error)
+	UpsertRequiredCheckFailure(string, store.RequiredCheckFailure) (*store.CIFailure, error)
+	ReadCIFailures(string) ([]*store.CIFailure, error)
+	RecordRequiredCheckHandoffAttempt(string, string, bool) (*store.CIFailure, error)
+	BeginCIRemediation(string, []string, string, int) (*store.WatcherRun, error)
+	ClearCIRetryValidationUnavailable(string, int, string, string) (*store.WatcherRun, error)
+	RecordCIRetryValidationUnavailable(string, store.CIRetryUnavailable) (store.CIRetryMutation, error)
+	WatcherRun(string) (*store.WatcherRun, error)
+	MarkBlocked(string, string, *store.WatcherMetadata, []string) (*store.WatcherRun, error)
+	MarkDone(string, *store.WatcherMetadata, []string) (*store.WatcherRun, error)
+	MarkPRWatcherFixing(string, *big.Int, store.PRFields) (*store.WatcherRun, error)
+	UpdatePRFields(string, store.PRFields) (*store.WatcherRun, error)
+	ForeignCommitCheck(string, int, string, string) (*store.ForeignCommitObservation, string, error)
 	AcknowledgePRReviewContractComment(*store.WatcherRun) (*store.WatcherRun, error)
 	ResetPRReviewContract(*store.WatcherRun, string, string) (*store.WatcherRun, error)
 	ListPRWatchRuns() ([]*store.WatcherRun, error)
 	ListMergeReconciliationRuns() ([]*store.WatcherRun, error)
-	RecordIssueLabelProjectionObservation(string, int, string, int, string, string, store.IssueLabelProjection) (*store.WatcherRun, bool, error)
+	RecordIssueLabelProjectionObservation(string, string, int, string, string, store.IssueLabelProjection) (*store.WatcherRun, bool, error)
 	CompleteObservedMerge(*store.WatcherRun, int, *store.MergeObservation) (*store.WatcherRun, error)
 	CancelClosedIssue(*store.WatcherRun) (*store.WatcherRun, error)
 	Close()
@@ -153,8 +154,7 @@ func runtimeFamily(e error) bool {
 	return false
 }
 func (s *reconcileState) refreshCurrentRun() (*store.WatcherRun, error) {
-	repo, issue := s.coordinates()
-	row, e := s.db.WatcherRun(repo, issue)
+	row, e := s.db.WatcherRun(s.run.RunID)
 	if e != nil {
 		if runtimeFamily(e) || reviewprotocol.IsClass(e, reviewprotocol.ClassAttributeError) {
 			return s.current, nil
@@ -165,7 +165,6 @@ func (s *reconcileState) refreshCurrentRun() (*store.WatcherRun, error) {
 	return row, nil
 }
 func (s *reconcileState) guardedUpdate(status string, md *store.WatcherMetadata, increment bool, reason *string, clear bool) (*store.WatcherRun, bool, error) {
-	repo, issue := s.coordinates()
 	source := s.current.Status
 	if source == "blocked" && status != "blocked" && status != "done" && status != "cancelled" {
 		return s.current, false, nil
@@ -179,11 +178,11 @@ func (s *reconcileState) guardedUpdate(status string, md *store.WatcherMetadata,
 		if reason != nil && *reason != "" {
 			why = *reason
 		}
-		row, e = s.db.MarkBlocked(repo, issue, why, md, []string{source})
+		row, e = s.db.MarkBlocked(s.run.RunID, why, md, []string{source})
 	case status == "done":
-		row, e = s.db.MarkDone(repo, issue, md, []string{source})
+		row, e = s.db.MarkDone(s.run.RunID, md, []string{source})
 	case status == "fixing" && source != "fixing":
-		row, e = s.db.MarkPRWatcherFixing(repo, issue, s.observedPR(), fields)
+		row, e = s.db.MarkPRWatcherFixing(s.run.RunID, s.observedPR(), fields)
 	default:
 		pr, e2 := strconv.Atoi(s.reality.PRNumber)
 		if e2 != nil {
@@ -194,13 +193,13 @@ func (s *reconcileState) guardedUpdate(status string, md *store.WatcherMetadata,
 		if status != "fixing" {
 			fields.Status = &status
 		}
-		row, e = s.db.UpdatePRFields(repo, issue, fields)
+		row, e = s.db.UpdatePRFields(s.run.RunID, fields)
 	}
 	if e != nil {
 		if !runtimeFamily(e) {
 			return nil, false, e
 		}
-		durable, readErr := s.db.WatcherRun(repo, issue)
+		durable, readErr := s.db.WatcherRun(s.run.RunID)
 		if readErr != nil {
 			return nil, false, readErr
 		}

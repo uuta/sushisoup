@@ -294,6 +294,7 @@ func TestPMPR(t *testing.T) {
 				code = "pr_coordinates_mismatch"
 				uncertain = true
 			}
+			body = strings.ReplaceAll(body, "Closes #1", "References #1") + "\n\nRelated issue: o/r#1"
 			var renderedPR, preview *gh.Result
 			var filedCall *mock.Call
 			if residual {
@@ -436,16 +437,16 @@ Outcome: passed
 			}
 			db.EXPECT().PMExpire().Return(nil).Once()
 			db.EXPECT().PMRuns().Return(fixtureRows[store.PMRun](t, []*pyjson.Object{run}), nil).Once()
-			db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, run), nil).Times(2)
-			db.EXPECT().CommandCurrentResult("o/r", 1).Return(nil, nil).Once()
-			db.EXPECT().PMFailures("o/r", 1).Return(nil, nil).Once()
+			db.EXPECT().ReadPMRun(fixtureRunID).Return(fixtureRow[store.PMRun](t, run), nil).Times(2)
+			db.EXPECT().CommandCurrentResult(fixtureRunID).Return(nil, nil).Once()
+			db.EXPECT().PMFailures(fixtureRunID).Return(nil, nil).Once()
 			if name == "residual-replay" {
 				job.Set("effect_state", "applying")
 				db.EXPECT().PMRecoverResidualPR(mock.Anything, mock.Anything).Return(nil, nil).Once()
 			} else {
 				db.EXPECT().PMBeginEffect(passID).Return(fixtureRow[store.PMStep](t, job), nil).Once()
 			}
-			db.EXPECT().PMEffects("o/r", 1).Return(fixtureRows[store.PMStep](t, []*pyjson.Object{job}), nil).Once()
+			db.EXPECT().PMEffects(fixtureRunID).Return(fixtureRows[store.PMStep](t, []*pyjson.Object{job}), nil).Once()
 			if code == "" {
 				db.EXPECT().PMFinishPR(passID, number).Return(nil).Once()
 				var reserved *pyjson.Object
@@ -454,7 +455,7 @@ Outcome: passed
 					reserved = pyjson.O("submission_id", "s", "observation", pyjson.O("summary", "Merge parsers", "location", "a.go", "concern", "copies", "benefit", "one owner"))
 					g.EXPECT().Run(mock.MatchedBy(func(args []string) bool { return len(args) > 1 && args[0] == "issue" && args[1] == "create" })).Return(gh.Result{Code: 1, Err: "label not found"}).Once()
 				}
-				db.EXPECT().ReserveObservation("o/r", 1, text(object(run.Get("metadata")), "orchestration_generation")).Return(fixtureRow[store.ReservedObservation](t, reserved), nil).Once()
+				db.EXPECT().ReserveObservation(fixtureRunID, text(object(run.Get("metadata")), "orchestration_generation")).Return(fixtureRow[store.ReservedObservation](t, reserved), nil).Once()
 				db.EXPECT().PMClaim("").Return(nil, nil).Once()
 			} else {
 				persisted := code
@@ -555,7 +556,7 @@ func TestWorkerRevalidatesResidualPRProof(t *testing.T) {
 			}
 			if scenario == "current" {
 				db.EXPECT().PMFinishPR(job.ID, 7).Return(nil).Once()
-				db.EXPECT().ReserveObservation(run.Repository, run.Issue, run.Metadata.Generation).Return(nil, nil).Once()
+				db.EXPECT().ReserveObservation(fixtureRunID, run.Metadata.Generation).Return(nil, nil).Once()
 			}
 			w := worker{db: db, d: Dependencies{Git: git, GH: github}}
 			applied, err := w.apply(cfg, run, job)
@@ -582,4 +583,10 @@ func TestPMPRMissingIdentity(t *testing.T) {
 			require.True(t, os.IsNotExist(err))
 		})
 	}
+}
+
+func TestNonClosingPRReferences(t *testing.T) {
+	body := "Fixes o/r#1\nCloses: https://github.com/o/r/issues/1\nResolves [#1](https://github.com/o/r/issues/1)\nFixes a bug in the launch path."
+	require.Equal(t, "References o/r#1\nReferences https://github.com/o/r/issues/1\nReferences [#1](https://github.com/o/r/issues/1)\nFixes a bug in the launch path.\n\nRelated issue: o/r#1",
+		nonClosingPRBody(body, "o/r", 1))
 }

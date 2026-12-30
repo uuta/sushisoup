@@ -224,17 +224,17 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 	required, optional := []string{}, []string{}
 	switch name {
 	case "engineer-result":
-		required = []string{"repo", "issue", "step", "generation", "base-sha", "head-sha", "result-kind", "verification-evidence"}
+		required = []string{"step", "generation", "base-sha", "head-sha", "result-kind", "verification-evidence"}
 		optional = []string{"summary", "observation"}
 	case "mark-pr-open":
-		required = []string{"repo", "issue", "pr"}
+		required = []string{"pr"}
 		optional = []string{"worktree"}
 	case "resume":
 		optional = []string{"reset-fix-rounds", "reason"}
 	case "mark-blocked":
-		required = []string{"repo", "issue", "reason"}
+		required = []string{"reason"}
 	case "record-ci-failure-classification":
-		required = []string{"repo", "issue", "failure-key", "classification", "summary", "evidence-ref"}
+		required = []string{"failure-key", "classification", "summary", "evidence-ref"}
 		optional = []string{"user-action"}
 	case "model-settings":
 		optional = []string{"json"}
@@ -243,10 +243,13 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 	default:
 		return 2
 	}
+	if name != "model-settings" && name != "provision-labels" {
+		optional = append(optional, "run", "repo", "issue")
+	}
 	o, err := parse(args, required, optional, name == "model-settings" || name == "resume")
 	synopsis := name
 	if name == "resume" {
-		synopsis += " <owner/repo>#<issue> [--reset-fix-rounds] [--reason <text>]"
+		synopsis += " {<owner/repo>#<issue>|--run ID} [--reset-fix-rounds] [--reason <text>]"
 	}
 	usage := func(e error) int {
 		fmt.Fprintf(errout, "usage: sushisoup %s\nsushisoup %s: error: %s\n", synopsis, name, e)
@@ -276,6 +279,13 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 				pr = n
 			}
 		}
+	}
+	if name != "model-settings" && name != "provision-labels" && name != "resume" && v["run"] == "" && (v["repo"] == "" || issue <= 0) {
+		missing := "issue"
+		if v["repo"] == "" {
+			missing = "repo"
+		}
+		return usage(fmt.Errorf("--%s is required unless --run is provided", missing))
 	}
 	interactiveModels := false
 	if name == "model-settings" && len(o.positionals) == 0 && d.Terminals != nil {
@@ -364,6 +374,15 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 		return fail(err)
 	}
 	defer db.Close()
+	if name != "model-settings" {
+		selected, err := db.ResolveRun(context.Background(), v["run"], v["repo"], issue)
+		if err != nil {
+			fmt.Fprintf(errout, "%s: %v\n", name, err)
+			return 2
+		}
+		v["run"], v["repo"], issue = selected.ID, selected.Repo, selected.Issue
+		report.RunID, report.Repo, report.Issue = selected.ID, selected.Repo, selected.Issue
+	}
 	var github func([]string) gh.Result
 	if d.GH != nil {
 		github = d.GH.Run
@@ -375,12 +394,12 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 	case "engineer-result":
 		return engineer(db, report, dir, d, n, out, errout)
 	case "mark-blocked":
-		run, e := db.CommandMarkBlocked(v["repo"], issue, v["reason"])
+		run, e := db.CommandMarkBlocked(v["run"], v["reason"])
 		if e != nil {
 			return fail(e)
 		}
 		db.Close()
-		if e = n.CommentBlocked(run.Repository, run.Issue, run.BlockReason); e != nil {
+		if e = n.CommentBlocked(run.Repository, run.Issue, run.RunID, run.BlockReason); e != nil {
 			fmt.Fprintf(errout, "WARN: blocked GitHub notification raised for %s#%d: %s: %s\n", v["repo"], issue, class(e), e)
 		}
 		fmt.Fprintf(errout, "%s#%d: status=%s block_reason=%s\n", v["repo"], issue, run.Status, repr(stringValue(run.BlockReason)))

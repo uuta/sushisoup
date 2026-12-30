@@ -52,7 +52,7 @@ func Environment(get func(string) string) (string, Identity, error) {
 }
 
 type Run struct {
-	Repo                    string
+	Repo, RunID             string
 	Issue                   int
 	Status, Runner, Machine string
 	PR                      *int
@@ -134,7 +134,7 @@ func (s *Store) Schema(ctx context.Context) (int, bool, error) {
 }
 func scan(row pgx.Row) (r Run, e error) {
 	var metadata []byte
-	e = row.Scan(&r.Repo, &r.Issue, &r.Status, &r.Runner, &r.Machine, &r.PR, &metadata)
+	e = row.Scan(&r.Repo, &r.Issue, &r.Status, &r.Runner, &r.Machine, &r.PR, &metadata, &r.RunID)
 	if e == nil {
 		decoder := json.NewDecoder(bytes.NewReader(metadata))
 		decoder.UseNumber()
@@ -174,7 +174,7 @@ func (s *Store) List(ctx context.Context, repos []string, issue *int, limit int)
 	return out, rows.Err()
 }
 func (s *Store) Get(ctx context.Context, r Run) (Run, error) {
-	return scan(s.conn.QueryRow(ctx, getSQL, pgx.NamedArgs{"repository_full_name": r.Repo, "github_issue_number": r.Issue}))
+	return scan(s.conn.QueryRow(ctx, getSQL, pgx.NamedArgs{"run_id": r.RunID}))
 }
 func (s *Store) Lock(ctx context.Context, r Run) error {
 	_, e := s.conn.Exec(ctx, "SELECT pg_advisory_lock(hashtextextended($1, 0))", fmt.Sprintf("%s#%d", r.Repo, r.Issue))
@@ -192,7 +192,7 @@ func (s *Store) Unlock(ctx context.Context, r Run) error {
 }
 func Timestamp(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000+00:00") }
 func (s *Store) Reconciled(ctx context.Context, r Run) error {
-	_, e := scan(s.conn.QueryRow(ctx, reconciledSQL, pgx.NamedArgs{"repository_full_name": r.Repo, "github_issue_number": r.Issue, "projection_key": ProjectionKey, "reconciled_at": Timestamp(time.Now()), "expected_status": r.Status, "expected_generation": r.Metadata["orchestration_generation"]}))
+	_, e := scan(s.conn.QueryRow(ctx, reconciledSQL, pgx.NamedArgs{"run_id": r.RunID, "projection_key": ProjectionKey, "reconciled_at": Timestamp(time.Now()), "expected_status": r.Status, "expected_generation": r.Metadata["orchestration_generation"]}))
 	return e
 }
 func (s *Store) Attempted(ctx context.Context, r Run) error {
@@ -206,7 +206,7 @@ func (s *Store) Attempted(ctx context.Context, r Run) error {
 	}
 	n = min(n+1, 7)
 	now := time.Now()
-	_, e := scan(s.conn.QueryRow(ctx, attemptedSQL, pgx.NamedArgs{"repository_full_name": r.Repo, "github_issue_number": r.Issue, "projection_key": ProjectionKey, "attempted_at": Timestamp(now), "consecutive_failures": n, "next_attempt_at": Timestamp(now.Add(time.Duration(min(1<<(n-1), 60)) * time.Second))}))
+	_, e := scan(s.conn.QueryRow(ctx, attemptedSQL, pgx.NamedArgs{"run_id": r.RunID, "projection_key": ProjectionKey, "attempted_at": Timestamp(now), "consecutive_failures": n, "next_attempt_at": Timestamp(now.Add(time.Duration(min(1<<(n-1), 60)) * time.Second))}))
 	return e
 }
 

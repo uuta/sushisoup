@@ -18,6 +18,6 @@ type PublishTx interface {
 }
 type txStore struct{ *store.Store }
 
-func (s txStore) ReviewLockedRun(r string, i int, fn func(PublishTx, *store.ReviewRunSnapshot) error) error {
-	return s.Store.ReviewLockedSnapshot(r, i, func(tx *store.ReviewTx, run *store.ReviewRunSnapshot) error { return fn(tx, run) })
+func (s txStore) ReviewLockedRun(r string, fn func(PublishTx, *store.ReviewRunSnapshot) error) error {
+	return s.Store.ReviewLockedSnapshot(r, func(tx *store.ReviewTx, run *store.ReviewRunSnapshot) error { return fn(tx, run) })
 }

@@ -123,7 +123,7 @@ func (w *worker) execute(repo string, issue int, worktree string, job *store.Rev
 		} else if head != job.HeadSHA {
 			transitionErr = transition("obsolete", "stale", "obsolete", nil)
 		} else {
-			retry, reason, retryErr := w.db.ReviewRetry(repo, issue, e.id, e.owner, code, job.HeadSHA, job.RequestSHA256)
+			retry, reason, retryErr := w.db.ReviewRetry(job.RunID, e.id, e.owner, code, job.HeadSHA, job.RequestSHA256)
 			transitionErr = retryErr
 			if retryErr != nil && w.d.cliContext().Done() != nil {
 				if !store.StatementTimedOut(retryErr) {
@@ -199,7 +199,7 @@ func (e *execution) call(name string, policy []any, prompt, stage, schema string
 	if e.job.Events.ManagerFormatRetried || e.w.stopping() || e.cancel.Load() {
 		return result, err
 	}
-	run, checkErr := e.w.db.ReviewRunSnapshot(e.repo, e.issue)
+	run, checkErr := e.w.db.ReviewRunSnapshot(e.job.RunID)
 	if checkErr != nil {
 		return nil, checkErr
 	}

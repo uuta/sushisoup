@@ -71,6 +71,7 @@ func TestRun(t *testing.T) {
 				if tc.work {
 					s.EXPECT().Lock(mock.Anything, r).Return(nil).Once()
 					s.EXPECT().Get(mock.Anything, r).Return(r, nil).Once()
+					s.EXPECT().ProjectorIssueRuns(mock.Anything, r).Return([]store.Run{r}, nil).Once()
 					s.EXPECT().Unlock(mock.Anything, r).Return(nil).Once()
 					code := 0
 					if tc.name == "failure-summary" {

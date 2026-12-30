@@ -58,14 +58,14 @@ func TestDecisionsReviewFix(t *testing.T) {
 			claimed := fixtureJSON(f.s.run).Copy()
 			claimed.Set("status", "fixing")
 			claimed.Set("pr_review_fix_rounds", 1)
-			claim := f.db.EXPECT().MarkPRWatcherFixing("o/r", 12, big.NewInt(45), mock.Anything).Run(func(_ string, _ int, _ *big.Int, v store.PRFields) {
+			claim := f.db.EXPECT().MarkPRWatcherFixing(fixtureRunID, big.NewInt(45), mock.Anything).Run(func(_ string, _ *big.Int, v store.PRFields) {
 				require.True(t, v.IncrementFixRounds)
 				require.Equal(t, "pending", objectOrEmpty(fixtureJSON(v.Metadata).Get(deliveryKey)).Get("state"))
 			})
 			if kind == "claim_refused" {
 				claimed.Set("status", "done")
 				claim.Return(nil, runtimeError("race")).Once()
-				f.db.EXPECT().WatcherRun("o/r", 12).Return(fixtureAs[store.WatcherRun](claimed), nil).Once()
+				f.db.EXPECT().WatcherRun(fixtureRunID).Return(fixtureAs[store.WatcherRun](claimed), nil).Once()
 				decide(t, f, claimed)
 				return
 			}
@@ -191,7 +191,7 @@ func TestDecisionsFreshHandoff(t *testing.T) {
 					if kind == "stamp_error" {
 						err = errors.New("stamp failed")
 					}
-					f.db.EXPECT().MarkReviewCommentHandedOff("o/r", 12, key).Run(func(_ string, _ int, k string) { stamps = append(stamps, k) }).Return(nil, err).Once().NotBefore(send)
+					f.db.EXPECT().MarkReviewCommentHandedOff(fixtureRunID, key).Run(func(_ string, k string) { stamps = append(stamps, k) }).Return(nil, err).Once().NotBefore(send)
 					if kind == "stamp_error" {
 						break
 					}
@@ -329,7 +329,7 @@ func TestDecisionsReadyCountAndFailures(t *testing.T) {
 			committed := false
 			want := fixtureJSON(f.s.run).Copy()
 			want.Set("status", status)
-			f.db.EXPECT().UpdatePRFields("o/r", 12, mock.Anything).Run(func(_ string, _ int, v store.PRFields) {
+			f.db.EXPECT().UpdatePRFields(fixtureRunID, mock.Anything).Run(func(_ string, v store.PRFields) {
 				require.Equal(t, count, objectOrEmpty(fixtureJSON(v.Metadata).Get("pr_watcher")).Get("ready_to_merge_entry_count"))
 				committed = true
 			}).Return(fixtureAs[store.WatcherRun](want), nil).Once()
@@ -447,7 +447,7 @@ func TestDecisionsRoundValues(t *testing.T) {
 
 func TestDecisionsTransitionFailure(t *testing.T) {
 	f := decisionFixture(t)
-	f.db.EXPECT().UpdatePRFields("o/r", 12, mock.Anything).Return(nil, errors.New("write failed")).Once()
+	f.db.EXPECT().UpdatePRFields(fixtureRunID, mock.Anything).Return(nil, errors.New("write failed")).Once()
 	_, stop, err := f.s.decisions()
 	require.True(t, stop)
 	require.EqualError(t, err, "write failed")
@@ -459,8 +459,8 @@ func TestDecisionsFreshClaimRefused(t *testing.T) {
 	f.s.validationFresh = fixtureRows[store.ReviewComment]([]*pyjson.Object{reviewRow(111, "needs_pm_validation", "unresolved")})
 	durable := fixtureJSON(f.s.run).Copy()
 	durable.Set("status", "done")
-	f.db.EXPECT().MarkPRWatcherFixing("o/r", 12, big.NewInt(45), mock.Anything).Return(nil, runtimeError("race")).Once()
-	f.db.EXPECT().WatcherRun("o/r", 12).Return(fixtureAs[store.WatcherRun](durable), nil).Once()
+	f.db.EXPECT().MarkPRWatcherFixing(fixtureRunID, big.NewInt(45), mock.Anything).Return(nil, runtimeError("race")).Once()
+	f.db.EXPECT().WatcherRun(fixtureRunID).Return(fixtureAs[store.WatcherRun](durable), nil).Once()
 	decide(t, f, durable)
 }
 
@@ -481,7 +481,7 @@ func TestConfiguredPRReviewFixRounds(t *testing.T) {
 				claimed := fixtureJSON(f.s.run).Copy()
 				claimed.Set("status", "fixing")
 				claimed.Set("pr_review_fix_rounds", rounds+1)
-				f.db.EXPECT().MarkPRWatcherFixing("o/r", 12, big.NewInt(45), mock.Anything).Run(func(_ string, _ int, _ *big.Int, fields store.PRFields) { require.True(t, fields.IncrementFixRounds) }).Return(fixtureAs[store.WatcherRun](claimed), nil).Once()
+				f.db.EXPECT().MarkPRWatcherFixing(fixtureRunID, big.NewInt(45), mock.Anything).Run(func(_ string, _ *big.Int, fields store.PRFields) { require.True(t, fields.IncrementFixRounds) }).Return(fixtureAs[store.WatcherRun](claimed), nil).Once()
 				f.h.EXPECT().ReviewFix(fixtureMatch[*store.WatcherRun](claimed), f.s.reality, []string{"key-111"}).Return(fixtureDelivery(pyjson.O()), nil).Once()
 				decide(t, f, f.transition("fixing", nil))
 			}

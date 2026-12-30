@@ -32,7 +32,7 @@ func TestCommandResume(t *testing.T) {
 				}
 				before, err := s.reviewRun("o/r", issue)
 				require.NoError(t, err)
-				result, err := s.CommandResume("o/r", issue, reset, "operator", "Approved after inspection 界")
+				result, err := s.CommandResume(testRunID(s, "o/r", issue), reset, "operator", "Approved after inspection 界", nil)
 				after, readErr := s.reviewRun("o/r", issue)
 				require.NoError(t, readErr)
 				if status != "blocked" && status != "cancelled" {
@@ -79,7 +79,7 @@ func TestCommandResume(t *testing.T) {
 				require.True(t, pyjson.Equal(3, event.Get("previous_pr_review_fix_rounds")))
 				_, err = time.Parse(time.RFC3339Nano, event.Get("resumed_at").(string))
 				require.NoError(t, err)
-				_, err = s.CommandResume("o/r", issue, true, "other", "repeat")
+				_, err = s.CommandResume(testRunID(s, "o/r", issue), true, "other", "repeat", nil)
 				require.Error(t, err)
 				unchanged, err := s.reviewRun("o/r", issue)
 				require.NoError(t, err)
@@ -87,8 +87,8 @@ func TestCommandResume(t *testing.T) {
 			})
 		}
 	}
-	_, err := s.CommandResume("o/r", 999, true, "operator", "missing")
-	require.ErrorContains(t, err, "changed 0 rows")
+	_, err := s.CommandResume(testRunID(s, "o/r", 999), true, "operator", "missing", nil)
+	require.ErrorContains(t, err, "agent_runs row was not found")
 }
 
 func TestCommandResumeAuditFailureRollsBack(t *testing.T) {
@@ -98,7 +98,7 @@ func TestCommandResumeAuditFailureRollsBack(t *testing.T) {
 	launcherExec(t, s, `ALTER TABLE agent_runs ADD CONSTRAINT reject_resume_audit CHECK (NOT metadata ? 'resume_history')`)
 	before, err := s.reviewRun("o/r", 1)
 	require.NoError(t, err)
-	_, err = s.CommandResume("o/r", 1, true, "operator", "inspect")
+	_, err = s.CommandResume(testRunID(s, "o/r", 1), true, "operator", "inspect", nil)
 	require.Error(t, err)
 	after, err := s.reviewRun("o/r", 1)
 	require.NoError(t, err)
@@ -118,7 +118,7 @@ func TestCommandResumeConcurrent(t *testing.T) {
 	for _, db := range []*Store{s, other} {
 		go func(db *Store) {
 			<-start
-			_, err := db.CommandResume("o/r", 1, true, "operator", "inspect")
+			_, err := db.CommandResume(testRunID(db, "o/r", 1), true, "operator", "inspect", nil)
 			results <- err
 		}(db)
 	}
@@ -140,7 +140,7 @@ func TestCancelledResumeArchivesTerminal(t *testing.T) {
 				launcherExec(t, s, `UPDATE agent_runs SET status=$1,pr_number=CASE WHEN $1='blocked' THEN 7 END,block_reason=CASE WHEN $1='blocked' THEN 'inspection' END,herdr_session='test-session',herdr_workspace_id='old-ws',herdr_pane_id='old-pane',herdr_agent_name='eng-old',herdr_terminal_id='old-term',metadata=metadata || jsonb_build_object('cancel_reason','issue closed while blocked','herdr_workspace_close',jsonb_build_object('state',$2::text),'engineer_delivery',jsonb_build_object('state','delivered'),'engineer_assignment',jsonb_build_object('step_id','old-step'))`, status, closeState)
 				before, err := s.reviewRun("o/r", 1)
 				require.NoError(t, err)
-				result, err := s.CommandResume("o/r", 1, false, "owner", "investigated")
+				result, err := s.CommandResume(testRunID(s, "o/r", 1), false, "owner", "investigated", nil)
 				after, readErr := s.reviewRun("o/r", 1)
 				require.NoError(t, readErr)
 				if status == "cancelled" && closeState != "closed" && closeState != "absent" {
@@ -184,7 +184,7 @@ func TestCancelledResumeLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	launcherExec(t, s, "UPDATE agent_runs SET "+transitionAssignment("status", "'engineering'")+`,herdr_session='test-session',herdr_workspace_id='old-ws',herdr_pane_id='old-pane',herdr_agent_name='eng-old',herdr_terminal_id='old-term'`)
 	launcherExec(t, s, "UPDATE agent_runs SET "+transitionAssignment("status", "'cancelled'")+`,metadata=metadata || '{"cancel_reason":"test cancellation","herdr_workspace_close":{"state":"closed"},"engineer_assignment":{"step_id":"old"}}'`)
-	_, err = s.CommandResume("o/r", 1, false, "owner", "inspection complete")
+	_, err = s.CommandResume(testRunID(s, "o/r", 1), false, "owner", "inspection complete", nil)
 	require.NoError(t, err)
 	claimed, err := s.ClaimReady(ctx, original, time.Now())
 	require.NoError(t, err)
@@ -226,7 +226,7 @@ func TestCommandResumeEventFailureRollsBack(t *testing.T) {
 	launcherExec(t, s, `ALTER TABLE run_events ADD CONSTRAINT refuse_resume_event CHECK (kind <> 'run_resumed')`)
 	before, err := s.reviewRun("o/r", 1)
 	require.NoError(t, err)
-	_, err = s.CommandResume("o/r", 1, false, "owner", "investigated")
+	_, err = s.CommandResume(testRunID(s, "o/r", 1), false, "owner", "investigated", nil)
 	require.Error(t, err)
 	after, err := s.reviewRun("o/r", 1)
 	require.NoError(t, err)
@@ -242,7 +242,7 @@ func TestCancelledResumeWithPRRejected(t *testing.T) {
 			before, err := s.reviewRun("o/r", 1)
 			require.NoError(t, err)
 			historyStart := transitionHistoryStart(t, s)
-			_, err = s.CommandResume("o/r", 1, reset, "owner", "investigated")
+			_, err = s.CommandResume(testRunID(s, "o/r", 1), reset, "owner", "investigated", nil)
 			require.ErrorContains(t, err, "create a new Issue")
 			after, err := s.reviewRun("o/r", 1)
 			require.NoError(t, err)
@@ -274,7 +274,7 @@ func TestCommandResumeRejectsLegacy(t *testing.T) {
 			before, err := s.reviewRun("o/r", 1)
 			require.NoError(t, err)
 			eventsBefore := engineerCount(t, s, "run_events")
-			result, err := s.CommandResume("o/r", 1, true, "operator", "inspect")
+			result, err := s.CommandResume(testRunID(s, "o/r", 1), true, "operator", "inspect", nil)
 			require.ErrorContains(t, err, "legacy PM runs are read-only")
 			require.Nil(t, result)
 			after, err := s.reviewRun("o/r", 1)

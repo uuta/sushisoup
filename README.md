@@ -34,7 +34,7 @@ model. With the default primary, run
 </p>
 
 1. **You** run `sushisoup run` for an issue or label it `status:ready`.
-2. **Launcher** claims it and creates a worktree on branch `feat/<issue number>`. The issue label becomes `status:in-progress`.
+2. **Launcher** claims the run and creates its reserved branch and worktree. The first run uses `feat/<issue number>`. Further bases use UUID-suffixed names.
 3. **PM** reads the issue body and prepares an assignment.
 4. **Engineer** implements the change in a terminal you can watch through Herdr, commits it, and submits the result.
 5. **Reviewers** check the commit for requirements, correctness, security, and other concerns. Required fixes go back to the Engineer.
@@ -55,7 +55,7 @@ flowchart LR
     Core["sushisoup + PostgreSQL (fenced state)"]
 
     subgraph Local["Your machine"]
-        WT["Git worktree (feat/issue)"]
+        WT["Run's Git worktree"]
         Eng["Engineer CLI (via Herdr)"]
         Rev["Reviewer CLIs (OS sandbox: read-only)"]
     end
@@ -250,7 +250,7 @@ See [model settings](docs/noninteractive-reviews.md#selectable-model-settings-mi
 | `app/config/` | Repository allowlist and monitor settings |
 | `app/provider_tips/` | Extra prompt text per engine |
 | `examples/` | launchd and Herdr templates |
-| `<workspace_root>/.worktrees/<issue>` | Generated git worktree for an issue |
+| `<workspace_root>/.worktrees/` | Per-run worktrees named by issue number, with a short UUID suffix for additional bases |
 
 ## More
 

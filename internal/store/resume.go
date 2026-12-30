@@ -11,10 +11,7 @@ import (
 
 // CommandResume changes a blocked or cancelled run and appends its audit in the same
 // transaction. A losing concurrent caller cannot reset budgets or append history.
-func (s *Store) CommandResume(repo string, issue int, reset bool, actor, reason string) (*ResumeResult, error) {
-	if err := validateCommandCoordinates(repo, issue); err != nil {
-		return nil, err
-	}
+func (s *Store) CommandResume(runID string, reset bool, actor, reason string, verify func(*PMRun) error) (*ResumeResult, error) {
 	if pytext.Strip(actor) == "" || pytext.Strip(reason) == "" {
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "resume requires an actor and reason")
 	}
@@ -23,12 +20,28 @@ func (s *Store) CommandResume(repo string, issue int, reset bool, actor, reason 
 		return nil, err
 	}
 	defer tx.Rollback(reviewContext)
-	run, err := readResumeRun(tx, "repository_full_name=$1 AND github_issue_number=$2 FOR UPDATE", repo, issue)
+	coordinates, err := reviewTyped[PMRun](tx, "SELECT repository_full_name,github_issue_number FROM agent_runs WHERE run_id=$1", runID)
+	if coordinates, err = requireCommandRow(coordinates, err); err != nil {
+		return nil, err
+	}
+	if err := lockIssue(reviewContext, tx, coordinates.Repository, coordinates.Issue); err != nil {
+		return nil, err
+	}
+	run, err := readResumeRun(tx, "run_id=$1 FOR UPDATE", runID)
 	if err != nil {
 		return nil, err
 	}
-	if err := resumeRunEligibility(run, fmt.Sprintf("%s#%d", repo, issue)); err != nil {
+	if err := resumeRunEligibility(run, runID); err != nil {
 		return nil, err
+	}
+	if verify != nil {
+		current, err := reviewTyped[PMRun](tx, reviewRunQuery, runID)
+		if err != nil {
+			return nil, err
+		}
+		if err := verify(current); err != nil {
+			return nil, err
+		}
 	}
 	cancelled := run.Get("status") == "cancelled"
 	audit := pyjson.O("actor", actor, "reason", reason, "reset_fix_rounds", reset,

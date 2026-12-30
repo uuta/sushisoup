@@ -134,14 +134,14 @@ func TestReviewPublishing(t *testing.T) {
 			}
 			if locked {
 				tx := NewMockPublishTx(t)
-				db.EXPECT().ReviewLockedRun("o/r", 1, mock.Anything).RunAndReturn(func(_ string, _ int, fn func(PublishTx, *store.ReviewRunSnapshot) error) error {
+				db.EXPECT().ReviewLockedRun(fixtureRunID, mock.Anything).RunAndReturn(func(_ string, fn func(PublishTx, *store.ReviewRunSnapshot) error) error {
 					if name == "locked-request-changed" {
 						job.RequestSHA256 = strings.Repeat("f", 64)
 					}
 					if name == "locked-diff-changed" {
 						require.NoError(t, os.WriteFile(filepath.Join(dir, "full.diff"), []byte("changed under lock"), 0600))
 					}
-					run := &store.ReviewRunSnapshot{Status: "reviewing", Metadata: store.ReviewRunMetadata{ExecutionID: pointer("job"), Generation: job.Generation}}
+					run := &store.ReviewRunSnapshot{RunID: fixtureRunID, Status: "reviewing", Metadata: store.ReviewRunMetadata{ExecutionID: pointer("job"), Generation: job.Generation}}
 					switch name {
 					case "assignment-changed":
 						run.Status = "engineering"
@@ -190,13 +190,13 @@ func TestReviewPublishing(t *testing.T) {
 				require.NoError(t, os.Symlink(w.serviceCwd, filepath.Join(workspace, ".worktrees/1")))
 				w.identity = store.Identity{Runner: "test", Machine: "test"}
 				db.EXPECT().ReviewActive().Return([]*store.ReviewRunSnapshot{selectedRun()}, nil).Once()
-				db.EXPECT().ReviewCurrent("o/r", 1).Return(job, nil).Once()
+				db.EXPECT().ReviewCurrent(fixtureRunID).Return(job, nil).Once()
 				github := w.d.GH.(*MockGitHub)
 				github.EXPECT().Run([]string{"issue", "view", "1", "--repo", "o/r", "--json", "state"}).Return(gh.Result{Out: `{"state":"OPEN"}`}).Once()
 				db.EXPECT().ReviewTransition("job", "owner", "publishing", "failed", mock.MatchedBy(func(f store.ReviewTransition) bool {
 					return *f.Code == "saved_result_invalid" && *f.Outcome == "verification_required" && *f.Next == "verify"
-				})).Return(&store.ReviewExecution{State: "failed"}, nil).Once()
-				db.EXPECT().ReviewBlockFailed("o/r", 1).Return("Invalid saved review artifact", nil).Once()
+				})).Return(&store.ReviewExecution{RunID: fixtureRunID, State: "failed"}, nil).Once()
+				db.EXPECT().ReviewBlockFailed(fixtureRunID).Return("Invalid saved review artifact", nil).Once()
 				github.EXPECT().Run(mock.MatchedBy(func(args []string) bool {
 					return len(args) == 7 && args[1] == "comment" && args[4] == "o/r" && strings.Contains(args[6], "Invalid saved review artifact")
 				})).Return(gh.Result{}).Once()
@@ -276,9 +276,9 @@ func TestPublicationRetryChecksHeadDuringDrain(t *testing.T) {
 			now := time.Unix(0, 0)
 			clockReads := 0
 			w.d.publicationNow = func() time.Time { clockReads++; return now }
-			run := &store.ReviewRunSnapshot{Status: "reviewing", Metadata: store.ReviewRunMetadata{ExecutionID: pointer("job"), Generation: 1}}
+			run := &store.ReviewRunSnapshot{RunID: fixtureRunID, Status: "reviewing", Metadata: store.ReviewRunMetadata{ExecutionID: pointer("job"), Generation: 1}}
 			tx := NewMockPublishTx(t)
-			db.EXPECT().ReviewLockedRun("o/r", 1, mock.Anything).RunAndReturn(func(_ string, _ int, fn func(PublishTx, *store.ReviewRunSnapshot) error) error {
+			db.EXPECT().ReviewLockedRun(fixtureRunID, mock.Anything).RunAndReturn(func(_ string, fn func(PublishTx, *store.ReviewRunSnapshot) error) error {
 				cancel()
 				if stale {
 					setHead(t, w.d.Git, strings.Repeat("f", 40))
@@ -286,7 +286,7 @@ func TestPublicationRetryChecksHeadDuringDrain(t *testing.T) {
 				return fn(tx, run)
 			}).Once()
 			tx.EXPECT().ExecutionForUpdate("job").Return(nil, &pgconn.PgError{Code: "57014"}).Once()
-			db.EXPECT().ReviewLockedRun("o/r", 1, mock.Anything).RunAndReturn(func(_ string, _ int, fn func(PublishTx, *store.ReviewRunSnapshot) error) error {
+			db.EXPECT().ReviewLockedRun(fixtureRunID, mock.Anything).RunAndReturn(func(_ string, fn func(PublishTx, *store.ReviewRunSnapshot) error) error {
 				require.ErrorIs(t, ctx.Err(), context.Canceled)
 				return fn(tx, run)
 			}).Once()

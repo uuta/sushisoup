@@ -22,8 +22,9 @@ import (
 )
 
 type Store interface {
-	GetReviewComment(string, int, string) (*store.ReviewComment, error)
-	RecordReviewCommentResolution(string, int, string, store.ReviewCommentResolution) (*store.ReviewComment, error)
+	ResolveRun(context.Context, string, string, int) (store.LauncherRun, error)
+	GetReviewComment(string, string) (*store.ReviewComment, error)
+	RecordReviewCommentResolution(string, string, store.ReviewCommentResolution) (*store.ReviewComment, error)
 	Close()
 }
 type CommitVerifier interface {
@@ -59,12 +60,12 @@ func Command(args []string, load runtimeenv.Loader, newGitHub func(runtimeenv.En
 	return RunResolution(args, ResolutionDependencies{setup: configure}, out, errout)
 }
 
-const resolutionUsage = "usage: sushisoup record-review-comment-resolution --repo REPO --issue ISSUE --comment-key KEY --resolution-status STATUS [--pm-decision DECISION] [--commit-sha SHA] [--verification-summary SUMMARY] [--verification-ref REF] [--user-question QUESTION] [--github-reply-id ID]"
+const resolutionUsage = "usage: sushisoup record-review-comment-resolution {--run ID|--repo REPO --issue ISSUE} --comment-key KEY --resolution-status STATUS [--pm-decision DECISION] [--commit-sha SHA] [--verification-summary SUMMARY] [--verification-ref REF] [--user-question QUESTION] [--github-reply-id ID]"
 
 func parseResolution(args []string) (map[string]any, []any, bool, error) {
 	v := map[string]any{}
 	var refs []any
-	allowed := []string{"repo", "issue", "comment-key", "resolution-status", "pm-decision", "commit-sha", "verification-summary", "verification-ref", "user-question", "github-reply-id"}
+	allowed := []string{"run", "repo", "issue", "comment-key", "resolution-status", "pm-decision", "commit-sha", "verification-summary", "verification-ref", "user-question", "github-reply-id"}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--help" || a == "-h" {
@@ -119,7 +120,11 @@ func parseResolution(args []string) (map[string]any, []any, bool, error) {
 			refs = append(refs, value)
 		}
 	}
-	for _, key := range []string{"repo", "issue", "comment-key", "resolution-status"} {
+	required := []string{"comment-key", "resolution-status"}
+	if textValue(v["run"]) == "" {
+		required = append(required, "repo", "issue")
+	}
+	for _, key := range required {
 		if _, ok := v[key]; !ok {
 			return nil, nil, false, fmt.Errorf("required argument --%s", key)
 		}
@@ -200,14 +205,21 @@ func RunResolution(args []string, d ResolutionDependencies, out, errout io.Write
 	}()
 	// Store issue coordinates are machine integers; out-of-range CLI integers
 	// fail here, after opening, rather than being misclassified as argparse errors.
-	issue64 := v["issue"].(*big.Int)
-	if !issue64.IsInt64() {
+	issue64, _ := v["issue"].(*big.Int)
+	if issue64 != nil && !issue64.IsInt64() {
 		return fail(reviewprotocol.NewError(reviewprotocol.ClassOverflowError, "issue exceeds store integer range"))
 	}
-	issue := int(issue64.Int64())
-	repo := v["repo"].(string)
+	issue := 0
+	if issue64 != nil {
+		issue = int(issue64.Int64())
+	}
+	selected, e := db.ResolveRun(context.Background(), textValue(v["run"]), textValue(v["repo"]), issue)
+	if e != nil {
+		return fail(e)
+	}
+	repo, issue := selected.Repo, selected.Issue
 	key := v["comment-key"].(string)
-	row, e := db.GetReviewComment(repo, issue, key)
+	row, e := db.GetReviewComment(selected.ID, key)
 	if e != nil {
 		return fail(e)
 	}
@@ -264,7 +276,7 @@ func RunResolution(args []string, d ResolutionDependencies, out, errout io.Write
 		}
 		return fail(e)
 	}
-	record, e := db.RecordReviewCommentResolution(repo, issue, key, f)
+	record, e := db.RecordReviewCommentResolution(selected.ID, key, f)
 	if e != nil {
 		return fail(e)
 	}

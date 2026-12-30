@@ -288,7 +288,7 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 	}
 	section := pmprotocol.ResidualIssueSection(links)
 	result := protocolDocument(job.Result)
-	body := text(result, "body")
+	body := nonClosingPRBody(text(result, "body"), repo, run.Issue)
 	proof := gh.ResidualPR{Repository: repo, HeadSHA: head,
 		HeadBranch: run.Branch, BaseBranch: run.ParentBranch, Section: section}
 	if section != "" {
@@ -412,6 +412,14 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 	})
 	return
 }
+
+var closingReference = regexp.MustCompile(`(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[[:space:]]*:?[[:space:]]*(\[?(?:[a-z0-9_.-]+/[a-z0-9_.-]+)?#[0-9]+|https://github\.com/[a-z0-9_.-]+/[a-z0-9_.-]+/issues/[0-9]+)`)
+
+func nonClosingPRBody(body, repo string, issue int) string {
+	body = closingReference.ReplaceAllString(body, "References ${1}")
+	return body + fmt.Sprintf("\n\nRelated issue: %s#%d", repo, issue)
+}
+
 func (w *worker) verifyResidualPR(wt string, proof gh.ResidualPR) error {
 	return proof.Verify(w.d.GH.Run, func() (string, error) {
 		return gittext.CheckedHeadContext(w.d.cliContext(), w.d.Git, w.d.Environment, wt)

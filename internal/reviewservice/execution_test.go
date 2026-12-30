@@ -48,7 +48,7 @@ func executionFixture(t *testing.T) (*worker, *MockStore, *MockModel, *store.Rev
 	}
 	setHead(t, d.Git, strings.Repeat("a", 40))
 	request := pyjson.O("contract", "AC", "verification", "Local tests passed", "diff", "exact patch", "head_sha", strings.Repeat("a", 40), "lenses", []any{"requirements", "correctness", "security"}, "optional_lenses", pyjson.O(), "dropped_lenses", pyjson.O())
-	job := &store.ReviewExecution{ExecutionID: "job", OwnerToken: pointer("owner"), Generation: 1, HeadSHA: strings.Repeat("a", 40), ArtifactRelativePath: "tmp/review-executions/job", DeadlineAt: store.ReviewTimestamp(time.Now().Add(time.Hour).Format(time.RFC3339Nano)), AttemptCount: 1, State: "running"}
+	job := &store.ReviewExecution{RunID: fixtureRunID, ExecutionID: "job", OwnerToken: pointer("owner"), Generation: 1, HeadSHA: strings.Repeat("a", 40), ArtifactRelativePath: "tmp/review-executions/job", DeadlineAt: store.ReviewTimestamp(time.Now().Add(time.Hour).Format(time.RFC3339Nano)), AttemptCount: 1, State: "running"}
 	saveRequest(t, dir, job, request)
 	return &worker{db: db, d: d, serviceCwd: root, tipsCheckout: root, errout: &bytes.Buffer{}}, db, model, job, request, dir
 }
@@ -102,8 +102,8 @@ func expectCalls(t *testing.T, db *MockStore, model *MockModel, job *store.Revie
 func expectPublication(t *testing.T, w *worker, db *MockStore, job *store.ReviewExecution, stale bool, candidateIDs ...string) {
 	t.Helper()
 	tx := NewMockPublishTx(t)
-	db.EXPECT().ReviewLockedRun("o/r", 1, mock.Anything).RunAndReturn(func(_ string, _ int, fn func(PublishTx, *store.ReviewRunSnapshot) error) error {
-		run := &store.ReviewRunSnapshot{Status: "reviewing", Metadata: store.ReviewRunMetadata{ExecutionID: pointer("job"), Generation: 1}}
+	db.EXPECT().ReviewLockedRun(fixtureRunID, mock.Anything).RunAndReturn(func(_ string, fn func(PublishTx, *store.ReviewRunSnapshot) error) error {
+		run := &store.ReviewRunSnapshot{RunID: fixtureRunID, Status: "reviewing", Metadata: store.ReviewRunMetadata{ExecutionID: pointer("job"), Generation: 1}}
 		if stale {
 			run.Status = "engineering"
 		}
@@ -396,7 +396,7 @@ func TestReviewModelFailureClassification(t *testing.T) {
 			db.EXPECT().ReviewEvent("job", "owner", "combined_started").Return(nil).Once()
 			model.EXPECT().Run(mock.Anything).Return(nil, &reviewprotocol.Error{Class: "ReviewExecutionError", Code: code, Uncertain: code == "process_cleanup_uncertain"}).Once()
 			if member(code, "malformed_stream", "nonzero_exit", "provider_failure", "missing_or_duplicate_terminal", "truncated_stream") {
-				db.EXPECT().ReviewRetry("o/r", 1, "job", "owner", code, job.HeadSHA, job.RequestSHA256).Return(&store.ReviewExecution{State: "queued"}, "", nil).Once()
+				db.EXPECT().ReviewRetry(fixtureRunID, "job", "owner", code, job.HeadSHA, job.RequestSHA256).Return(&store.ReviewExecution{RunID: fixtureRunID, State: "queued"}, "", nil).Once()
 			} else {
 				state, outcome, next := "failed", "verification_required", "verify"
 				if code == "process_cleanup_uncertain" {
@@ -507,7 +507,7 @@ func TestReviewOptionalFlows(t *testing.T) {
 			}).Once()
 			skipped := name == "floor-no-finding" || name == "routing" || name == "cap"
 			if skipped {
-				db.EXPECT().ReviewTransition("job", "owner", "publishing", "failed", mock.MatchedBy(func(f store.ReviewTransition) bool { return *f.Code == "saved_result_invalid" })).Return(&store.ReviewExecution{State: "failed"}, nil).Once()
+				db.EXPECT().ReviewTransition("job", "owner", "publishing", "failed", mock.MatchedBy(func(f store.ReviewTransition) bool { return *f.Code == "saved_result_invalid" })).Return(&store.ReviewExecution{RunID: fixtureRunID, State: "failed"}, nil).Once()
 			}
 			if !skipped {
 				expectPublication(t, w, db, job, false, candidateIDs...)
@@ -747,7 +747,7 @@ func TestManagerFormatRetry(t *testing.T) {
 				if scenario == "generation-changed" {
 					generation = 2
 				}
-				db.EXPECT().ReviewRunSnapshot("o/r", 1).Return(&store.ReviewRunSnapshot{Status: "reviewing", Metadata: store.ReviewRunMetadata{ExecutionID: pointer("job"), Generation: int64(generation)}}, nil).Once()
+				db.EXPECT().ReviewRunSnapshot(fixtureRunID).Return(&store.ReviewRunSnapshot{RunID: fixtureRunID, Status: "reviewing", Metadata: store.ReviewRunMetadata{ExecutionID: pointer("job"), Generation: int64(generation)}}, nil).Once()
 			}
 			attempt := job.AttemptCount
 			rawID, malformed := malformedIDs[scenario]
@@ -1045,7 +1045,7 @@ func TestSupervisedDiagnosticTimeoutPreservesUncertainWriter(t *testing.T) {
 	})).Return(timeout).Once()
 	db.EXPECT().ReviewTransition("job", "owner", "running", "uncertain", mock.MatchedBy(func(f store.ReviewTransition) bool {
 		return *f.Code == "process_cleanup_uncertain" && *f.Outcome == "uncertain_writer" && *f.Next == "inspect_writer"
-	})).Return(&store.ReviewExecution{State: "uncertain"}, nil).Once()
+	})).Return(&store.ReviewExecution{RunID: fixtureRunID, State: "uncertain"}, nil).Once()
 	require.Equal(t, "process_cleanup_uncertain", errorCode(w.execute("o/r", 1, w.serviceCwd, job)))
 }
 
@@ -1087,7 +1087,7 @@ func TestInlinePublicationRecordsInvalidArtifactsDuringDrain(t *testing.T) {
 			}).Once()
 			db.EXPECT().ReviewTransition("job", "owner", "publishing", "failed", mock.MatchedBy(func(f store.ReviewTransition) bool {
 				return *f.Code == "saved_result_invalid" && *f.Outcome == "verification_required" && *f.Next == "verify"
-			})).Return(&store.ReviewExecution{State: "failed"}, nil).Once().NotBefore(publishing)
+			})).Return(&store.ReviewExecution{RunID: fixtureRunID, State: "failed"}, nil).Once().NotBefore(publishing)
 			require.NoError(t, w.execute("o/r", 1, w.serviceCwd, job))
 			require.NoFileExists(t, filepath.Join(w.serviceCwd, "tmp", "review-result.json"))
 		})
@@ -1108,7 +1108,7 @@ func TestReviewRetryReusesOnlyDigestBoundResults(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			events := make(map[string]store.ReviewCall)
-			e := execution{directory: t.TempDir(), attempt: tc.attempt, job: &store.ReviewExecution{Events: store.ReviewEvents{Calls: events}}}
+			e := execution{directory: t.TempDir(), attempt: tc.attempt, job: &store.ReviewExecution{RunID: fixtureRunID, Events: store.ReviewEvents{Calls: events}}}
 			for _, artifact := range []struct {
 				name  string
 				value *pyjson.Object

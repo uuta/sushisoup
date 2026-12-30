@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/uuta/sushisoup/internal/herdr"
 	"github.com/uuta/sushisoup/internal/pyjson"
+	"github.com/uuta/sushisoup/internal/store"
 )
 
 func fixtureJSON(t *testing.T, value any) json.RawMessage {
@@ -23,6 +24,9 @@ func fixtureRow[T any](t *testing.T, row *pyjson.Object) *T {
 	}
 	var result T
 	require.NoError(t, json.Unmarshal(fixtureJSON(t, row), &result))
+	if run, ok := any(&result).(*store.PMRun); ok && run.RunID == "" {
+		run.RunID = fixtureRunID
+	}
 	return &result
 }
 
@@ -41,3 +45,5 @@ func fixtureDelivery(t *testing.T, row *pyjson.Object) herdr.Delivery {
 	require.NoError(t, err)
 	return result
 }
+
+const fixtureRunID = "11111111-1111-4111-8111-111111111177"

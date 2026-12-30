@@ -17,8 +17,7 @@ const reviewCommentUpsertSQL = `
                    @original_created_at,
                    now()
             FROM agent_runs
-            WHERE repository_full_name = @repository_full_name
-              AND github_issue_number = @github_issue_number
+            WHERE run_id = @run_id
             ON CONFLICT ON CONSTRAINT review_comments_pkey DO UPDATE
             SET pr_number = EXCLUDED.pr_number,
                 source = EXCLUDED.source,
@@ -133,8 +132,7 @@ const reviewCommentGetSQL = `
             SELECT rc.agent_run_id, rc.github_comment_id, rc.body_hash, rc.comment_key, rc.pr_number, rc.source, rc.watcher_verdict, rc.initial_watcher_verdict, rc.pm_decision, rc.superseded_pm_decision, rc.resolution_status, rc.original_body, rc.original_path, rc.original_line, rc.original_commit_sha, rc.original_created_at, rc.handed_off_at, rc.resolved_at, rc.addressed_by_commit_sha, rc.verification_summary, rc.verification_refs, rc.user_question, rc.user_question_reply_id, rc.runner_reply_ids, rc.rejection_reply_id, rc.rejection_reply_body_hash, rc.rejection_reply_author_login, rc.first_seen_at, rc.last_seen_at
             FROM review_comments AS rc
             JOIN agent_runs AS ar ON ar.run_id = rc.agent_run_id
-            WHERE ar.repository_full_name = @repository_full_name
-              AND ar.github_issue_number = @github_issue_number
+            WHERE ar.run_id = @run_id
               AND rc.comment_key = @comment_key
         `
 
@@ -144,8 +142,7 @@ const reviewCommentHandoffSQL = `
             SET handed_off_at = COALESCE(rc.handed_off_at, now())
             FROM agent_runs AS ar
             WHERE rc.agent_run_id = ar.run_id
-              AND ar.repository_full_name = @repository_full_name
-              AND ar.github_issue_number = @github_issue_number
+              AND ar.run_id = @run_id
               AND rc.comment_key = @comment_key
             RETURNING rc.agent_run_id, rc.github_comment_id, rc.body_hash, rc.comment_key, rc.pr_number, rc.source, rc.watcher_verdict, rc.initial_watcher_verdict, rc.pm_decision, rc.superseded_pm_decision, rc.resolution_status, rc.original_body, rc.original_path, rc.original_line, rc.original_commit_sha, rc.original_created_at, rc.handed_off_at, rc.resolved_at, rc.addressed_by_commit_sha, rc.verification_summary, rc.verification_refs, rc.user_question, rc.user_question_reply_id, rc.runner_reply_ids, rc.rejection_reply_id, rc.rejection_reply_body_hash, rc.rejection_reply_author_login, rc.first_seen_at, rc.last_seen_at
         `
@@ -179,8 +176,7 @@ const reviewCommentRecordSQL = `
                 END
             FROM agent_runs AS ar
             WHERE rc.agent_run_id = ar.run_id
-              AND ar.repository_full_name = @repository_full_name
-              AND ar.github_issue_number = @github_issue_number
+              AND ar.run_id = @run_id
               AND rc.comment_key = @comment_key
               AND rc.body_hash = @expected_body_hash
               AND rc.watcher_verdict = @expected_watcher_verdict
@@ -192,7 +188,6 @@ const reviewCommentListSQL = `
             SELECT rc.agent_run_id, rc.github_comment_id, rc.body_hash, rc.comment_key, rc.pr_number, rc.source, rc.watcher_verdict, rc.initial_watcher_verdict, rc.pm_decision, rc.superseded_pm_decision, rc.resolution_status, rc.original_body, rc.original_path, rc.original_line, rc.original_commit_sha, rc.original_created_at, rc.handed_off_at, rc.resolved_at, rc.addressed_by_commit_sha, rc.verification_summary, rc.verification_refs, rc.user_question, rc.user_question_reply_id, rc.runner_reply_ids, rc.rejection_reply_id, rc.rejection_reply_body_hash, rc.rejection_reply_author_login, rc.first_seen_at, rc.last_seen_at
             FROM review_comments AS rc
             JOIN agent_runs AS ar ON ar.run_id = rc.agent_run_id
-            WHERE ar.repository_full_name = @repository_full_name
-              AND ar.github_issue_number = @github_issue_number
+            WHERE ar.run_id = @run_id
             ORDER BY rc.first_seen_at ASC
         `

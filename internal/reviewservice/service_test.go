@@ -15,6 +15,7 @@ import (
 	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
+	"github.com/uuta/sushisoup/internal/runnotify"
 	"github.com/uuta/sushisoup/internal/runtimeenv"
 	"github.com/uuta/sushisoup/internal/store"
 )
@@ -43,8 +44,9 @@ func TestStatusIssueParserAndArguments(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			db := NewMockStore(t)
 			if tc.issue != 0 {
-				db.EXPECT().ReviewRunSnapshot("test/repo", tc.issue).Return(selectedRun(), nil).Once()
-				db.EXPECT().ReviewCurrent("test/repo", tc.issue).Return(&store.ReviewExecution{State: "queued"}, nil).Once()
+				db.EXPECT().ResolveRun(mock.Anything, "", "test/repo", tc.issue).Return(store.LauncherRun{ID: fixtureRunID}, nil).Once()
+				db.EXPECT().ReviewRunSnapshot(fixtureRunID).Return(selectedRun(), nil).Once()
+				db.EXPECT().ReviewCurrent(fixtureRunID).Return(&store.ReviewExecution{RunID: fixtureRunID, State: "queued"}, nil).Once()
 				db.EXPECT().Close().Once()
 			}
 			d, root := isolatedDependencies(t, db)
@@ -143,8 +145,8 @@ func TestLockFileRefusesSecondOwner(t *testing.T) {
 }
 
 func TestCommentFenceAndShellQuote(t *testing.T) {
-	body := BlockedCommentBody("model ~~~~ reason", "owner/repo's", 3)
-	if !strings.Contains(body, "\n~~~~~\nmodel ~~~~ reason\n~~~~~\n") || !strings.Contains(body, "sushisoup resume 'owner/repo'\"'\"'s#3'") {
+	body := runnotify.BlockedCommentBody("model ~~~~ reason", fixtureRunID)
+	if !strings.Contains(body, "\n~~~~~\nmodel ~~~~ reason\n~~~~~\n") || !strings.Contains(body, "sushisoup resume --run "+fixtureRunID) {
 		t.Fatal(body)
 	}
 }
@@ -216,3 +218,5 @@ func TestPublicationInputErrorClassification(t *testing.T) {
 		})
 	}
 }
+
+const fixtureRunID = "11111111-1111-4111-8111-111111111177"

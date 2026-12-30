@@ -74,7 +74,7 @@ func TestRunTransitionMainline(t *testing.T) {
 	pending, err := s.PendingMonitor(ctx, []string{"o/r"})
 	require.NoError(t, err)
 	require.Empty(t, pending)
-	r, err := s.GetLauncherRun(ctx, "o/r", 1)
+	r, err := s.ResolveRun(ctx, "", "o/r", 1)
 	require.NoError(t, err)
 	require.Equal(t, "done", r.Status)
 }
@@ -95,7 +95,7 @@ func TestUnlistedRunTransitionsObserveOnly(t *testing.T) {
 				assignment = "status='pr_watching'"
 			}
 			launcherExec(t, s, "UPDATE agent_runs SET "+assignment+",block_reason=NULL")
-			r, err := s.GetLauncherRun(ctx, "o/r", 1)
+			r, err := s.ResolveRun(ctx, "", "o/r", 1)
 			require.NoError(t, err)
 			require.Equal(t, "pr_watching", r.Status)
 			launcherExec(t, s, "UPDATE agent_runs SET "+transitionAssignment("status", "'done'"))

@@ -48,42 +48,33 @@ func requireCommandRow[T any](row *T, err error) (*T, error) {
 	}
 	return row, err
 }
-func (s *Store) CommandMergeMetadata(repo string, issue int, metadata *pyjson.Object) error {
-	if err := validateCommandCoordinates(repo, issue); err != nil {
-		return err
-	}
+func (s *Store) CommandMergeMetadata(runID string, metadata *pyjson.Object) error {
 	raw, err := reviewJSON(metadata)
 	if err != nil {
 		return err
 	}
-	_, err = requireCommandRow(reviewOne(s.conn, `UPDATE agent_runs SET metadata=metadata || $1::jsonb WHERE repository_full_name=$2 AND github_issue_number=$3 RETURNING *`, raw, repo, issue))
+	_, err = requireCommandRow(reviewOne(s.conn, `UPDATE agent_runs SET metadata=metadata || $1::jsonb WHERE run_id=$2 RETURNING *`, raw, runID))
 	return err
 }
-func (s *Store) commandMarkBlocked(repo string, issue int, reason string) (*pyjson.Object, error) {
-	if err := validateCommandCoordinates(repo, issue); err != nil {
-		return nil, err
-	}
+func (s *Store) commandMarkBlocked(runID string, reason string) (*pyjson.Object, error) {
 	if pytext.Strip(reason) == "" {
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "block_reason is required when status is blocked")
 	}
 	allowed := []string{"claimed", "engineering", "reviewing", "fixing", "pr_open", "pr_watching", "ready_to_merge", "blocked"}
-	row, err := reviewOne(s.conn, "UPDATE agent_runs SET "+transitionAssignment("agent_runs.status", "'blocked'")+",block_reason=$1,locked_by=NULL,lease_until=NULL WHERE repository_full_name=$2 AND github_issue_number=$3 AND status=ANY($4) RETURNING *", reason, repo, issue, allowed)
+	row, err := reviewOne(s.conn, "UPDATE agent_runs SET "+transitionAssignment("agent_runs.status", "'blocked'")+",block_reason=$1,locked_by=NULL,lease_until=NULL WHERE run_id=$2 AND status=ANY($3) RETURNING *", reason, runID, allowed)
 	if err != nil || row != nil {
 		return row, err
 	}
-	current, err := requireCommandRow(readReviewRun(reviewOne, s.conn, repo, issue))
+	current, err := requireCommandRow(readReviewRun(reviewOne, s.conn, runID))
 	if err != nil {
 		return nil, err
 	}
-	return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, fmt.Sprintf("refusing to move %s#%d to 'blocked': its status is %s, which is not one of %s", repo, issue, pytext.Repr(pyjson.Str(current.Get("status"))), strings.Join(allowed, ", ")))
+	return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, fmt.Sprintf("refusing to move %s to 'blocked': its status is %s, which is not one of %s", runID, pytext.Repr(pyjson.Str(current.Get("status"))), strings.Join(allowed, ", ")))
 }
 
 var commandActive = []string{"claimed", "pm_started", "engineering", "reviewing", "fixing", "pr_open", "pr_watching", "ready_to_merge"}
 
-func (s *Store) commandMarkPROpen(repo string, issue, pr int, expected any, verify ...func(gh.ResidualPR) error) (*pyjson.Object, error) {
-	if err := validateCommandCoordinates(repo, issue); err != nil {
-		return nil, err
-	}
+func (s *Store) commandMarkPROpen(runID string, pr int, expected any, verify ...func(gh.ResidualPR) error) (*pyjson.Object, error) {
 	if pr <= 0 {
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "pr_number must be positive when set")
 	}
@@ -93,11 +84,11 @@ func (s *Store) commandMarkPROpen(repo string, issue, pr int, expected any, veri
 		// lifecycle fence remains in force until the preparation is complete.
 		step, err := reviewOne(s.conn, `SELECT s.step_execution_id FROM pm_step_executions s
   JOIN agent_runs r ON r.run_id=s.agent_run_id JOIN review_results rr ON rr.execution_id=s.source_review_execution_id
-  WHERE r.repository_full_name=$1 AND r.github_issue_number=$2
-    AND r.runner_id=$3 AND r.machine_id=$4 AND s.source_review_execution_id=$5
+  WHERE r.run_id=$1
+    AND r.runner_id=$2 AND r.machine_id=$3 AND s.source_review_execution_id=$4
     AND s.run_generation::text=r.metadata->>'orchestration_generation'
     AND s.step_kind='pr_preparation' AND s.effect_state='applying' AND rr.status='fix_required'`,
-			repo, issue, s.Identity.Runner, s.Identity.Machine, expected)
+			runID, s.Identity.Runner, s.Identity.Machine, expected)
 		if err != nil {
 			return nil, err
 		}
@@ -116,7 +107,7 @@ func (s *Store) commandMarkPROpen(repo string, issue, pr int, expected any, veri
 			if err := s.PMFinishPR(id, pr); err != nil {
 				return nil, err
 			}
-			return readReviewRun(reviewOne, s.conn, repo, issue)
+			return readReviewRun(reviewOne, s.conn, runID)
 		}
 	}
 	allowed := []string{"reviewing", "fixing"}
@@ -128,38 +119,35 @@ func (s *Store) commandMarkPROpen(repo string, issue, pr int, expected any, veri
 	if err != nil {
 		return nil, err
 	}
-	sql := "UPDATE agent_runs SET pr_number=COALESCE($1,pr_number)," + transitionAssignment("agent_runs.status", "'pr_open'") + ",pr_review_fix_rounds=pr_review_fix_rounds+0,block_reason=NULL,locked_by=locked_by,lease_until=lease_until,metadata=metadata || $2::jsonb WHERE repository_full_name=$3 AND github_issue_number=$4 AND status=ANY($5) AND ($6::text IS NULL OR metadata->>'review_execution_id'=$6)"
+	sql := "UPDATE agent_runs SET pr_number=COALESCE($1,pr_number)," + transitionAssignment("agent_runs.status", "'pr_open'") + ",pr_review_fix_rounds=pr_review_fix_rounds+0,block_reason=NULL,locked_by=locked_by,lease_until=lease_until,metadata=metadata || $2::jsonb WHERE run_id=$3 AND status=ANY($4) AND ($5::text IS NULL OR metadata->>'review_execution_id'=$5)"
 	if expected != nil {
-		sql += ` AND EXISTS(SELECT 1 FROM review_executions e JOIN review_results rr USING(execution_id) JOIN agent_runs r ON r.run_id=e.agent_run_id WHERE e.execution_id=$6::uuid AND e.agent_run_id=agent_runs.run_id AND e.state='completed' AND e.generation=(agent_runs.metadata->>'local_review_generation')::bigint AND rr.status='clean' AND rr.next_step='open_pr' AND rr.applied_at IS NOT NULL)`
+		sql += ` AND EXISTS(SELECT 1 FROM review_executions e JOIN review_results rr USING(execution_id) JOIN agent_runs r ON r.run_id=e.agent_run_id WHERE e.execution_id=$5::uuid AND e.agent_run_id=agent_runs.run_id AND e.state='completed' AND e.generation=(agent_runs.metadata->>'local_review_generation')::bigint AND rr.status='clean' AND rr.next_step='open_pr' AND rr.applied_at IS NOT NULL)`
 	} else {
 		sql += ` AND pr_number IS NOT NULL`
 	}
 	sql += ` RETURNING *`
 	if expected != nil {
-		sql = `WITH advanced AS (` + sql + `), consumed AS (UPDATE review_executions SET consumed_at=COALESCE(consumed_at,now()) WHERE execution_id=$6::uuid AND EXISTS(SELECT 1 FROM advanced) RETURNING execution_id) SELECT * FROM advanced`
+		sql = `WITH advanced AS (` + sql + `), consumed AS (UPDATE review_executions SET consumed_at=COALESCE(consumed_at,now()) WHERE execution_id=$5::uuid AND EXISTS(SELECT 1 FROM advanced) RETURNING execution_id) SELECT * FROM advanced`
 	}
 	var row *pyjson.Object
 	if expected != nil {
-		row, err = reviewOneRaw(s.conn, strings.Replace(sql, ") SELECT * FROM advanced", ") SELECT row_to_json(advanced) FROM advanced", 1), pr, raw, repo, issue, allowed, expected)
+		row, err = reviewOneRaw(s.conn, strings.Replace(sql, ") SELECT * FROM advanced", ") SELECT row_to_json(advanced) FROM advanced", 1), pr, raw, runID, allowed, expected)
 	} else {
-		row, err = reviewOne(s.conn, sql, pr, raw, repo, issue, allowed, expected)
+		row, err = reviewOne(s.conn, sql, pr, raw, runID, allowed, expected)
 	}
 	if err != nil || row != nil {
 		return row, err
 	}
-	current, err := readReviewRun(reviewOne, s.conn, repo, issue)
+	current, err := readReviewRun(reviewOne, s.conn, runID)
 	if err != nil {
 		return nil, err
 	}
-	return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, fmt.Sprintf("refusing to move %s#%d to 'pr_open': its status is %s, which is not one of %s", repo, issue, pytext.Repr(pyjson.Str(current.Get("status"))), strings.Join(allowed, ", ")))
+	return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, fmt.Sprintf("refusing to move %s to 'pr_open': its status is %s, which is not one of %s", runID, pytext.Repr(pyjson.Str(current.Get("status"))), strings.Join(allowed, ", ")))
 }
-func (s *Store) ReadCIFailures(repo string, issue int) ([]*CIFailure, error) {
-	if err := validateCommandCoordinates(repo, issue); err != nil {
-		return nil, err
-	}
-	return reviewAllTyped[CIFailure](reviewContext, s.conn, `SELECT cf.* FROM required_check_failures cf JOIN agent_runs ar ON ar.run_id=cf.agent_run_id WHERE ar.repository_full_name=$1 AND ar.github_issue_number=$2 ORDER BY cf.first_seen_at ASC,cf.failure_key ASC`, repo, issue)
+func (s *Store) ReadCIFailures(runID string) ([]*CIFailure, error) {
+	return reviewAllTyped[CIFailure](reviewContext, s.conn, `SELECT cf.* FROM required_check_failures cf JOIN agent_runs ar ON ar.run_id=cf.agent_run_id WHERE ar.run_id=$1 ORDER BY cf.first_seen_at ASC,cf.failure_key ASC`, runID)
 }
-func (s *Store) CommandClassifyCI(repo string, issue int, key, classification, summary string, refs []string, user string) (*CIFailure, error) {
+func (s *Store) CommandClassifyCI(runID string, key, classification, summary string, refs []string, user string) (*CIFailure, error) {
 	if !regexp.MustCompile(`^[0-9a-f]{16}$`).MatchString(key) {
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "failure_key must be 16 lowercase hexadecimal characters")
 	}
@@ -188,7 +176,7 @@ func (s *Store) CommandClassifyCI(repo string, issue int, key, classification, s
 	if value := pytext.Strip(user); value != "" {
 		action = &value
 	}
-	row, err := reviewTyped[CIFailure](s.conn, `UPDATE required_check_failures AS cf SET classification=$1,decision_summary=$2,decision_refs=$3::jsonb,user_action=$4,resolution_status=$5,resolved_at=CASE WHEN $5 IN ('obsolete','blocked') THEN now() ELSE NULL END FROM agent_runs AS ar WHERE cf.agent_run_id=ar.run_id AND ar.repository_full_name=$6 AND ar.github_issue_number=$7 AND cf.failure_key=$8 AND (cf.classification IS NULL OR cf.classification=$1) RETURNING cf.*`, classification, pytext.Strip(summary), raw, action, resolution, repo, issue, key)
+	row, err := reviewTyped[CIFailure](s.conn, `UPDATE required_check_failures AS cf SET classification=$1,decision_summary=$2,decision_refs=$3::jsonb,user_action=$4,resolution_status=$5,resolved_at=CASE WHEN $5 IN ('obsolete','blocked') THEN now() ELSE NULL END FROM agent_runs AS ar WHERE cf.agent_run_id=ar.run_id AND ar.run_id=$6 AND cf.failure_key=$7 AND (cf.classification IS NULL OR cf.classification=$1) RETURNING cf.*`, classification, pytext.Strip(summary), raw, action, resolution, runID, key)
 	if err == nil && row == nil {
 		err = reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, fmt.Sprintf("required-check failure %s was not found or already has a different classification", pytext.Repr(key)))
 	}
@@ -317,16 +305,16 @@ func (s *Store) modelSettings(ctx context.Context, command string, args []string
 	return result, tx.Commit(ctx)
 }
 
-func (s *Store) CommandMarkBlocked(repo string, issue int, reason string) (*PMRun, error) {
-	return convertRow[PMRun](s.commandMarkBlocked(repo, issue, reason))
+func (s *Store) CommandMarkBlocked(runID string, reason string) (*PMRun, error) {
+	return convertRow[PMRun](s.commandMarkBlocked(runID, reason))
 }
 
-func (s *Store) CommandMarkPROpen(repo string, issue, pr int, expected *string, verify ...func(gh.ResidualPR) error) (*PMRun, error) {
+func (s *Store) CommandMarkPROpen(runID string, pr int, expected *string, verify ...func(gh.ResidualPR) error) (*PMRun, error) {
 	var execution any
 	if expected != nil {
 		execution = *expected
 	}
-	return convertRow[PMRun](s.commandMarkPROpen(repo, issue, pr, execution, verify...))
+	return convertRow[PMRun](s.commandMarkPROpen(runID, pr, execution, verify...))
 }
 
 func (tx *ReviewTx) ReviewOptions() (json.RawMessage, error) {

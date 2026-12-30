@@ -153,7 +153,7 @@ func TestPMExecuteFailureCodes(t *testing.T) {
 			require.True(t, pyjson.Equal(123, row.Get("process_group_id")))
 			require.Nil(t, row.Get("result"))
 			require.Nil(t, row.Get("result_sha256"))
-			failures, err := s.pmFailures("o/r", 1)
+			failures, err := s.pmFailures(testRunID(s, "o/r", 1))
 			require.NoError(t, err)
 			require.Len(t, failures, 1)
 			require.Equal(t, pmTestID, failures[0].Get("step_execution_id"))

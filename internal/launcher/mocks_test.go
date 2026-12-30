@@ -413,8 +413,8 @@ func (_c *MockStore_EnqueuePlanning_Call) RunAndReturn(run func(context1 context
 }
 
 // EnqueueRun provides a mock function for the type MockStore
-func (_mock *MockStore) EnqueueRun(context1 context.Context, launcherRun store.LauncherRun) (store.LauncherRun, error) {
-	ret := _mock.Called(context1, launcherRun)
+func (_mock *MockStore) EnqueueRun(context1 context.Context, launcherRun store.LauncherRun, fn func(store.LauncherRun) error) (store.LauncherRun, error) {
+	ret := _mock.Called(context1, launcherRun, fn)
 
 	if len(ret) == 0 {
 		panic("no return value specified for EnqueueRun")
@@ -422,16 +422,16 @@ func (_mock *MockStore) EnqueueRun(context1 context.Context, launcherRun store.L
 
 	var r0 store.LauncherRun
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, store.LauncherRun) (store.LauncherRun, error)); ok {
-		return returnFunc(context1, launcherRun)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, store.LauncherRun, func(store.LauncherRun) error) (store.LauncherRun, error)); ok {
+		return returnFunc(context1, launcherRun, fn)
 	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, store.LauncherRun) store.LauncherRun); ok {
-		r0 = returnFunc(context1, launcherRun)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, store.LauncherRun, func(store.LauncherRun) error) store.LauncherRun); ok {
+		r0 = returnFunc(context1, launcherRun, fn)
 	} else {
 		r0 = ret.Get(0).(store.LauncherRun)
 	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, store.LauncherRun) error); ok {
-		r1 = returnFunc(context1, launcherRun)
+	if returnFunc, ok := ret.Get(1).(func(context.Context, store.LauncherRun, func(store.LauncherRun) error) error); ok {
+		r1 = returnFunc(context1, launcherRun, fn)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -446,11 +446,12 @@ type MockStore_EnqueueRun_Call struct {
 // EnqueueRun is a helper method to define mock.On call
 //   - context1 context.Context
 //   - launcherRun store.LauncherRun
-func (_e *MockStore_Expecter) EnqueueRun(context1 any, launcherRun any) *MockStore_EnqueueRun_Call {
-	return &MockStore_EnqueueRun_Call{Call: _e.mock.On("EnqueueRun", context1, launcherRun)}
+//   - fn func(store.LauncherRun) error
+func (_e *MockStore_Expecter) EnqueueRun(context1 any, launcherRun any, fn any) *MockStore_EnqueueRun_Call {
+	return &MockStore_EnqueueRun_Call{Call: _e.mock.On("EnqueueRun", context1, launcherRun, fn)}
 }
 
-func (_c *MockStore_EnqueueRun_Call) Run(run func(context1 context.Context, launcherRun store.LauncherRun)) *MockStore_EnqueueRun_Call {
+func (_c *MockStore_EnqueueRun_Call) Run(run func(context1 context.Context, launcherRun store.LauncherRun, fn func(store.LauncherRun) error)) *MockStore_EnqueueRun_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -460,76 +461,9 @@ func (_c *MockStore_EnqueueRun_Call) Run(run func(context1 context.Context, laun
 		if args[1] != nil {
 			arg1 = args[1].(store.LauncherRun)
 		}
-		run(
-			arg0,
-			arg1,
-		)
-	})
-	return _c
-}
-
-func (_c *MockStore_EnqueueRun_Call) Return(launcherRun1 store.LauncherRun, err error) *MockStore_EnqueueRun_Call {
-	_c.Call.Return(launcherRun1, err)
-	return _c
-}
-
-func (_c *MockStore_EnqueueRun_Call) RunAndReturn(run func(context1 context.Context, launcherRun store.LauncherRun) (store.LauncherRun, error)) *MockStore_EnqueueRun_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
-// GetLauncherRun provides a mock function for the type MockStore
-func (_mock *MockStore) GetLauncherRun(context1 context.Context, s string, n int) (store.LauncherRun, error) {
-	ret := _mock.Called(context1, s, n)
-
-	if len(ret) == 0 {
-		panic("no return value specified for GetLauncherRun")
-	}
-
-	var r0 store.LauncherRun
-	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, int) (store.LauncherRun, error)); ok {
-		return returnFunc(context1, s, n)
-	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, int) store.LauncherRun); ok {
-		r0 = returnFunc(context1, s, n)
-	} else {
-		r0 = ret.Get(0).(store.LauncherRun)
-	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, string, int) error); ok {
-		r1 = returnFunc(context1, s, n)
-	} else {
-		r1 = ret.Error(1)
-	}
-	return r0, r1
-}
-
-// MockStore_GetLauncherRun_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetLauncherRun'
-type MockStore_GetLauncherRun_Call struct {
-	*mock.Call
-}
-
-// GetLauncherRun is a helper method to define mock.On call
-//   - context1 context.Context
-//   - s string
-//   - n int
-func (_e *MockStore_Expecter) GetLauncherRun(context1 any, s any, n any) *MockStore_GetLauncherRun_Call {
-	return &MockStore_GetLauncherRun_Call{Call: _e.mock.On("GetLauncherRun", context1, s, n)}
-}
-
-func (_c *MockStore_GetLauncherRun_Call) Run(run func(context1 context.Context, s string, n int)) *MockStore_GetLauncherRun_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 context.Context
-		if args[0] != nil {
-			arg0 = args[0].(context.Context)
-		}
-		var arg1 string
-		if args[1] != nil {
-			arg1 = args[1].(string)
-		}
-		var arg2 int
+		var arg2 func(store.LauncherRun) error
 		if args[2] != nil {
-			arg2 = args[2].(int)
+			arg2 = args[2].(func(store.LauncherRun) error)
 		}
 		run(
 			arg0,
@@ -540,12 +474,12 @@ func (_c *MockStore_GetLauncherRun_Call) Run(run func(context1 context.Context, 
 	return _c
 }
 
-func (_c *MockStore_GetLauncherRun_Call) Return(launcherRun store.LauncherRun, err error) *MockStore_GetLauncherRun_Call {
-	_c.Call.Return(launcherRun, err)
+func (_c *MockStore_EnqueueRun_Call) Return(launcherRun1 store.LauncherRun, err error) *MockStore_EnqueueRun_Call {
+	_c.Call.Return(launcherRun1, err)
 	return _c
 }
 
-func (_c *MockStore_GetLauncherRun_Call) RunAndReturn(run func(context1 context.Context, s string, n int) (store.LauncherRun, error)) *MockStore_GetLauncherRun_Call {
+func (_c *MockStore_EnqueueRun_Call) RunAndReturn(run func(context1 context.Context, launcherRun store.LauncherRun, fn func(store.LauncherRun) error) (store.LauncherRun, error)) *MockStore_EnqueueRun_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -811,6 +745,84 @@ func (_c *MockStore_RecordTmpIgnoreWarning_Call) Return(b bool, err error) *Mock
 }
 
 func (_c *MockStore_RecordTmpIgnoreWarning_Call) RunAndReturn(run func(context1 context.Context, launcherRun store.LauncherRun, time1 time.Time) (bool, error)) *MockStore_RecordTmpIgnoreWarning_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// ResolveRun provides a mock function for the type MockStore
+func (_mock *MockStore) ResolveRun(context1 context.Context, s string, s1 string, n int) (store.LauncherRun, error) {
+	ret := _mock.Called(context1, s, s1, n)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ResolveRun")
+	}
+
+	var r0 store.LauncherRun
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, int) (store.LauncherRun, error)); ok {
+		return returnFunc(context1, s, s1, n)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, int) store.LauncherRun); ok {
+		r0 = returnFunc(context1, s, s1, n)
+	} else {
+		r0 = ret.Get(0).(store.LauncherRun)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string, string, int) error); ok {
+		r1 = returnFunc(context1, s, s1, n)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockStore_ResolveRun_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ResolveRun'
+type MockStore_ResolveRun_Call struct {
+	*mock.Call
+}
+
+// ResolveRun is a helper method to define mock.On call
+//   - context1 context.Context
+//   - s string
+//   - s1 string
+//   - n int
+func (_e *MockStore_Expecter) ResolveRun(context1 any, s any, s1 any, n any) *MockStore_ResolveRun_Call {
+	return &MockStore_ResolveRun_Call{Call: _e.mock.On("ResolveRun", context1, s, s1, n)}
+}
+
+func (_c *MockStore_ResolveRun_Call) Run(run func(context1 context.Context, s string, s1 string, n int)) *MockStore_ResolveRun_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		var arg3 int
+		if args[3] != nil {
+			arg3 = args[3].(int)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+		)
+	})
+	return _c
+}
+
+func (_c *MockStore_ResolveRun_Call) Return(launcherRun store.LauncherRun, err error) *MockStore_ResolveRun_Call {
+	_c.Call.Return(launcherRun, err)
+	return _c
+}
+
+func (_c *MockStore_ResolveRun_Call) RunAndReturn(run func(context1 context.Context, s string, s1 string, n int) (store.LauncherRun, error)) *MockStore_ResolveRun_Call {
 	_c.Call.Return(run)
 	return _c
 }

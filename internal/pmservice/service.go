@@ -42,8 +42,8 @@ type Store interface {
 	PMRecover() error
 	PMExpire() error
 	PMClaim(string) (*store.PMStep, error)
-	PMEffects(string, int) ([]*store.PMStep, error)
-	PMFailures(string, int) ([]*store.PMStep, error)
+	PMEffects(string) ([]*store.PMStep, error)
+	PMFailures(string) ([]*store.PMStep, error)
 	PMRetryBeforeStart(string) (bool, error)
 	PMFail(string, string, string, string, bool) error
 	PMRejectPRFormat(string, string, string, string, string) error
@@ -56,8 +56,8 @@ type Store interface {
 	PMBlock(string, string, string, bool, *store.DeliveryReceipt) (bool, error)
 	PMFinishHuman(string, string) error
 	PMFinishEngineer(string, string, string) (bool, error)
-	PMFinishSelection(string, int, *store.PMStep, *store.EngineerSessionObservation) error
-	PMFinishTriage(string, int, string, string, json.RawMessage) error
+	PMFinishSelection(string, *store.PMStep, *store.EngineerSessionObservation) error
+	PMFinishTriage(string, string, string, json.RawMessage) error
 	PMFinishPR(string, int) error
 	PMRecoverResidualPR(*store.PMRun, *store.PMStep) (*gh.ResidualPR, error)
 	PMRecordResidualPR(*store.PMRun, *store.PMStep, int, string) error
@@ -65,14 +65,14 @@ type Store interface {
 	PMRewritePlan(*store.PMRun, *store.PMStep) (*store.RewritePlan, error)
 	PMReserveRestore(*store.PMRun, *store.PMStep, basesync.RestoreOutcome) error
 	PMRecordRewrite(*store.PMRun, *store.PMStep, string, basesync.RestoreOutcome) (*store.PMRun, error)
-	ReserveObservation(string, int, string) (*store.ReservedObservation, error)
+	ReserveObservation(string, string) (*store.ReservedObservation, error)
 	PMRecordTerminal(*store.PMRun, string, *herdr.SessionIdentity, *store.DeliveryReceipt) ([]string, error)
 	PMRecordEffectProcess(string, int, int, time.Time) error
 	PMCompleteEffectProcess(string) error
-	ReadPMRun(string, int) (*store.PMRun, error)
-	CommandCurrentResult(string, int) (*store.CurrentReviewResult, error)
+	ReadPMRun(string) (*store.PMRun, error)
+	CommandCurrentResult(string) (*store.CurrentReviewResult, error)
 	ReviewResultDocument(string) (json.RawMessage, error)
-	ApplyCurrentResult(string, int, string, string, func(TriageTx, *store.PMRun, *store.AppliedReviewResult) error, ...store.MeasureReviewGrowth) (*store.AppliedReviewResult, error)
+	ApplyCurrentResult(string, string, string, func(TriageTx, *store.PMRun, *store.AppliedReviewResult) error, ...store.MeasureReviewGrowth) (*store.AppliedReviewResult, error)
 	Close()
 }
 type Dependencies struct {
@@ -411,7 +411,7 @@ func (w *worker) pass(repos []config.Repository) (bool, error) {
 	runs := []*store.PMRun{}
 	for _, row := range coordinates {
 		if _, ok := configs[row.Repository]; ok {
-			run, e := w.db.ReadPMRun(row.Repository, row.Issue)
+			run, e := w.db.ReadPMRun(row.RunID)
 			if e != nil {
 				return false, e
 			}
@@ -431,7 +431,7 @@ func (w *worker) pass(repos []config.Repository) (bool, error) {
 				continue
 			}
 		}
-		failures, e := w.db.PMFailures(repo, issue)
+		failures, e := w.db.PMFailures(run.RunID)
 		if e != nil {
 			return false, e
 		}
@@ -451,12 +451,12 @@ func (w *worker) pass(repos []config.Repository) (bool, error) {
 			_, e = w.db.PMBlock(failure.ID, reason, code, true, nil)
 			return true, e
 		}
-		effects, e := w.db.PMEffects(repo, issue)
+		effects, e := w.db.PMEffects(run.RunID)
 		if e != nil {
 			return false, e
 		}
 		for _, effect := range effects {
-			latest, e := w.db.ReadPMRun(repo, issue)
+			latest, e := w.db.ReadPMRun(run.RunID)
 			if e != nil {
 				return false, e
 			}
@@ -468,7 +468,7 @@ func (w *worker) pass(repos []config.Repository) (bool, error) {
 					return err
 				}
 				if applied && (effect.Kind == "planning" || effect.Kind == "fix_handoff") {
-					updated, err := w.db.ReadPMRun(repo, issue)
+					updated, err := w.db.ReadPMRun(run.RunID)
 					if err != nil {
 						return err
 					}
@@ -720,7 +720,7 @@ func (w *worker) runModelCall(job *store.PMStep, wt string, deadline time.Time, 
 }
 
 func (w *worker) notify(run *store.PMRun, reason string) {
-	current, err := w.db.ReadPMRun(run.Repository, run.Issue)
+	current, err := w.db.ReadPMRun(run.RunID)
 	if err != nil {
 		fmt.Fprintf(w.errout, "WARN: Engineer blocker context unavailable: %s\n", class(err))
 		return
@@ -733,13 +733,15 @@ func (w *worker) notify(run *store.PMRun, reason string) {
 		github = w.d.GH.Run
 	}
 	n := runnotify.Notifier{GH: github, Err: w.errout}
-	if err = guarded(func() error { return n.CommentBlocked(current.Repository, current.Issue, current.BlockReason) }); err != nil {
+	if err = guarded(func() error {
+		return n.CommentBlocked(current.Repository, current.Issue, current.RunID, current.BlockReason)
+	}); err != nil {
 		fmt.Fprintf(w.errout, "WARN: Engineer blocker notification failed: %s\n", class(err))
 	}
 }
 func (w *worker) enqueueReview(cfg config.Repository, run *store.PMRun) error {
-	repo, issue := run.Repository, run.Issue
-	current, err := w.db.CommandCurrentResult(repo, issue)
+	repo := run.Repository
+	current, err := w.db.CommandCurrentResult(run.RunID)
 	if err != nil || current == nil || current.State != "completed" {
 		return err
 	}
@@ -768,7 +770,7 @@ func (w *worker) enqueueReview(cfg config.Repository, run *store.PMRun) error {
 		input.Set("candidate_submission_id", *current.CandidateID)
 		input.Set("submission_evidence", evidence)
 	}
-	_, err = w.db.ApplyCurrentResult(repo, issue, id, head, func(tx TriageTx, locked *store.PMRun, applied *store.AppliedReviewResult) error {
+	_, err = w.db.ApplyCurrentResult(run.RunID, id, head, func(tx TriageTx, locked *store.PMRun, applied *store.AppliedReviewResult) error {
 		next := applied.NextStep
 		input.Set("next_step", next)
 		input.Set("review_status", pmprotocol.AppliedReviewStatus(next, applied.Status))

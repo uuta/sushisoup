@@ -50,7 +50,7 @@ func completion(run *store.PMRun, wt, id string, base any, binary string) (strin
 	if !ok {
 		baseSHA = "<assignment-base-sha>"
 	}
-	prefix := pyshlex.Join([]string{binary, "engineer-result", "--repo", run.Repository, "--issue", strconv.Itoa(run.Issue), "--step", id, "--generation", generation, "--base-sha", baseSHA}) + " --head-sha " + store.CurrentEngineerHead
+	prefix := pyshlex.Join([]string{binary, "engineer-result", "--run", run.RunID, "--step", id, "--generation", generation, "--base-sha", baseSHA}) + " --head-sha " + store.CurrentEngineerHead
 	evidence := ` --verification-evidence '<JSON object with commands, outcomes, and evidence paths>'`
 	return strings.NewReplacer("{{command}}", prefix+" --result-kind candidate"+evidence, "{{blocked_command}}", prefix+" --result-kind blocked"+evidence, "{{worktree}}", wt, "{{branch}}", run.Branch, "{{step}}", id, "{{generation}}", generation, "{{base}}", baseSHA, "{{default_contract}}", pmprotocol.DefaultContract(), "{{repo}}", run.Repository).Replace(completionTemplate), nil
 }
@@ -243,7 +243,7 @@ func (w *worker) handoff(cfg config.Repository, run *store.PMRun, job *store.PMS
 		receipt = store.DeliveryReceipt{StepID: id, State: "created", StartAttempted: new(false)}
 		policy, err = w.db.PMRecordTerminal(run, id, &identity, &receipt)
 		if err != nil {
-			durable, e := w.db.ReadPMRun(run.Repository, run.Issue)
+			durable, e := w.db.ReadPMRun(run.RunID)
 			if e != nil {
 				return herdr.Delivery{}, e
 			}
@@ -387,9 +387,6 @@ func (w *worker) prepareRewrite(cfg config.Repository, run *store.PMRun, job *st
 		if closed != "closed" && closed != "absent" {
 			return nil, "", fmt.Errorf("old Engineer workspace close is unconfirmed (%s): %s", closed, reason)
 		}
-		if run.Branch != "feat/"+strconv.Itoa(run.Issue) {
-			return nil, "", runtimeError("rewrite requires the issue's feature branch")
-		}
 		git := basesync.Runner{Git: w.d.Git, Environment: w.d.Environment}
 		restore, err := git.RestoreBaseTree(wt, run.ParentBranch, "origin", run.Branch, cfg.DefaultBranch, plan.InitialBase, plan.HeadSHA, job.ID, plan.ReservedRestore, func(restore basesync.RestoreOutcome) error {
 			return w.db.PMReserveRestore(run, job, restore)
@@ -447,7 +444,6 @@ func (w *worker) apply(cfg config.Repository, run *store.PMRun, job *store.PMSte
 	}
 	result := protocolDocument(job.Result)
 	action := text(result, "action")
-	repo, issue := run.Repository, run.Issue
 	switch {
 	case action == "human_attention":
 		reason, ok := result.Get("human_attention_reason").(string)
@@ -473,9 +469,9 @@ func (w *worker) apply(cfg config.Repository, run *store.PMRun, job *store.PMSte
 		if err != nil {
 			return false, err
 		}
-		return true, w.db.PMFinishTriage(repo, issue, job.ID, child, raw)
+		return true, w.db.PMFinishTriage(run.RunID, job.ID, child, raw)
 	case kind == "review_selection" && action == "select_review":
-		return true, w.db.PMFinishSelection(repo, issue, job, w.observeEngineerSession(run))
+		return true, w.db.PMFinishSelection(run.RunID, job, w.observeEngineerSession(run))
 	case action == "handoff_engineer":
 		var instructions string
 		var err error

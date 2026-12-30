@@ -19,6 +19,8 @@ func (run projectionGitHub) Run(args []string) gh.Result { return run(args) }
 func TestWatcherProjectionCompatibility(t *testing.T) {
 	ctx := context.Background()
 	s := store.NewWatcherProjectionTestStore(t)
+	selected, err := s.ResolveRun(ctx, "", "o/r", 1)
+	require.NoError(t, err)
 	for _, tc := range []struct {
 		name      string
 		review    *bool
@@ -32,13 +34,13 @@ func TestWatcherProjectionCompatibility(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Now().UTC().Truncate(time.Microsecond)
 			at := store.PythonTimestamp(now)
-			_, applied, err := s.RecordIssueLabelProjectionObservation("o/r", 1, "pr_watching", 7, "feat/1", at,
+			_, applied, err := s.RecordIssueLabelProjectionObservation(selected.ID, "pr_watching", 7, "feat/1", at,
 				store.IssueLabelProjection{HeadSHA: new("abcdef1234567"), ObservedAt: &at,
 					Attention: &store.IssueAttention{CIFailed: true, Review: tc.review}})
 			require.NoError(t, err)
 			require.True(t, applied)
 
-			row, err := s.Get(ctx, store.Run{Repo: "o/r", Issue: 1})
+			row, err := s.Get(ctx, store.Run{RunID: selected.ID})
 			require.NoError(t, err)
 			projection := row.Metadata[store.ProjectionKey].(map[string]any)
 			require.Equal(t, at, projection["observed_at"])

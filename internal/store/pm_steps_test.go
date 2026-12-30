@@ -124,7 +124,7 @@ func TestInsertFiniteStepSupersededGeneration(t *testing.T) {
 	require.NoError(t, err)
 	launcherExec(t, s, `UPDATE pm_step_executions SET input_sha256=$1,run_generation=gen_random_uuid()`, hash)
 	before := pmTestStep(t, s)
-	err = lockReviewRun(s, "o/r", 1, reviewOne, func(tx *ReviewTx, run *pyjson.Object) error {
+	err = lockReviewRun(s, testRunID(s, "o/r", 1), reviewOne, func(tx *ReviewTx, run *pyjson.Object) error {
 		_, err := tx.insertFiniteStep(pyjson.Str(run.Get("run_id")), pyjson.Str(reviewObject(run.Get("metadata")).Get("orchestration_generation")), "c651f8de-61ba-46bc-bd4b-cf9ded865c90", "planning", "fixture", input, hash, time.Now().Add(time.Hour), nil, nil)
 		return err
 	})
@@ -162,7 +162,7 @@ func TestPMRecoveryAndExpiry(t *testing.T) {
 			require.Equal(t, state, row.Get("state"))
 			require.Equal(t, code, row.Get("error_code"))
 			require.NotNil(t, row.Get("completed_at"))
-			failures, err := s.pmFailures("o/r", 1)
+			failures, err := s.pmFailures(testRunID(s, "o/r", 1))
 			require.NoError(t, err)
 			require.Len(t, failures, 1)
 		})
@@ -194,7 +194,7 @@ func TestPMEffectAndHumanFinish(t *testing.T) {
 	result := pyjson.O("action", "human_attention", "summary", "Attention", "instructions", nil, "title", nil, "body", nil, "human_attention_reason", reason)
 	_, err = s.pmComplete(pmTestID, selectionOwner, pyjson.Str(job.Get("run_generation")), result)
 	require.NoError(t, err)
-	effects, err := s.pmEffects("o/r", 1)
+	effects, err := s.pmEffects(testRunID(s, "o/r", 1))
 	require.NoError(t, err)
 	require.Len(t, effects, 1)
 	row, err := s.pmBeginEffect(pmTestID)
@@ -242,7 +242,7 @@ func TestPMApplyHookTransaction(t *testing.T) {
 		require.False(t, present)
 		return sentinel
 	}
-	_, err := s.applyCurrentResult("o/r", 1, selectionExecution, strings.Repeat("a", 40), hook)
+	_, err := s.applyCurrentResult(testRunID(s, "o/r", 1), selectionExecution, strings.Repeat("a", 40), hook)
 	require.ErrorIs(t, err, sentinel)
 	require.Equal(t, 1, calls)
 	for _, query := range []string{`SELECT applied_at IS NULL FROM review_results`, `SELECT consumed_at IS NULL FROM review_executions`, `SELECT NOT(metadata ? 'review_execution_consumed') FROM agent_runs`} {
@@ -252,13 +252,13 @@ func TestPMApplyHookTransaction(t *testing.T) {
 	}
 	success := func(tx *ReviewTx, run, applied *pyjson.Object) error { hook(tx, run, applied); return nil }
 	for i := 0; i < 2; i++ {
-		applied, err := s.applyCurrentResult("o/r", 1, selectionExecution, strings.Repeat("a", 40), success)
+		applied, err := s.applyCurrentResult(testRunID(s, "o/r", 1), selectionExecution, strings.Repeat("a", 40), success)
 		require.NoError(t, err)
 		require.Equal(t, i == 0, applied.Get("first_application"))
 	}
 	require.Equal(t, 3, calls)
 	launcherExec(t, s, `UPDATE agent_runs SET status='fixing'`)
-	stale, err := s.applyCurrentResult("o/r", 1, selectionExecution, strings.Repeat("a", 40), success)
+	stale, err := s.applyCurrentResult(testRunID(s, "o/r", 1), selectionExecution, strings.Repeat("a", 40), success)
 	require.NoError(t, err)
 	require.Equal(t, "stale", stale.Get("next_step"))
 	require.Equal(t, 3, calls)
@@ -297,7 +297,7 @@ func TestPMShutdownFailure(t *testing.T) {
 		require.Equal(t, "pending", row.Get("effect_state"))
 		require.Equal(t, "service_shutdown_before_start", row.Get("error_code"))
 		require.NotNil(t, row.Get("completed_at"))
-		failures, err := s.pmFailures("o/r", 1)
+		failures, err := s.pmFailures(testRunID(s, "o/r", 1))
 		require.NoError(t, err)
 		require.Len(t, failures, 1)
 		require.Equal(t, pmTestID, failures[0].Get("step_execution_id"))
@@ -315,7 +315,7 @@ func TestPMShutdownFailure(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "blocked", run.Get("status"))
 		require.Equal(t, "inspect shutdown", run.Get("block_reason"))
-		failures, err = s.pmFailures("o/r", 1)
+		failures, err = s.pmFailures(testRunID(s, "o/r", 1))
 		require.NoError(t, err)
 		require.Empty(t, failures)
 		job, err = s.pmClaim(selectionOwner)
@@ -341,7 +341,7 @@ func TestPMFailureBlock(t *testing.T) {
 		require.Equal(t, "inspect writer", run.Get("block_reason"))
 		require.Nil(t, run.Get("locked_by"))
 		require.Nil(t, run.Get("lease_until"))
-		failures, err := s.pmFailures("o/r", 1)
+		failures, err := s.pmFailures(testRunID(s, "o/r", 1))
 		require.NoError(t, err)
 		require.Empty(t, failures)
 	})
@@ -387,7 +387,7 @@ func TestPMReviewTriage(t *testing.T) {
 			if name == "head-changed" {
 				head = strings.Repeat("b", 40)
 			}
-			applied, err := s.applyCurrentResult("o/r", 1, selectionExecution, head, hook)
+			applied, err := s.applyCurrentResult(testRunID(s, "o/r", 1), selectionExecution, head, hook)
 			if name == "enqueue-rollback" || name == "invalid-result" || name == "head-changed" {
 				require.Error(t, err)
 				var untouched bool
@@ -420,7 +420,7 @@ func TestPMReviewTriage(t *testing.T) {
 				input.Set("candidate_submission_id", "candidate")
 				input.Set("submission_evidence", pyjson.O("commands", []any{"passed"}))
 			}
-			again, err := s.applyCurrentResult("o/r", 1, selectionExecution, head, hook)
+			again, err := s.applyCurrentResult(testRunID(s, "o/r", 1), selectionExecution, head, hook)
 			require.NoError(t, err)
 			require.Equal(t, false, again.Get("first_application"))
 			var n int
@@ -456,7 +456,7 @@ func TestPMFinishTriage(t *testing.T) {
 			seedCommandResult(t, s, status, "")
 			launcherExec(t, s, `UPDATE pm_step_executions SET state='failed',effect_state='applied'`)
 			input := pyjson.O("review_status", status, "source_review_status", status, "next_step", next, "head_sha", strings.Repeat("a", 40), "review_summary", "Review complete")
-			_, err := s.applyCurrentResult("o/r", 1, selectionExecution, strings.Repeat("a", 40), func(tx *ReviewTx, run, _ *pyjson.Object) error {
+			_, err := s.applyCurrentResult(testRunID(s, "o/r", 1), selectionExecution, strings.Repeat("a", 40), func(tx *ReviewTx, run, _ *pyjson.Object) error {
 				return tx.PMEnqueueReviewTriage(fixturePMRow[PMRun](t, run), selectionExecution, fixtureProtocol(t, input))
 			})
 			require.NoError(t, err)
@@ -475,7 +475,7 @@ func TestPMFinishTriage(t *testing.T) {
 			if action == "fix" {
 				shared.Set("base_sha", strings.Repeat("a", 40))
 			}
-			require.NoError(t, s.PMFinishTriage("o/r", 1, pyjson.Str(job.Get("step_execution_id")), child, fixtureProtocol(t, shared)))
+			require.NoError(t, s.PMFinishTriage(testRunID(s, "o/r", 1), pyjson.Str(job.Get("step_execution_id")), child, fixtureProtocol(t, shared)))
 			parent, err := s.engineerStep(id)
 			require.NoError(t, err)
 			require.Equal(t, "applied", parent.Get("effect_state"))
@@ -491,7 +491,7 @@ func TestPMFinishTriage(t *testing.T) {
 			claimed, err := s.pmClaim(selectionOwner)
 			require.NoError(t, err)
 			require.Equal(t, child, claimed.Get("step_kind"))
-			require.Error(t, s.PMFinishTriage("o/r", 1, pyjson.Str(job.Get("step_execution_id")), child, fixtureProtocol(t, shared)))
+			require.Error(t, s.PMFinishTriage(testRunID(s, "o/r", 1), pyjson.Str(job.Get("step_execution_id")), child, fixtureProtocol(t, shared)))
 			var n int
 			require.NoError(t, s.conn.QueryRow(reviewContext, `SELECT count(*) FROM pm_step_executions WHERE step_kind=$1`, child).Scan(&n))
 			require.Equal(t, 1, n)

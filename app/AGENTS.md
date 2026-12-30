@@ -11,8 +11,9 @@ schema and migration notes are in `app/db/README.md`.
   `review_executions`, `pm_step_executions`). GitHub issues supply the implementation contract and the label-based queue.
   Only the label projector writes workflow status labels.
 - Only the launcher creates the initial `agent_runs` row. A label claim inserts
-  `claimed` and `sushisoup run` inserts `ready` without a lease. Both inserts
-  leave existing rows untouched. The launcher claims a durable `ready` row by
+  `claimed` only for an issue with no run. `sushisoup run` inserts `ready`
+  without a lease, once per issue and base. Both reserve branch and worktree
+  names under the issue lock and leave existing rows untouched. The launcher claims a durable `ready` row by
   run ID using its recorded base, branch, and worktree.
 - Before acting on a row, verify external reality from GitHub, the stored Herdr
   Engineer identity, and git worktrees/branches.
@@ -91,7 +92,7 @@ terminal target from either.
 - `internal/basesync` is the single owner of history operations in an issue
   worktree; its package documentation holds the rules.
 - A moved base is the run's own problem. Recovery merges the PR's own base
-  branch into `feat/<n>`. Never rebase, force push, `reset --hard`,
+  branch into the run's recorded feature branch. Never rebase, force push, `reset --hard`,
   `checkout --`, or `git stash`, and never write to another branch.
 - During active work, uncommitted and ignored local files are preserved.
 - After PR merge, the watcher deletes eligible completed worktrees and local

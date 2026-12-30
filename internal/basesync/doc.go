@@ -8,7 +8,7 @@
 // was stale.
 //
 // Recovery merges the PR's own base branch (baseRefName, not necessarily the
-// repository default branch) into feat/<n>. A merge only appends, so the branch
+// repository default branch) into the run's recorded feature branch. A merge only appends, so the branch
 // publishes with a plain push: never a rebase, a force push, or a write to any
 // other branch. Every mutating step takes the feature branch as an explicit
 // --branch and refuses when the worktree is on anything else. That guard fails

@@ -21,10 +21,13 @@ func projectionSeed(t *testing.T, s *Store, issue int, status string, p any) Run
 	require.NoError(t, err)
 	_, err = s.conn.Exec(context.Background(), `INSERT INTO agent_runs(repository_full_name,github_issue_number,parent_branch,branch_name,status,runner_id,machine_id,worktree_basename,tmux_window,metadata) VALUES ('o/r',$1,'main',$2,$3,$4,$5,$2,'test',$6)`, issue, fmt.Sprint(issue), status, s.Identity.Runner, s.Identity.Machine, raw)
 	require.NoError(t, err)
-	return projectionGet(t, s, Run{Repo: "o/r", Issue: issue})
+	return projectionGet(t, s, Run{Repo: "o/r", Issue: issue, RunID: testRunID(s, "o/r", issue)})
 }
 func projectionGet(t *testing.T, s *Store, r Run) Run {
 	t.Helper()
+	if r.RunID == "" {
+		r.RunID = testRunID(s, r.Repo, r.Issue)
+	}
 	got, err := s.Get(context.Background(), r)
 	require.NoError(t, err)
 	return got

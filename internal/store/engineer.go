@@ -38,13 +38,13 @@ func finiteFence(s *Store, run *pyjson.Object) error {
 	}
 	return nil
 }
-func (s *Store) finiteLocked(repo string, issue int, fn func(*ReviewTx, *pyjson.Object) error) error {
+func (s *Store) finiteLocked(runID string, fn func(*ReviewTx, *pyjson.Object) error) error {
 	tx, err := s.conn.Begin(reviewContext)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(reviewContext)
-	run, err := reviewOne(tx, "SELECT * FROM agent_runs WHERE repository_full_name=$1 AND github_issue_number=$2 FOR UPDATE", repo, issue)
+	run, err := reviewOne(tx, "SELECT * FROM agent_runs WHERE run_id=$1 FOR UPDATE", runID)
 	if err != nil {
 		return err
 	}
@@ -66,19 +66,19 @@ func (s *Store) engineerStep(id string) (*pyjson.Object, error) {
 	}
 	return reviewOne(s.conn, "SELECT * FROM pm_step_executions WHERE step_execution_id=$1", normal)
 }
-func (s *Store) EngineerPlanning(repo string, issue int, generation string, fallback bool) (*EngineerPlan, error) {
-	row, err := reviewTyped[EngineerPlan](s.conn, `SELECT s.* FROM pm_step_executions s JOIN agent_runs r ON r.run_id=s.agent_run_id WHERE r.repository_full_name=$1 AND r.github_issue_number=$2 AND s.step_kind='planning' AND s.dedupe_key=$3`, repo, issue, "claim:"+generation)
+func (s *Store) EngineerPlanning(runID string, generation string, fallback bool) (*EngineerPlan, error) {
+	row, err := reviewTyped[EngineerPlan](s.conn, `SELECT s.* FROM pm_step_executions s JOIN agent_runs r ON r.run_id=s.agent_run_id WHERE r.run_id=$1 AND s.step_kind='planning' AND s.dedupe_key=$2`, runID, "claim:"+generation)
 	if err != nil || row != nil || !fallback {
 		return row, err
 	}
-	return reviewTyped[EngineerPlan](s.conn, `SELECT s.* FROM pm_step_executions s JOIN agent_runs r ON r.run_id=s.agent_run_id WHERE r.repository_full_name=$1 AND r.github_issue_number=$2 AND s.step_kind='planning' ORDER BY s.enqueued_at DESC LIMIT 1`, repo, issue)
+	return reviewTyped[EngineerPlan](s.conn, `SELECT s.* FROM pm_step_executions s JOIN agent_runs r ON r.run_id=s.agent_run_id WHERE r.run_id=$1 AND s.step_kind='planning' ORDER BY s.enqueued_at DESC LIMIT 1`, runID)
 }
 func latestEngineer(db reviewDB, runID, generation any) (*pyjson.Object, error) {
 	return reviewOne(db, `SELECT * FROM pm_step_executions WHERE agent_run_id=$1 AND run_generation=$2 AND step_kind IN ('planning','fix_handoff') ORDER BY enqueued_at DESC,step_execution_id DESC LIMIT 1`, runID, generation)
 }
 
 type engineerSubmission struct {
-	Repo                               string
+	Repo, RunID                        string
 	Issue                              int
 	Step, Generation, Base, Head, Kind string
 	Evidence                           any
@@ -153,7 +153,7 @@ func (s *Store) submitEngineer(a engineerSubmission, replayOnly bool) (submissio
 	}
 	payload.Set("pm_step_execution_id", step)
 	payload.Set("run_generation", generation)
-	err = s.finiteLocked(a.Repo, a.Issue, func(tx *ReviewTx, run *pyjson.Object) error {
+	err = s.finiteLocked(a.RunID, func(tx *ReviewTx, run *pyjson.Object) error {
 		payload.Set("agent_run_id", run.Get("run_id"))
 		hash, e := CommandHash(payload)
 		if e != nil {
@@ -343,7 +343,7 @@ func (tx *ReviewTx) insertFiniteStep(runID, generation, id, kind, key string, in
 	}
 	return row, nil
 }
-func (s *Store) blockEngineerRejection(repo string, issue int, step, generation, reason string) (blocked *pyjson.Object, err error) {
+func (s *Store) blockEngineerRejection(runID string, step, generation, reason string) (blocked *pyjson.Object, err error) {
 	step, e := pyuuid.Parse(step)
 	if e != nil {
 		return nil, nil
@@ -352,7 +352,7 @@ func (s *Store) blockEngineerRejection(repo string, issue int, step, generation,
 	if e != nil {
 		return nil, nil
 	}
-	err = s.finiteLocked(repo, issue, func(tx *ReviewTx, run *pyjson.Object) error {
+	err = s.finiteLocked(runID, func(tx *ReviewTx, run *pyjson.Object) error {
 		meta := reviewObject(run.Get("metadata"))
 		assignment := reviewObject(meta.Get("engineer_assignment"))
 		if !reviewMember(run.Get("status"), "engineering", "fixing") || meta.Get("orchestration_generation") != generation || assignment.Get("step_id") != step || assignment.Get("generation") != generation || !pyjson.Equal(assignment.Get("review_execution_id"), meta.Get("review_execution_id")) {
@@ -391,8 +391,8 @@ func (s *Store) EngineerStep(id string) (*PMStep, error) {
 	return convertRow[PMStep](s.engineerStep(id))
 }
 
-func (s *Store) BlockEngineerRejection(repo string, issue int, step, generation, reason string) (*PMRun, error) {
-	return convertRow[PMRun](s.blockEngineerRejection(repo, issue, step, generation, reason))
+func (s *Store) BlockEngineerRejection(runID string, step, generation, reason string) (*PMRun, error) {
+	return convertRow[PMRun](s.blockEngineerRejection(runID, step, generation, reason))
 }
 
 func (tx *ReviewTx) AnchorPrepared(runID, executionID string, anchor PreparedReviewInput) error {
@@ -409,7 +409,7 @@ func (tx *ReviewTx) AnchorPrepared(runID, executionID string, anchor PreparedRev
 
 // EngineerReport carries opaque protocol documents as JSON across the store seam.
 type EngineerReport struct {
-	Repo                               string
+	Repo, RunID                        string
 	Issue                              int
 	Step, Generation, Base, Head, Kind string
 	Evidence, Details, Input           json.RawMessage
@@ -433,7 +433,7 @@ func (r EngineerReport) submission() (engineerSubmission, error) {
 			return engineerSubmission{}, err
 		}
 	}
-	return engineerSubmission{Repo: r.Repo, Issue: r.Issue, Step: r.Step, Generation: r.Generation, Base: r.Base, Head: r.Head, Kind: r.Kind,
+	return engineerSubmission{Repo: r.Repo, RunID: r.RunID, Issue: r.Issue, Step: r.Step, Generation: r.Generation, Base: r.Base, Head: r.Head, Kind: r.Kind,
 		Evidence: evidence, Details: details, Input: input, IDs: r.IDs, ActualHead: r.ActualHead}, nil
 }
 

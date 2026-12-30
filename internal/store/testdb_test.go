@@ -315,3 +315,19 @@ func TestStoreUsesClonedDatabase(t *testing.T) {
 		t.Fatalf("connected to %q, want owned clone %q", actual, expected)
 	}
 }
+
+// testRunID lets single-run fixtures keep their concise issue-based setup.
+func testRunID(s *Store, repo string, issue int) string {
+	if s.conn == nil {
+		return "00000000-0000-0000-0000-000000000000"
+	}
+	var id string
+	err := s.conn.QueryRow(context.Background(), "SELECT run_id::text FROM agent_runs WHERE repository_full_name=$1 AND github_issue_number=$2", repo, issue).Scan(&id)
+	if err == pgx.ErrNoRows {
+		return "00000000-0000-0000-0000-000000000000"
+	}
+	if err != nil {
+		panic(err)
+	}
+	return id
+}

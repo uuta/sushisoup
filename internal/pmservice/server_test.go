@@ -38,9 +38,9 @@ func TestUnmanagedServerBlocksPM(t *testing.T) {
 			w.d.NewHerdr = func(string, string, string) (Herdr, error) { return gateway, nil }
 			db.EXPECT().PMExpire().Return(nil).Once()
 			db.EXPECT().PMRuns().Return(fixtureRows[store.PMRun](t, []*pyjson.Object{run}), nil).Once()
-			db.EXPECT().ReadPMRun("o/r", 1).RunAndReturn(func(string, int) (*store.PMRun, error) { return fixtureRow[store.PMRun](t, run), nil }).Times(3)
-			db.EXPECT().PMFailures("o/r", 1).Return(nil, nil).Once()
-			db.EXPECT().PMEffects("o/r", 1).Return(fixtureRows[store.PMStep](t, []*pyjson.Object{job}), nil).Once()
+			db.EXPECT().ReadPMRun(fixtureRunID).RunAndReturn(func(string) (*store.PMRun, error) { return fixtureRow[store.PMRun](t, run), nil }).Times(3)
+			db.EXPECT().PMFailures(fixtureRunID).Return(nil, nil).Once()
+			db.EXPECT().PMEffects(fixtureRunID).Return(fixtureRows[store.PMStep](t, []*pyjson.Object{job}), nil).Once()
 			db.EXPECT().PMBeginEffect(passID).Return(fixtureRow[store.PMStep](t, job), nil).Once()
 			const reason = "sushisoup の Herdr サーバーが launchd のジョブで動いていない。`herdr --session \"$SUSHISOUP_HERDR_SESSION\" server stop` で止めると launchd が正しいサーバーを起動する"
 			db.EXPECT().PMBlock(passID, mock.Anything, "unmanaged_server", false, mock.Anything).Run(func(_ string, blockReason, _ string, _ bool, receipt *store.DeliveryReceipt) {

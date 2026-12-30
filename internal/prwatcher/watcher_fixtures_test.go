@@ -24,6 +24,9 @@ func fixtureAs[T any](value *pyjson.Object) *T {
 	if err := json.Unmarshal(raw, &result); err != nil {
 		panic(err)
 	}
+	if run, ok := any(&result).(*store.WatcherRun); ok && run.RunID == "" {
+		run.RunID = fixtureRunID
+	}
 	return &result
 }
 
@@ -117,6 +120,9 @@ func fixtureMatch[T any](expected any) any {
 		if err := json.Unmarshal(raw, &typed); err != nil {
 			panic(err)
 		}
+		if run, ok := any(typed).(*store.WatcherRun); ok && run.RunID == "" {
+			run.RunID = fixtureRunID
+		}
 		return fixtureEqual(actual, typed)
 	})
 }
@@ -153,3 +159,5 @@ func mergeObjects(a, b *pyjson.Object) *pyjson.Object {
 	}
 	return out
 }
+
+const fixtureRunID = "11111111-1111-4111-8111-111111111177"

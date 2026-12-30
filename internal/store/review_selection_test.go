@@ -38,22 +38,22 @@ func TestReviewSelection(t *testing.T) {
 	seedReviewSelection(t, s, 1, selectionExecution)
 	t.Run("review-status-invalid-repository", func(t *testing.T) {
 		for _, repo := range []string{"invalid", "o/ r", "o/r/extra"} {
-			_, err := s.ReviewRunSnapshot(repo, 1)
+			_, err := s.ResolveRun(context.Background(), "", repo, 1)
 			require.EqualError(t, err, "repository_full_name must be owner/name with no whitespace")
 		}
-		_, err := s.ReviewRunSnapshot("o/r", 0)
+		_, err := s.ResolveRun(context.Background(), "", "o/r", 0)
 		require.EqualError(t, err, "github_issue_number must be a positive integer")
 	})
 	t.Run("review-status-missing-run", func(t *testing.T) {
-		_, err := s.ReviewRunSnapshot("o/r", 99)
+		_, err := s.ReviewRunSnapshot(testRunID(s, "o/r", 99))
 		require.EqualError(t, err, "agent_runs row was not found")
 	})
 	t.Run("review-selection-no-current", func(t *testing.T) {
-		run, err := s.ReviewRunSnapshot("o/r", 1)
+		run, err := s.ReviewRunSnapshot(testRunID(s, "o/r", 1))
 		require.NoError(t, err)
 		require.Equal(t, "reviewing", run.Status)
 		launcherExec(t, s, `UPDATE agent_runs SET metadata=metadata||'{"local_review_generation":2}'`)
-		job, err := s.ReviewCurrent("o/r", 1)
+		job, err := s.ReviewCurrent(testRunID(s, "o/r", 1))
 		require.NoError(t, err)
 		require.Nil(t, job)
 		launcherExec(t, s, `UPDATE agent_runs SET metadata=metadata||'{"local_review_generation":1}'`)
@@ -103,11 +103,11 @@ func TestReviewClaim(t *testing.T) {
 			}
 			before := selectionJob(t, s)
 			if name == "review-claim-current-split" {
-				current, err := s.ReviewCurrent("o/r", 1)
+				current, err := s.ReviewCurrent(testRunID(s, "o/r", 1))
 				require.NoError(t, err)
 				require.Equal(t, selectionExecution, current.ExecutionID)
 			}
-			job, err := s.ReviewClaim("o/r", 1, selectionOwner)
+			job, err := s.ReviewClaim(testRunID(s, "o/r", 1), selectionOwner)
 			require.NoError(t, err)
 			if name != "claim" {
 				require.Nil(t, job)
@@ -117,7 +117,7 @@ func TestReviewClaim(t *testing.T) {
 				require.Equal(t, selectionOwner, *job.OwnerToken)
 				require.Equal(t, 1, job.AttemptCount)
 				require.NotNil(t, job.StartedAt)
-				again, err := s.ReviewClaim("o/r", 1, "71990bd6-b087-449a-9be4-540b94275a03")
+				again, err := s.ReviewClaim(testRunID(s, "o/r", 1), "71990bd6-b087-449a-9be4-540b94275a03")
 				require.NoError(t, err)
 				require.Nil(t, again)
 			}
@@ -187,7 +187,7 @@ func TestReviewRetry(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s, _ := testStore(t)
 			seedReviewSelection(t, s, 1, selectionExecution)
-			_, err := s.ReviewClaim("o/r", 1, selectionOwner)
+			_, err := s.ReviewClaim(testRunID(s, "o/r", 1), selectionOwner)
 			require.NoError(t, err)
 			reason := ""
 			switch name {
@@ -211,7 +211,7 @@ func TestReviewRetry(t *testing.T) {
 				reason = "execution_changed"
 			}
 			before := selectionJob(t, s)
-			job, got, err := s.ReviewRetry("o/r", 1, selectionExecution, selectionOwner, "nonzero_exit", strings.Repeat("a", 40), strings.Repeat("b", 64))
+			job, got, err := s.ReviewRetry(testRunID(s, "o/r", 1), selectionExecution, selectionOwner, "nonzero_exit", strings.Repeat("a", 40), strings.Repeat("b", 64))
 			require.NoError(t, err)
 			require.Equal(t, reason, got)
 			after := selectionJob(t, s)
@@ -235,11 +235,11 @@ func TestReviewRetry(t *testing.T) {
 			var now time.Time
 			require.NoError(t, s.conn.QueryRow(reviewContext, `SELECT now()`).Scan(&now))
 			require.WithinDuration(t, now.Add(2*time.Second), at, 500*time.Millisecond)
-			claim, err := s.ReviewClaim("o/r", 1, selectionOwner)
+			claim, err := s.ReviewClaim(testRunID(s, "o/r", 1), selectionOwner)
 			require.NoError(t, err)
 			require.Nil(t, claim)
 			launcherExec(t, s, `UPDATE review_executions SET retry_not_before=now()-interval '1 second'`)
-			claim, err = s.ReviewClaim("o/r", 1, selectionOwner)
+			claim, err = s.ReviewClaim(testRunID(s, "o/r", 1), selectionOwner)
 			require.NoError(t, err)
 			require.Equal(t, 2, claim.AttemptCount)
 			require.Nil(t, claim.RetryNotBefore)
@@ -274,9 +274,9 @@ func TestReviewRecoveryOutcomes(t *testing.T) {
 			if tc.name == "provider_sign_in_failed" {
 				launcherExec(t, s, `UPDATE review_executions SET error_code='provider_sign_in_failed'`)
 			}
-			reason, err := s.ReviewBlockFailed("o/r", 1)
+			reason, err := s.ReviewBlockFailed(testRunID(s, "o/r", 1))
 			require.NoError(t, err)
-			require.NoError(t, s.ReviewContinue("o/r", 1))
+			require.NoError(t, s.ReviewContinue(testRunID(s, "o/r", 1)))
 			run, err := s.reviewRun("o/r", 1)
 			require.NoError(t, err)
 			require.Equal(t, tc.status, run.Get("status"))
@@ -298,7 +298,7 @@ func TestReviewRecoveryOutcomes(t *testing.T) {
 			before := selectionJob(t, s)
 			require.NoError(t, s.ReviewQueueExpired(selectionExecution))
 			require.True(t, pyjson.Equal(before, selectionJob(t, s)))
-			reason, err = s.ReviewBlockFailed("o/r", 1)
+			reason, err = s.ReviewBlockFailed(testRunID(s, "o/r", 1))
 			require.NoError(t, err)
 			require.Empty(t, reason)
 		})
@@ -308,7 +308,7 @@ func TestReviewRecoveryOutcomes(t *testing.T) {
 func TestReviewOwnerFence(t *testing.T) {
 	s, _ := testStore(t)
 	seedReviewSelection(t, s, 1, selectionExecution)
-	_, err := s.ReviewClaim("o/r", 1, selectionOwner)
+	_, err := s.ReviewClaim(testRunID(s, "o/r", 1), selectionOwner)
 	require.NoError(t, err)
 	before := selectionJob(t, s)
 	old := "71990bd6-b087-449a-9be4-540b94275a03"
@@ -347,13 +347,13 @@ func TestReviewAuditRowsAreExcludedFromDispatchAndRecovery(t *testing.T) {
       'orchestration_generation',$5::text,'review_execution_id',$6::text,'local_review_generation',1))`,
 				s.Identity.Runner, s.Identity.Machine, tc.mode, tc.backend, selectionOwner, selectionExecution)
 			insertQueuedReview(t, s, 1, selectionExecution)
-			run, err := s.ReviewRunSnapshot("o/r", 1)
+			run, err := s.ReviewRunSnapshot(testRunID(s, "o/r", 1))
 			require.NoError(t, err)
 			require.Equal(t, tc.backend, run.Metadata.Backend)
 			rows, err := s.ReviewActive()
 			require.NoError(t, err)
 			require.Empty(t, rows)
-			claimed, err := s.ReviewClaim("o/r", 1, selectionOwner)
+			claimed, err := s.ReviewClaim(testRunID(s, "o/r", 1), selectionOwner)
 			require.NoError(t, err)
 			require.Nil(t, claimed)
 			launcherExec(t, s, `UPDATE review_executions SET state='running',owner_token=$1,events='{"historical_event":{"text":"日本語","count":5}}'`, selectionOwner)
@@ -362,7 +362,7 @@ func TestReviewAuditRowsAreExcludedFromDispatchAndRecovery(t *testing.T) {
 			require.True(t, pyjson.Equal(before, selectionJob(t, s)))
 
 			// Preserve SQL field order, timestamps, nulls, and uninterpreted events in status.
-			current, err := s.ReviewCurrent("o/r", 1)
+			current, err := s.ReviewCurrent(testRunID(s, "o/r", 1))
 			require.NoError(t, err)
 			require.Equal(t, "running", current.State)
 			expected, err := pyjson.Encode(before, pyjson.Unicode)

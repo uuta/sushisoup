@@ -29,7 +29,7 @@ func sessionEvents(t *testing.T, s *Store, issue int) []*pyjson.Object {
 func pendingWatcherSession(t *testing.T, s *Store, issue int, kind string) *pyjson.Object {
 	t.Helper()
 	receipt := pyjson.O("kind", kind, "keys", []any{}, "pr_number", 7, "head_sha", "head", "orchestration_generation", watcherGeneration, "state", "pending")
-	_, err := s.UpdatePRFields("o/r", issue, PRFields{Metadata: fixtureAs[WatcherMetadata](pyjson.O("pr_watcher_delivery", receipt))})
+	_, err := s.UpdatePRFields(testRunID(s, "o/r", issue), PRFields{Metadata: fixtureAs[WatcherMetadata](pyjson.O("pr_watcher_delivery", receipt))})
 	require.NoError(t, err)
 	receipt = receipt.Copy()
 	receipt.Set("state", "delivered")
@@ -49,9 +49,9 @@ func TestWatcherSessionTransactions(t *testing.T) {
 				save := func() (*WatcherRun, error) {
 					md := pyjson.O("pr_watcher_delivery", receipt)
 					if blocked {
-						return s.MarkBlocked("o/r", 1, "inspection", fixtureAs[WatcherMetadata](md), nil)
+						return s.MarkBlocked(testRunID(s, "o/r", 1), "inspection", fixtureAs[WatcherMetadata](md), nil)
 					}
-					return s.UpdatePRFields("o/r", 1, PRFields{Metadata: fixtureAs[WatcherMetadata](md)})
+					return s.UpdatePRFields(testRunID(s, "o/r", 1), PRFields{Metadata: fixtureAs[WatcherMetadata](md)})
 				}
 				for i, id := range []string{"A", "A", "B", "A"} {
 					receipt.Set("session_id", id)
@@ -68,7 +68,7 @@ func TestWatcherSessionTransactions(t *testing.T) {
 				watcherSeed(t, s, 2)
 				bindSessionIdentity(t, s)
 				other := pendingWatcherSession(t, s, 2, kind)
-				_, err := s.UpdatePRFields("o/r", 2, PRFields{Metadata: fixtureAs[WatcherMetadata](pyjson.O("pr_watcher_delivery", other))})
+				_, err := s.UpdatePRFields(testRunID(s, "o/r", 2), PRFields{Metadata: fixtureAs[WatcherMetadata](pyjson.O("pr_watcher_delivery", other))})
 				require.NoError(t, err)
 				require.Len(t, sessionEvents(t, s, 2), 1)
 			})
@@ -115,7 +115,7 @@ func TestWatcherSessionFencesAndRollback(t *testing.T) {
 				receipt.Delete("session_id")
 			}
 			before := watcherRun(t, s)
-			row, err := s.UpdatePRFields("o/r", 1, PRFields{Metadata: fixtureAs[WatcherMetadata](pyjson.O("pr_watcher_delivery", receipt))})
+			row, err := s.UpdatePRFields(testRunID(s, "o/r", 1), PRFields{Metadata: fixtureAs[WatcherMetadata](pyjson.O("pr_watcher_delivery", receipt))})
 			if change == "pending" || change == "not_attempted" || change == "uncertain" || change == "absent-session" {
 				require.NoError(t, err)
 				require.NotNil(t, row)
@@ -166,7 +166,7 @@ func TestSelectionSessionTransaction(t *testing.T) {
 				launcherExec(t, s, "CREATE FUNCTION refuse_session() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.dispatched_at IS NOT NULL THEN RAISE EXCEPTION 'fixture selection failed'; END IF; RETURN NEW; END $$; CREATE TRIGGER refuse_session BEFORE UPDATE ON review_workflow_selections FOR EACH ROW EXECUTE FUNCTION refuse_session()")
 			}
 			before := watcherRun(t, s)
-			err = s.PMFinishSelection("o/r", 1, fixturePMRow[PMStep](t, job), observation)
+			err = s.PMFinishSelection(testRunID(s, "o/r", 1), fixturePMRow[PMStep](t, job), observation)
 			fails := change == "generation" || change == "runner" || change == "machine" || change == "event-fails" || change == "selection-fails"
 			if fails {
 				require.Error(t, err)
@@ -199,7 +199,7 @@ func TestWatcherStoredReceiptAfterResume(t *testing.T) {
 			bindSessionIdentity(t, s)
 			receipt := pendingWatcherSession(t, s, 1, "review_fix")
 			receipt.Set("inspection_blocker", "inspect dialog")
-			row, err := s.MarkBlocked("o/r", 1, "inspect dialog", fixtureAs[WatcherMetadata](pyjson.O("pr_watcher_delivery", receipt)), nil)
+			row, err := s.MarkBlocked(testRunID(s, "o/r", 1), "inspect dialog", fixtureAs[WatcherMetadata](pyjson.O("pr_watcher_delivery", receipt)), nil)
 			require.NoError(t, err)
 			saved := reviewObject(reviewObject(fixtureJSON(row).Get("metadata")).Get("pr_watcher_delivery"))
 			_, hasSession := saved.Lookup("session_id")
@@ -207,9 +207,9 @@ func TestWatcherStoredReceiptAfterResume(t *testing.T) {
 			events := sessionEvents(t, s, 1)
 			require.Len(t, events, 1)
 
-			_, err = s.CommandResume("o/r", 1, true, "operator", "inspected; resume")
+			_, err = s.CommandResume(testRunID(s, "o/r", 1), true, "operator", "inspected; resume", nil)
 			require.NoError(t, err)
-			ready, err := s.GetLauncherRun(context.Background(), "o/r", 1)
+			ready, err := s.ResolveRun(context.Background(), "", "o/r", 1)
 			require.NoError(t, err)
 			_, err = s.ClaimReady(context.Background(), ready, time.Now())
 			require.NoError(t, err)
@@ -220,11 +220,11 @@ func TestWatcherStoredReceiptAfterResume(t *testing.T) {
 			// receipts() reuses this persisted receipt when enforcing inspection blocks.
 			md := pyjson.O("pr_watcher_delivery", saved.Copy())
 			if operation == "inspection-blocked" {
-				row, err = s.MarkBlocked("o/r", 1, "inspect dialog; already delivered", fixtureAs[WatcherMetadata](md), []string{"pr_open"})
+				row, err = s.MarkBlocked(testRunID(s, "o/r", 1), "inspect dialog; already delivered", fixtureAs[WatcherMetadata](md), []string{"pr_open"})
 				require.NoError(t, err)
 				require.Equal(t, "blocked", fixtureJSON(row).Get("status"))
 			} else {
-				row, err = s.UpdatePRFields("o/r", 1, PRFields{Metadata: fixtureAs[WatcherMetadata](md), AllowedFromStatuses: []string{"pr_open"}})
+				row, err = s.UpdatePRFields(testRunID(s, "o/r", 1), PRFields{Metadata: fixtureAs[WatcherMetadata](md), AllowedFromStatuses: []string{"pr_open"}})
 				require.NoError(t, err)
 				require.Equal(t, "pr_open", fixtureJSON(row).Get("status"))
 			}

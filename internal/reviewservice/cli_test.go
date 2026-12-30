@@ -179,7 +179,7 @@ func TestReviewConfigReload(t *testing.T) {
 				if name == "review-long-running-reload" {
 					count = 2
 					code = 0
-					db.EXPECT().ReviewCurrent("o/r", 1).Run(func(string, int) { signals <- syscall.SIGTERM; synctest.Wait() }).Return(nil, nil).Once()
+					db.EXPECT().ReviewCurrent(fixtureRunID).Run(func(string) { signals <- syscall.SIGTERM; synctest.Wait() }).Return(nil, nil).Once()
 				}
 				db.EXPECT().ReviewActive().Return([]*store.ReviewRunSnapshot{selectedRun()}, nil).Times(count)
 				start := time.Now()

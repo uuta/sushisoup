@@ -29,6 +29,7 @@ an uncertain writer.
 ## Starting a run from the command line
 
 ```sh
+sushisoup run 'owner/repo#123' --base main
 sushisoup run 'owner/repo#123' --base release
 sushisoup run https://github.com/owner/repo/issues/123 --config /path/to/repositories.yml
 ```
@@ -42,15 +43,31 @@ to `sushisoup run --config PATH`.
 The issue must be open on github.com and its repository must be enabled.
 Success prints the run ID and exits 0. The launcher picks up the queued row
 when capacity is available, regardless of status labels. A refusal exits 2
-and writes its reason to stderr. For an existing run, it shows the run ID
-and status.
+and writes its reason to stderr. Repeating the command for a base that already
+has a run returns its UUID. Each base has its own run, worktree, and PR.
+
+Use `--run UUID` with `resume`, `run-evidence`, `review-service status`, and
+the run mutation commands. The issue selector works when it matches a single
+run. When it matches several, the command prints each UUID, base, branch, and
+status. For example:
+
+```sh
+sushisoup resume --run 11111111-1111-4111-8111-111111111111 --reason 'Block investigated'
+sushisoup run-evidence --run 11111111-1111-4111-8111-111111111111
+```
+
+The `status:ready` label admits the initial run for an issue. Use `sushisoup run`
+to add another base.
 
 ## Choosing a run base
 
 Choose one `base:<branch>` label or pass `--base BRANCH` to `sushisoup run`.
 Using both is refused even if the values match. With no selection, the run uses
-`default_branch` from `repositories.yml`. The chosen branch starts
-`feat/<issue>` from `origin` and becomes the PR target. The launcher refuses
+`default_branch` from `repositories.yml`. The chosen base comes from `origin` and becomes the PR target.
+The first run reserves `feat/<issue>` and worktree `.worktrees/<issue>`.
+If another run already reserved either name, the next run appends its own
+eight-character UUID prefix to both names. Reservations take effect when
+the run is created. The launcher refuses
 multiple `base:` labels, invalid branch names, the issue's own feature branch,
 and explicitly selected branches confirmed missing on origin. Fix the labels
 and leave `status:ready` in place. The launcher logs each refusal and uses the
@@ -58,8 +75,8 @@ ready-event marker in issue comments to avoid repeating the notice. Dry runs
 only log refusals. A read or remote check that cannot be confirmed is retried
 on a later cycle.
 
-For an alternate base, the feature branch and worktree path must be free at
-the initial start. A command-triggered run checks them at enqueue and again
+For an alternate base or a UUID-suffixed reservation, the reserved feature branch
+and worktree path must be free at the initial start. A command-triggered run checks them at enqueue and again
 when the launcher prepares it on its first claim. Once a run has been claimed,
 resume can reuse existing work. The recorded base applies through resume, PR
 creation, and conflict recovery. The launcher rechecks the ready label after
@@ -113,6 +130,12 @@ After reviewing a published slice's contract, start it with
 launcher claim.
 
 ## Label projection
+
+For an issue with multiple runs, the projector chooses one lifecycle label.
+Blocked takes priority, followed by ready, in progress, PR open, and ready
+to merge. Attention labels combine observations from unfinished runs.
+The watcher closes the issue after the last unfinished run completes.
+Blocked runs keep it open. Cancelled runs are excluded from this decision.
 
 Lifecycle projection is exactly one of `status:ready`, `status:in-progress`,
 `status:pr-open`, `status:ready-to-merge`, or `status:blocked`; done and
@@ -200,7 +223,7 @@ reviewer-to-PM delivery participates in this path.
 After investigating the cancellation, use the same command as blocked recovery:
 
 ```sh
-sushisoup resume 'owner/repo#123' --reason 'Cancellation investigated; safe to retry'
+sushisoup resume --run <uuid> --reason 'Cancellation investigated; safe to retry'
 ```
 
 The Issue must be open (reopen it first if closed). A cancelled run must have
@@ -235,7 +258,7 @@ applying `status:ready` if you want to set the base with `--base`.
 A blocked transition commits its reason first. A best-effort issue comment tells
 the operator to resolve the prerequisite and inspect uncertain external effects.
 After confirming retry is safe, run
-`sushisoup resume 'owner/repo#123' --reason 'Block investigated; safe to retry'`.
+`sushisoup resume --run <uuid> --reason 'Block investigated; safe to retry'`.
 It requires exactly one blocked or cancelled row and atomically appends the actor,
 timestamp, reason and previous block/budget to `metadata.resume_history`. Use
 `--reset-fix-rounds` only when granting a fresh `pr_review_fix_rounds` allowance;

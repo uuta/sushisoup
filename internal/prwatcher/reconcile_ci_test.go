@@ -40,14 +40,14 @@ func (f *ciTest) record(class any) *pyjson.Object {
 	return pyjson.O("failure_key", c.FailureKey(f.s.reality.HeadSHA), "pr_number", 45, "head_sha", f.s.reality.HeadSHA, "check_name", c.Name, "check_url", c.URL, "check_state", c.State, "classification", class, "attempt_count", 0, "handoff_attempts", 0, "resolution_status", "open")
 }
 func (f *ciTest) records(rows ...*pyjson.Object) {
-	f.db.EXPECT().ReadCIFailures("o/r", 12).Return(fixtureRows[store.CIFailure](rows), nil).Once()
+	f.db.EXPECT().ReadCIFailures(fixtureRunID).Return(fixtureRows[store.CIFailure](rows), nil).Once()
 }
 func (f *ciTest) binding() {
-	f.db.EXPECT().MarkRequiredCheckFailuresObsolete("o/r", 12, 45, f.s.reality.HeadSHA).Return(nil, nil).Once()
-	f.db.EXPECT().PruneCIRetryValidationUnavailable("o/r", 12, mock.Anything).Return(store.CIRetryMutation{Run: f.s.current, Applied: true}, nil).Once()
+	f.db.EXPECT().MarkRequiredCheckFailuresObsolete(fixtureRunID, 45, f.s.reality.HeadSHA).Return(nil, nil).Once()
+	f.db.EXPECT().PruneCIRetryValidationUnavailable(fixtureRunID, mock.Anything).Return(store.CIRetryMutation{Run: f.s.current, Applied: true}, nil).Once()
 	for _, c := range f.s.reality.RequiredChecks {
 		if c.Bucket == "fail" || c.Bucket == "cancel" {
-			f.db.EXPECT().UpsertRequiredCheckFailure("o/r", 12, mock.MatchedBy(func(v store.RequiredCheckFailure) bool { return v.FailureKey == c.FailureKey(f.s.reality.HeadSHA) })).Return(fixtureAs[store.CIFailure](pyjson.O()), nil).Once()
+			f.db.EXPECT().UpsertRequiredCheckFailure(fixtureRunID, mock.MatchedBy(func(v store.RequiredCheckFailure) bool { return v.FailureKey == c.FailureKey(f.s.reality.HeadSHA) })).Return(fixtureAs[store.CIFailure](pyjson.O()), nil).Once()
 		}
 	}
 }
@@ -56,7 +56,7 @@ func (f *ciTest) blocked(reason string, check func(*pyjson.Object)) *pyjson.Obje
 	typed := new(store.WatcherRun)
 	row.Set("status", "blocked")
 	row.Set("block_reason", reason)
-	write := f.db.EXPECT().MarkBlocked("o/r", 12, reason, mock.Anything, mock.Anything).Run(func(_ string, _ int, _ string, mdTyped *store.WatcherMetadata, status []string) {
+	write := f.db.EXPECT().MarkBlocked(fixtureRunID, reason, mock.Anything, mock.Anything).Run(func(_ string, _ string, mdTyped *store.WatcherMetadata, status []string) {
 		md := fixtureJSON(mdTyped)
 		require.Equal(f.t, []string{pyjson.Str(fixtureJSON(f.s.current).Get("status"))}, status)
 		if check != nil {
@@ -74,7 +74,7 @@ func (f *ciTest) transition(status string, check func(*pyjson.Object)) *pyjson.O
 	row := fixtureJSON(f.s.current).Copy()
 	typed := new(store.WatcherRun)
 	row.Set("status", status)
-	f.db.EXPECT().UpdatePRFields("o/r", 12, mock.Anything).Run(func(_ string, _ int, v store.PRFields) {
+	f.db.EXPECT().UpdatePRFields(fixtureRunID, mock.Anything).Run(func(_ string, v store.PRFields) {
 		require.False(f.t, v.IncrementFixRounds)
 		require.Equal(f.t, []string{pyjson.Str(fixtureJSON(f.s.current).Get("status"))}, v.AllowedFromStatuses)
 		if status == "fixing" {
@@ -95,7 +95,7 @@ func (f *ciTest) claim(pending ...bool) *pyjson.Object {
 	row := fixtureJSON(f.s.current).Copy()
 	typed := new(store.WatcherRun)
 	row.Set("status", "fixing")
-	f.db.EXPECT().MarkPRWatcherFixing("o/r", 12, mock.Anything, mock.Anything).Run(func(_ string, _ int, _ *big.Int, v store.PRFields) {
+	f.db.EXPECT().MarkPRWatcherFixing(fixtureRunID, mock.Anything, mock.Anything).Run(func(_ string, _ *big.Int, v store.PRFields) {
 		require.False(f.t, v.IncrementFixRounds)
 		if len(pending) == 0 || pending[0] {
 			require.Equal(f.t, "pending", objectOrEmpty(fixtureJSON(v.Metadata).Get(deliveryKey)).Get("state"))
@@ -165,7 +165,7 @@ func TestCIBinding(t *testing.T) {
 				f.s.reality.RequiredChecks = []RequiredCheck{first, second, third, first}
 				ids = []string{"10", "2"}
 			}
-			mark := f.db.EXPECT().MarkRequiredCheckFailuresObsolete("o/r", 12, 45, f.s.reality.HeadSHA).Return(nil, nil).Once()
+			mark := f.db.EXPECT().MarkRequiredCheckFailuresObsolete(fixtureRunID, 45, f.s.reality.HeadSHA).Return(nil, nil).Once()
 			applied, entered := true, false
 			reason := "durable cap reason"
 			if tc == "refused_prune" {
@@ -181,7 +181,7 @@ func TestCIBinding(t *testing.T) {
 				row.Set("block_reason", nil)
 				reason = "Required CI retry validation live episodes exceed the durable retained-entry cap; reduce or consolidate current Actions runs, then re-enqueue the issue"
 			}
-			prune := f.db.EXPECT().PruneCIRetryValidationUnavailable("o/r", 12, store.CIRetryPrune{PRNumber: 45, CurrentHeadSHA: f.s.reality.HeadSHA, CurrentActionsRunIDs: ids, ExpectedStatus: "pr_watching"}).Return(store.CIRetryMutation{Run: fixtureAs[store.WatcherRun](row), Applied: applied, EnteredBlocked: entered}, nil).Once().NotBefore(mark)
+			prune := f.db.EXPECT().PruneCIRetryValidationUnavailable(fixtureRunID, store.CIRetryPrune{PRNumber: 45, CurrentHeadSHA: f.s.reality.HeadSHA, CurrentActionsRunIDs: ids, ExpectedStatus: "pr_watching"}).Return(store.CIRetryMutation{Run: fixtureAs[store.WatcherRun](row), Applied: applied, EnteredBlocked: entered}, nil).Once().NotBefore(mark)
 			if entered {
 				f.n.EXPECT().Comment(fixtureMatch[*store.WatcherRun](row), reason).Return(nil).Once().NotBefore(prune)
 				f.n.EXPECT().Blocked(fixtureMatch[*store.WatcherRun](row), true).Return(nil).Once()
@@ -200,7 +200,7 @@ func TestCIBinding(t *testing.T) {
 						v := c.Workflow
 						workflow = &v
 					}
-					f.db.EXPECT().UpsertRequiredCheckFailure("o/r", 12, mock.MatchedBy(func(v store.RequiredCheckFailure) bool {
+					f.db.EXPECT().UpsertRequiredCheckFailure(fixtureRunID, mock.MatchedBy(func(v store.RequiredCheckFailure) bool {
 						return v.FailureKey == c.FailureKey(f.s.reality.HeadSHA) && v.PRNumber == 45 && v.HeadSHA == f.s.reality.HeadSHA && v.CheckName == c.Name && v.CheckURL == c.URL && v.CheckState == c.State && v.CheckBucket == c.Bucket && reflect.DeepEqual(v.Evidence, ev) && ((v.WorkflowName == nil && workflow == nil) || (v.WorkflowName != nil && workflow != nil && *v.WorkflowName == *workflow))
 					})).Return(nil, nil).Once().NotBefore(prune)
 				}
@@ -419,17 +419,17 @@ func TestCIDecisions(t *testing.T) {
 			fix := pyjson.Equal(r.Get("classification"), "valid_must_fix")
 			if fix {
 				if tc == "fix_exhausted" {
-					f.db.EXPECT().BeginCIRemediation("o/r", 12, keys, "fix", 2).Return(nil, runtimeError("exhausted")).Once()
+					f.db.EXPECT().BeginCIRemediation(fixtureRunID, keys, "fix", 2).Return(nil, runtimeError("exhausted")).Once()
 					current := fixtureJSON(f.s.current).Copy()
 					current.Set("ci_fix_attempts", 2)
-					f.db.EXPECT().WatcherRun("o/r", 12).Return(fixtureAs[store.WatcherRun](current), nil).Once()
+					f.db.EXPECT().WatcherRun(fixtureRunID).Return(fixtureAs[store.WatcherRun](current), nil).Once()
 					want := f.blocked("Required CI engineering remediation reached its bounded limit (2/2)", metaCheck)
 					f.result(f.s.ciDecisions, want, true)
 					return
 				}
 				spent := fixtureJSON(f.s.current).Copy()
 				spent.Set("ci_fix_attempts", 1)
-				f.db.EXPECT().BeginCIRemediation("o/r", 12, keys, "fix", 2).Return(fixtureAs[store.WatcherRun](spent), nil).Once()
+				f.db.EXPECT().BeginCIRemediation(fixtureRunID, keys, "fix", 2).Return(fixtureAs[store.WatcherRun](spent), nil).Once()
 				if tc == "fix_no_dispatcher" {
 					f.s.handoffs = nil
 				}
@@ -439,7 +439,7 @@ func TestCIDecisions(t *testing.T) {
 				if tc == "handoff_cap" {
 					attempted.Set("handoff_attempts", 2)
 				}
-				f.db.EXPECT().RecordRequiredCheckHandoffAttempt("o/r", 12, key, false).Return(fixtureAs[store.CIFailure](attempted), nil).Once()
+				f.db.EXPECT().RecordRequiredCheckHandoffAttempt(fixtureRunID, key, false).Return(fixtureAs[store.CIFailure](attempted), nil).Once()
 			}
 			kind := "ci_classification"
 			method := "CIClassification"
@@ -484,7 +484,7 @@ func TestCIDecisions(t *testing.T) {
 				return
 			}
 			if !fix && !failed {
-				f.db.EXPECT().RecordRequiredCheckHandoffAttempt("o/r", 12, key, true).Return(fixtureAs[store.CIFailure](r), nil).Once()
+				f.db.EXPECT().RecordRequiredCheckHandoffAttempt(fixtureRunID, key, true).Return(fixtureAs[store.CIFailure](r), nil).Once()
 			}
 			status := "fixing"
 			if failed {
@@ -573,7 +573,7 @@ func TestCIRetry(t *testing.T) {
 				}
 			}
 			if o != nil && o.Target != nil && o.State != TransientUnavailable {
-				f.db.EXPECT().ClearCIRetryValidationUnavailable("o/r", 12, 45, f.s.reality.HeadSHA, target.RunID).Return(f.s.current, nil).Once()
+				f.db.EXPECT().ClearCIRetryValidationUnavailable(fixtureRunID, 45, f.s.reality.HeadSHA, target.RunID).Return(f.s.current, nil).Once()
 			}
 			if tc == "invalid" || tc == "no_observation" || tc == "invalid_no_target" {
 				want := f.blocked("Required CI retry target could not be verified for test (https://github.com/o/r/actions/runs/10/job/20); inspect the Actions run/repository/head association before re-enqueueing", nil)
@@ -594,7 +594,7 @@ func TestCIRetry(t *testing.T) {
 				if tc == "transient_refused" {
 					row.Set("status", "done")
 				}
-				write := f.db.EXPECT().RecordCIRetryValidationUnavailable("o/r", 12, mock.MatchedBy(func(v store.CIRetryUnavailable) bool {
+				write := f.db.EXPECT().RecordCIRetryValidationUnavailable(fixtureRunID, mock.MatchedBy(func(v store.CIRetryUnavailable) bool {
 					return v.PRNumber == 45 && v.HeadSHA == f.s.reality.HeadSHA && v.ActionsRunID == "10" && v.LastError == "token=[REDACTED]" && v.Maximum == 3 && v.ExpectedStatus == "pr_watching" && v.BlockReason == reason && fixtureJSON(v.Metadata).Get("pr_watcher") != nil
 				})).Return(store.CIRetryMutation{Run: fixtureAs[store.WatcherRun](row), Applied: tc != "transient_refused", EnteredBlocked: tc == "transient_blocked"}, nil).Once()
 				if tc == "transient_blocked" {
@@ -618,14 +618,14 @@ func TestCIRetry(t *testing.T) {
 			if tc == "spend_driver_error" {
 				spendErr = errors.New("driver")
 			}
-			spend := f.db.EXPECT().BeginCIRemediation("o/r", 12, keys, "retry", 1).Return(fixtureAs[store.WatcherRun](spent), spendErr).Once()
+			spend := f.db.EXPECT().BeginCIRemediation(fixtureRunID, keys, "retry", 1).Return(fixtureAs[store.WatcherRun](spent), spendErr).Once()
 			if tc == "spend_driver_error" {
 				_, _, e := f.s.ciDecisions()
 				require.ErrorIs(t, e, spendErr)
 				return
 			}
 			if tc == "exhausted" {
-				f.db.EXPECT().WatcherRun("o/r", 12).Return(fixtureAs[store.WatcherRun](spent), nil).Once().NotBefore(spend)
+				f.db.EXPECT().WatcherRun(fixtureRunID).Return(fixtureAs[store.WatcherRun](spent), nil).Once().NotBefore(spend)
 				want := f.blocked("Required CI external retry allowance is exhausted (1/1) for test (https://github.com/o/r/actions/runs/10/job/20)", nil)
 				f.result(f.s.ciDecisions, want, true)
 				return
@@ -660,17 +660,17 @@ func TestCIReconcileOrder(t *testing.T) {
 				f.s.reality.Mergeable = "CONFLICTING"
 			}
 			var order []string
-			f.db.EXPECT().MarkRequiredCheckFailuresObsolete("o/r", 12, 45, f.s.reality.HeadSHA).Run(func(string, int, int, string) { order = append(order, "obsolete") }).Return(nil, nil).Once()
+			f.db.EXPECT().MarkRequiredCheckFailuresObsolete(fixtureRunID, 45, f.s.reality.HeadSHA).Run(func(string, int, string) { order = append(order, "obsolete") }).Return(nil, nil).Once()
 			current := fixtureJSON(f.s.current).Copy()
 			current.Set("status", "pr_open")
-			f.db.EXPECT().PruneCIRetryValidationUnavailable("o/r", 12, mock.MatchedBy(func(v store.CIRetryPrune) bool { return v.ExpectedStatus == "pr_watching" })).Run(func(string, int, store.CIRetryPrune) { order = append(order, "prune") }).Return(store.CIRetryMutation{Run: fixtureAs[store.WatcherRun](current), Applied: true}, nil).Once()
-			f.db.EXPECT().UpsertRequiredCheckFailure("o/r", 12, mock.Anything).Run(func(string, int, store.RequiredCheckFailure) { order = append(order, "upsert") }).Return(nil, nil).Once()
+			f.db.EXPECT().PruneCIRetryValidationUnavailable(fixtureRunID, mock.MatchedBy(func(v store.CIRetryPrune) bool { return v.ExpectedStatus == "pr_watching" })).Run(func(string, store.CIRetryPrune) { order = append(order, "prune") }).Return(store.CIRetryMutation{Run: fixtureAs[store.WatcherRun](current), Applied: true}, nil).Once()
+			f.db.EXPECT().UpsertRequiredCheckFailure(fixtureRunID, mock.Anything).Run(func(string, store.RequiredCheckFailure) { order = append(order, "upsert") }).Return(nil, nil).Once()
 			if kind == "ci_classification" {
 				record := f.record(nil)
 				key := pyjson.Str(record.Get("failure_key"))
 				f.records(record)
-				f.db.EXPECT().RecordRequiredCheckHandoffAttempt("o/r", 12, key, false).Run(func(string, int, string, bool) { order = append(order, "attempt") }).Return(fixtureAs[store.CIFailure](pyjson.O("handoff_attempts", 1)), nil).Once()
-				f.db.EXPECT().RecordRequiredCheckHandoffAttempt("o/r", 12, key, true).Run(func(string, int, string, bool) { order = append(order, "delivered") }).Return(fixtureAs[store.CIFailure](record), nil).Once()
+				f.db.EXPECT().RecordRequiredCheckHandoffAttempt(fixtureRunID, key, false).Run(func(string, string, bool) { order = append(order, "attempt") }).Return(fixtureAs[store.CIFailure](pyjson.O("handoff_attempts", 1)), nil).Once()
+				f.db.EXPECT().RecordRequiredCheckHandoffAttempt(fixtureRunID, key, true).Run(func(string, string, bool) { order = append(order, "delivered") }).Return(fixtureAs[store.CIFailure](record), nil).Once()
 			}
 			claimed := f.claim()
 			method := "Conflict"
@@ -767,14 +767,14 @@ func TestCIRetryGroups(t *testing.T) {
 				}
 				f.v.EXPECT().ValidateCIRetry(mock.Anything, f.s.reality, c).Run(func(*store.WatcherRun, PRReality, RequiredCheck) { order = append(order, "validate:"+c.Name) }).Return(o, nil).Once()
 				if target != nil {
-					f.db.EXPECT().ClearCIRetryValidationUnavailable("o/r", 12, 45, f.s.reality.HeadSHA, target.RunID).Return(f.s.current, nil).Once()
+					f.db.EXPECT().ClearCIRetryValidationUnavailable(fixtureRunID, 45, f.s.reality.HeadSHA, target.RunID).Return(f.s.current, nil).Once()
 				}
 				if mode == "incomplete_group" && i == 0 {
 					continue
 				}
 				spent := fixtureJSON(f.s.current).Copy()
 				spent.Set("ci_retry_attempts", i+1)
-				spend := f.db.EXPECT().BeginCIRemediation("o/r", 12, []string{c.FailureKey(f.s.reality.HeadSHA)}, "retry", 1).Run(func(string, int, []string, string, int) { order = append(order, "spend:"+c.Name) }).Return(fixtureAs[store.WatcherRun](spent), nil).Once()
+				spend := f.db.EXPECT().BeginCIRemediation(fixtureRunID, []string{c.FailureKey(f.s.reality.HeadSHA)}, "retry", 1).Run(func(string, []string, string, int) { order = append(order, "spend:"+c.Name) }).Return(fixtureAs[store.WatcherRun](spent), nil).Once()
 				f.retry.EXPECT().RetryCI(fixtureMatch[*store.WatcherRun](spent), c, *o).Run(func(*store.WatcherRun, RequiredCheck, ActionsJobObservation) { order = append(order, "rerun:"+c.Name) }).Return(true, nil).Once().NotBefore(spend)
 			}
 			want := f.transition("pr_watching", nil)
@@ -826,7 +826,7 @@ func TestCITransientRunIdentity(t *testing.T) {
 			o := &ActionsJobObservation{State: TransientUnavailable, Target: &ActionsJobRef{id, "20"}, Reason: "outage"}
 			f.v.EXPECT().ValidateCIRetry(fixtureMatch[*store.WatcherRun](f.s.current), f.s.reality, f.s.reality.RequiredChecks[0]).Return(o, nil).Once()
 			row := fixtureJSON(f.s.current).Copy()
-			f.db.EXPECT().RecordCIRetryValidationUnavailable("o/r", 12, mock.MatchedBy(func(v store.CIRetryUnavailable) bool {
+			f.db.EXPECT().RecordCIRetryValidationUnavailable(fixtureRunID, mock.MatchedBy(func(v store.CIRetryUnavailable) bool {
 				return v.ActionsRunID == id && v.ExpectedStatus == "pr_open" && v.Maximum == 3
 			})).Return(store.CIRetryMutation{Run: fixtureAs[store.WatcherRun](row), Applied: true}, nil).Once()
 			f.result(f.s.ciDecisions, row, true)
@@ -864,7 +864,7 @@ func TestCIHandoffMaximum(t *testing.T) {
 	keys := failureKeys(fixtureRows[store.CIFailure]([]*pyjson.Object{second, first}))
 	var attempts []*mock.Call
 	for i, key := range keys {
-		attempts = append(attempts, f.db.On("RecordRequiredCheckHandoffAttempt", "o/r", 12, key, false).Return(&store.CIFailure{HandoffAttempts: 2 - i}, nil).Once())
+		attempts = append(attempts, f.db.On("RecordRequiredCheckHandoffAttempt", fixtureRunID, key, false).Return(&store.CIFailure{HandoffAttempts: 2 - i}, nil).Once())
 	}
 	claimed := f.claim()
 	f.db.ExpectedCalls[len(f.db.ExpectedCalls)-1].NotBefore(attempts[0], attempts[1])

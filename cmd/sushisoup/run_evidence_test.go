@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"github.com/uuta/sushisoup/internal/store"
 )
 
 type rejectEvidenceNetwork struct{ t *testing.T }
@@ -32,7 +33,8 @@ func TestRunEvidenceOffline(t *testing.T) {
 	t.Cleanup(func() { http.DefaultTransport = previous })
 	db := newMockevidenceStore(t)
 	raw := json.RawMessage(`{"repository":"o/r","issue_number":1,"generations":[{"issue_snapshot":null,"planning_events":[{"kind":"planning_competition","payload":{"final_action":"handoff_engineer"}}],"submitted_head_sha":"submitted","merged_head_sha":"merged","window_closed":false}]}`)
-	db.EXPECT().RunEvidence(mock.Anything, "o/r", 1).Return(raw, nil).Once()
+	db.EXPECT().ResolveRun(mock.Anything, "", "o/r", 1).Return(store.LauncherRun{ID: "selected-run"}, nil).Once()
+	db.EXPECT().RunEvidence(mock.Anything, "selected-run").Return(raw, nil).Once()
 	db.EXPECT().Close().Once()
 	var out, errout bytes.Buffer
 	code := runEvidence([]string{"--repo", "o/r", "--issue", "1"}, &out, &errout, func() (openEvidenceStore, bool) {
@@ -54,4 +56,40 @@ func TestRunEvidenceArgumentsAndErrors(t *testing.T) {
 		return func(context.Context) (evidenceStore, error) { return nil, errors.New("credential") }, true
 	}))
 	require.NotContains(t, out.String(), "credential")
+}
+
+func TestRunEvidenceSelector(t *testing.T) {
+	a := store.LauncherRun{ID: "11111111-1111-4111-8111-111111111111", Parent: "main", Branch: "feat/1", Run: store.Run{Status: "blocked"}}
+	b := store.LauncherRun{ID: "22222222-2222-4222-8222-222222222222", Parent: "develop", Branch: "feat/1-22222222", Run: store.Run{Status: "done"}}
+	for _, tc := range []struct {
+		id  string
+		err error
+	}{
+		{"", store.AmbiguousRuns("o/r", 1, []store.LauncherRun{a, b})},
+		{a.ID, errors.New("the supplied run does not belong to the supplied issue")},
+		{b.ID, nil},
+	} {
+		db := newMockevidenceStore(t)
+		db.EXPECT().ResolveRun(mock.Anything, tc.id, "o/r", 1).Return(b, tc.err).Once()
+		db.EXPECT().Close().Once()
+		args := []string{"--repo", "o/r", "--issue", "1"}
+		if tc.id != "" {
+			args = append(args, "--run", tc.id)
+		}
+		if tc.err == nil {
+			db.EXPECT().RunEvidence(mock.Anything, b.ID).Return(json.RawMessage(`{"generations":[]}`), nil).Once()
+		}
+		var out, errout bytes.Buffer
+		code := runEvidence(args, &out, &errout, func() (openEvidenceStore, bool) {
+			return func(context.Context) (evidenceStore, error) { return db, nil }, true
+		})
+		if tc.err == nil {
+			require.Zero(t, code, errout.String())
+			require.JSONEq(t, `{"generations":[]}`, out.String())
+		} else {
+			require.Equal(t, 1, code)
+			require.Contains(t, errout.String(), tc.err.Error())
+			require.Empty(t, out.String())
+		}
+	}
 }

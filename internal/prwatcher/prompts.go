@@ -44,15 +44,15 @@ func (b PromptBuilder) binary() (string, error) {
 	return pathutil.Pathlib(strings.TrimSuffix(h, "/") + "/.local/share/sushisoup/bin/sushisoup"), nil
 }
 func markPROpenCommand(binary string, run *store.WatcherRun, r PRReality) string {
-	return pyshlex.Quote(binary) + " mark-pr-open --repo " + run.Repository + " --issue " + strconv.Itoa(run.Issue) + " --pr " + r.PRNumber
+	return pyshlex.Quote(binary) + " mark-pr-open --run " + pyshlex.Quote(run.RunID) + " --pr " + r.PRNumber
 }
 
 func recordResolutionCommand(binary string, run *store.WatcherRun, key string) string {
-	return pyshlex.Quote(binary) + " record-review-comment-resolution --repo " + run.Repository + " --issue " + strconv.Itoa(run.Issue) + " --comment-key=" + pyshlex.Quote(key) + " " +
+	return pyshlex.Quote(binary) + " record-review-comment-resolution --run " + pyshlex.Quote(run.RunID) + " --comment-key=" + pyshlex.Quote(key) + " " +
 		"--resolution-status <unresolved|addressed|rejected|needs_user_judgment> --pm-decision <verdict> [--commit-sha <sha>] --verification-summary <text> [--verification-ref <durable-ref>] [--github-reply-id <id>] [--user-question <question>]"
 }
 func recordCIClassificationCommand(binary string, run *store.WatcherRun, key string) string {
-	return pyshlex.Quote(binary) + " record-ci-failure-classification --repo " + pyshlex.Quote(run.Repository) + " --issue " + strconv.Itoa(run.Issue) + " --failure-key " + pyshlex.Quote(key) + " " +
+	return pyshlex.Quote(binary) + " record-ci-failure-classification --run " + pyshlex.Quote(run.RunID) + " --failure-key " + pyshlex.Quote(key) + " " +
 		"--classification <valid_must_fix|retryable_external|needs_user_judgment|obsolete> --summary <factual-summary> --evidence-ref <durable-ref> [--user-action <exact-action>]"
 }
 

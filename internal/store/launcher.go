@@ -92,15 +92,6 @@ func (s *Store) ListActive(ctx context.Context) ([]LauncherRun, error) {
 	}
 	return out, rows.Err()
 }
-func (s *Store) GetLauncherRun(ctx context.Context, repo string, issue int) (LauncherRun, error) {
-	if e := validRepository(repo); e != nil {
-		return LauncherRun{}, e
-	}
-	if issue <= 0 {
-		return LauncherRun{}, errors.New("github_issue_number must be a positive integer")
-	}
-	return scanLauncher(s.conn.QueryRow(ctx, "SELECT "+launcherColumns+" FROM agent_runs WHERE repository_full_name=$1 AND github_issue_number=$2", repo, issue))
-}
 func UUID() (string, error) {
 	var b [16]byte
 	if _, e := rand.Read(b[:]); e != nil {
@@ -148,14 +139,14 @@ func insertLauncherRun(ctx context.Context, db reviewDB, r LauncherRun) (Launche
 	metadata := maps.Clone(r.Metadata)
 	metadata["ready_label_event"] = r.ReadyEvent
 	run, err := scanLauncher(db.QueryRow(ctx, insertLauncherSQL, pgx.NamedArgs{
-		"repo": r.Repo, "issue": r.Issue, "parent": r.Parent, "branch": r.Branch,
+		"id": r.ID, "repo": r.Repo, "issue": r.Issue, "parent": r.Parent, "branch": r.Branch,
 		"status": r.Status, "runner": r.Runner, "machine": r.Machine, "locked_by": r.LockedBy,
 		"lease_until": r.Lease, "worktree": r.Worktree, "window": r.Window, "metadata": metadata,
 	}))
 	if errors.Is(err, pgx.ErrNoRows) {
 		// A separate statement sees the winner even when INSERT waited for an
 		// uncommitted row at the unique key.
-		existing, err := scanLauncher(db.QueryRow(ctx, "SELECT "+launcherColumns+" FROM agent_runs WHERE repository_full_name=$1 AND github_issue_number=$2", r.Repo, r.Issue))
+		existing, err := scanLauncher(db.QueryRow(ctx, "SELECT "+launcherColumns+" FROM agent_runs WHERE repository_full_name=$1 AND github_issue_number=$2 AND parent_branch=$3", r.Repo, r.Issue, r.Parent))
 		if err != nil {
 			return LauncherRun{}, err
 		}
@@ -166,25 +157,64 @@ func insertLauncherRun(ctx context.Context, db reviewDB, r LauncherRun) (Launche
 
 func (s *Store) AcquireClaim(ctx context.Context, r LauncherRun) (LauncherRun, error) {
 	r.Status = "claimed"
-	return insertLauncherRun(ctx, s.conn, r)
+	return s.admitRun(ctx, r, nil)
 }
 
-func (s *Store) EnqueueRun(ctx context.Context, r LauncherRun) (LauncherRun, error) {
+func (s *Store) EnqueueRun(ctx context.Context, r LauncherRun, validate func(LauncherRun) error) (LauncherRun, error) {
 	r.Status, r.LockedBy, r.Lease = "ready", nil, nil
+	return s.admitRun(ctx, r, validate)
+}
+
+func (s *Store) admitRun(ctx context.Context, r LauncherRun, validate func(LauncherRun) error) (LauncherRun, error) {
 	tx, err := s.conn.Begin(ctx)
 	if err != nil {
 		return LauncherRun{}, err
 	}
 	defer tx.Rollback(ctx)
+	if err := lockIssue(ctx, tx, r.Repo, r.Issue); err != nil {
+		return LauncherRun{}, err
+	}
+	siblings, err := listIssueRuns(ctx, tx, r.Repo, r.Issue)
+	if err != nil {
+		return LauncherRun{}, err
+	}
+	for _, sibling := range siblings {
+		if r.Status == "claimed" || sibling.Parent == r.Parent {
+			return LauncherRun{}, &ExistingRunError{Run: sibling}
+		}
+	}
+	r.ID, err = UUID()
+	if err != nil {
+		return LauncherRun{}, err
+	}
+	for _, sibling := range siblings {
+		if sibling.Branch == r.Branch || sibling.Worktree == r.Worktree {
+			suffix := "-" + r.ID[:8]
+			r.Branch += suffix
+			r.Worktree += suffix
+			break
+		}
+	}
+	if validate != nil {
+		if err := validate(r); err != nil {
+			return LauncherRun{}, err
+		}
+	}
 	run, err := insertLauncherRun(ctx, tx, r)
 	if err != nil {
 		return LauncherRun{}, err
 	}
-	err = appendTypedRunEvent(ctx, tx, run.ID, RunEventEnqueued, runEventKinds[RunEventEnqueued], run.Generation(), struct{}{})
-	if err != nil {
-		return LauncherRun{}, err
+	if r.Status == "ready" {
+		if err := appendTypedRunEvent(ctx, tx, run.ID, RunEventEnqueued, runEventKinds[RunEventEnqueued], run.Generation(), struct{}{}); err != nil {
+			return LauncherRun{}, err
+		}
 	}
 	return run, tx.Commit(ctx)
+}
+
+func lockIssue(ctx context.Context, db reviewDB, repo string, issue int) error {
+	_, err := db.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", fmt.Sprintf("%s#%d", repo, issue))
+	return err
 }
 
 func (s *Store) ClaimReady(ctx context.Context, r LauncherRun, now time.Time) (LauncherRun, error) {

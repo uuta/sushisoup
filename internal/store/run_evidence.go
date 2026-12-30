@@ -7,9 +7,9 @@ import (
 
 // RunEvidence performs one local, consistent read. No provider or GitHub client
 // participates. Unavailable historical evidence stays null or empty.
-func (s *Store) RunEvidence(ctx context.Context, repo string, issue int) (json.RawMessage, error) {
+func (s *Store) RunEvidence(ctx context.Context, runID string) (json.RawMessage, error) {
 	var raw []byte
-	err := s.conn.QueryRow(ctx, runEvidenceSQL, repo, issue).Scan(&raw)
+	err := s.conn.QueryRow(ctx, runEvidenceSQL, runID).Scan(&raw)
 	return json.RawMessage(raw), err
 }
 
@@ -17,7 +17,7 @@ const runEvidenceSQL = `WITH work AS (
     SELECT w.*,a.metadata->>'orchestration_generation' AS current_generation,
         COALESCE(a.metadata #> '{pr_watcher,review_comments}','{}'::jsonb) AS watcher_reconciliation
     FROM work_records w LEFT JOIN agent_runs a ON a.run_id=w.agent_run_id
-    WHERE w.repository=$1 AND w.issue_number=$2
+    WHERE w.agent_run_id=$1
 ), generations AS (
     SELECT w.id,s.run_generation FROM work w JOIN issue_snapshots s ON s.work_record_id=w.id
     UNION SELECT w.id,p.run_generation FROM work w JOIN pm_step_executions p ON p.agent_run_id=w.agent_run_id
@@ -86,16 +86,16 @@ SELECT w.id,w.run_generation,jsonb_build_object(
 LEFT JOIN LATERAL (SELECT c.* FROM engineer_submissions c WHERE c.agent_run_id=w.agent_run_id AND c.run_generation=w.run_generation ORDER BY c.submitted_at DESC,c.submission_id DESC LIMIT 1) candidate ON true
 LEFT JOIN LATERAL (SELECT p.input FROM pm_step_executions p WHERE p.agent_run_id=w.agent_run_id AND p.run_generation=w.run_generation ORDER BY p.enqueued_at DESC,p.step_execution_id DESC LIMIT 1) pm ON true
 )
-SELECT jsonb_build_object('repository',$1::text,'issue_number',$2::integer,
+SELECT jsonb_build_object('repository',a.repository_full_name,'issue_number',a.github_issue_number,
  'engineer_sessions',COALESCE((SELECT jsonb_agg(jsonb_build_object(
   'engine',e.payload->'engine','session_id',e.payload->'session_id',
   'step_execution_id',e.payload->'step_execution_id','recorded_at',e.recorded_at)
   ORDER BY e.recorded_at,e.event_id)
   FROM run_events e JOIN agent_runs a ON a.run_id=e.agent_run_id
-  WHERE a.repository_full_name=$1 AND a.github_issue_number=$2 AND e.kind='engineer_session_observed'),'[]'::jsonb),
+  WHERE a.run_id=$1 AND e.kind='engineer_session_observed'),'[]'::jsonb),
  'generations',COALESCE(
     (SELECT jsonb_agg(document ORDER BY id,run_generation) FROM documents),
     jsonb_build_array(jsonb_build_object('work_record_id',NULL,'run_generation',NULL,'issue_snapshot',NULL,'issue_snapshot_hash',NULL,
     'base_sha',NULL,'submitted_head_sha',NULL,'merged_head_sha',NULL,'merge_record',NULL,'findings_by_lens','{}'::jsonb,'review_calls','[]'::jsonb,'local_review_events','[]'::jsonb,'planning_events','[]'::jsonb,
     'watcher_findings','[]'::jsonb,'watcher_reconciliation','{}'::jsonb,'pm_watcher_disagreements','[]'::jsonb,'token_totals',jsonb_build_object('by_source','[]'::jsonb,'by_engine_model','[]'::jsonb),
-    'escape_observations','[]'::jsonb,'follow_up','[]'::jsonb,'window_closed',false))))`
+    'escape_observations','[]'::jsonb,'follow_up','[]'::jsonb,'window_closed',false)))) FROM agent_runs a WHERE a.run_id=$1`

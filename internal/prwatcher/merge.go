@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -303,7 +304,9 @@ func ReconcileMerges(db Store, repos map[string]config.Repository, observer Merg
 	for repo, runs := range eligible {
 		numbers := make([]int, 0, len(runs))
 		for _, run := range runs {
-			numbers = append(numbers, run.Issue)
+			if !slices.Contains(numbers, run.Issue) {
+				numbers = append(numbers, run.Issue)
+			}
 		}
 		states, err := observer.IssueStates(repo, numbers)
 		if err != nil {

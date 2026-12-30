@@ -5,13 +5,15 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"github.com/uuta/sushisoup/internal/store"
 	"io"
 	"strings"
 	"time"
 )
 
 type evidenceStore interface {
-	RunEvidence(context.Context, string, int) (json.RawMessage, error)
+	ResolveRun(context.Context, string, string, int) (store.LauncherRun, error)
+	RunEvidence(context.Context, string) (json.RawMessage, error)
 	Close()
 }
 
@@ -20,6 +22,7 @@ type openEvidenceStore func(context.Context) (evidenceStore, error)
 func runEvidence(args []string, out, errout io.Writer, setup func() (openEvidenceStore, bool)) int {
 	f := flag.NewFlagSet("run-evidence", flag.ContinueOnError)
 	f.SetOutput(errout)
+	runID := f.String("run", "", "run UUID")
 	repo := f.String("repo", "", "owner/name")
 	issue := f.Int("issue", 0, "issue number")
 	if err := f.Parse(args); err != nil {
@@ -29,8 +32,9 @@ func runEvidence(args []string, out, errout io.Writer, setup func() (openEvidenc
 		return 2
 	}
 	parts := strings.Split(*repo, "/")
-	if f.NArg() != 0 || len(parts) != 2 || parts[0] == "" || parts[1] == "" || strings.ContainsAny(*repo, " \t\r\n") || *issue <= 0 {
-		fmt.Fprintln(errout, "run-evidence requires --repo owner/name --issue <positive integer>")
+	validRepo := len(parts) == 2 && parts[0] != "" && parts[1] != "" && !strings.ContainsAny(*repo, " \t\r\n")
+	if f.NArg() != 0 || (*runID == "" && (!validRepo || *issue <= 0)) {
+		fmt.Fprintln(errout, "run-evidence requires --run or --repo owner/name --issue <positive integer>")
 		return 2
 	}
 	open, ok := setup()
@@ -45,7 +49,12 @@ func runEvidence(args []string, out, errout io.Writer, setup func() (openEvidenc
 		return 1
 	}
 	defer db.Close()
-	raw, err := db.RunEvidence(ctx, *repo, *issue)
+	selected, err := db.ResolveRun(ctx, *runID, *repo, *issue)
+	if err != nil {
+		fmt.Fprintf(errout, "run-evidence: %v\n", err)
+		return 1
+	}
+	raw, err := db.RunEvidence(ctx, selected.ID)
 	if err == nil {
 		err = json.NewEncoder(out).Encode(raw)
 	}

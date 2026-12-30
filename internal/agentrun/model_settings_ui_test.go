@@ -249,7 +249,7 @@ func TestModelSettingsBackNavigation(t *testing.T) {
 }
 
 func TestModelSettingsScreenFailure(t *testing.T) {
-	db := NewMockStore(t)
+	db := newSelectedStore(t)
 	db.EXPECT().ModelSettings(mock.Anything, "show", []string(nil)).Return(fixtureModelSettings(t, modelSnapshot("", nil)), nil).Once()
 	require.ErrorContains(t, editModelSettings(t.Context(), db, fixtureModelList, nil, func(ModelSettingsPrompt) (int, error) { return 0, io.ErrUnexpectedEOF }), "unexpected EOF")
 }
@@ -304,7 +304,7 @@ func TestModelSettingsPickerSmallListsFit(t *testing.T) {
 }
 
 func TestModelSettingsPickerLoadsOnceWithoutBlocking(t *testing.T) {
-	db := NewMockStore(t)
+	db := newSelectedStore(t)
 	db.EXPECT().ModelSettings(mock.Anything, "show", []string(nil)).Return(fixtureModelSettings(t, modelSnapshot("", nil)), nil).Times(3)
 	started := make(chan string, len(modelSettingsEngines))
 	release := make(chan struct{})
@@ -532,7 +532,7 @@ func TestModelSettingsPickerLongLabelsKeepOriginalValues(t *testing.T) {
 		{"slug":%q,"visibility":"list","supported_reasoning_levels":[{"effort":%q}]}
 	]}`, prefix+"other", model, effort)
 
-	db := NewMockStore(t)
+	db := newSelectedStore(t)
 	db.EXPECT().ModelSettings(mock.Anything, "show", []string(nil)).Return(fixtureModelSettings(t, modelSnapshot("", nil)), nil).Times(3)
 	db.EXPECT().SetVerifiedModel(mock.Anything, "engineer", "codex", model, effort).Return(nil).Once()
 	fetch := func(_ context.Context, engine string) ([]byte, error) {

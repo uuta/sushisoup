@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"testing"
 	"time"
 
@@ -153,6 +154,7 @@ func TestOnce(t *testing.T) {
 				unlock := s.EXPECT().Unlock(ctx, candidate).Return(unlockErr).Once()
 				unlock.NotBefore(get)
 				if getErr == nil && !skip {
+					s.EXPECT().ProjectorIssueRuns(ctx, current).Return([]store.Run{current}, nil).Once().NotBefore(get)
 					readCode := 0
 					if name == "read-failure" {
 						readCode = 1
@@ -222,6 +224,7 @@ func TestOnceCounts(t *testing.T) {
 		if i == 2 {
 			continue
 		}
+		s.EXPECT().ProjectorIssueRuns(ctx, fresh).Return([]store.Run{fresh}, nil).Once()
 		g.EXPECT().Run([]string{"issue", "view", fmt.Sprint(r.Issue), "--repo", "o/r", "--json", "labels"}).Return(gh.Result{Out: `{"labels":[{"name":"status:in-progress"}]}`, Code: i}).Once()
 		if i == 0 {
 			s.EXPECT().Reconciled(ctx, r).Return(nil).Once()
@@ -257,6 +260,50 @@ func TestDue(t *testing.T) {
 			r.Metadata["orchestration_generation"] = "g"
 			p["attention"] = map[string]any{"attention:review": true}
 			require.True(t, due(r, now))
+		})
+	}
+}
+
+func TestProjectSiblingRuns(t *testing.T) {
+	for _, tc := range []struct {
+		first, second string
+		add, remove   []string
+	}{
+		{"blocked", "pr_watching", []string{"attention:ci-failed", "attention:review", "status:blocked"}, []string{"status:ready-to-merge"}},
+		{"ready_to_merge", "reviewing", []string{"attention:ci-failed", "status:in-progress"}, []string{"status:ready-to-merge"}},
+		{"done", "pr_open", []string{"attention:review", "status:pr-open"}, []string{"status:ready-to-merge"}},
+		{"done", "cancelled", nil, []string{"status:ready-to-merge"}},
+	} {
+		t.Run(tc.first+"/"+tc.second, func(t *testing.T) {
+			ctx := t.Context()
+			db, github := NewMockStore(t), NewMockGitHub(t)
+			id := store.Identity{Runner: "r", Machine: "m"}
+			makeRun := func(runID, status, label string) store.Run {
+				return store.Run{RunID: runID, Repo: "o/r", Issue: 1, Status: status, Runner: id.Runner, Machine: id.Machine, PR: new(7),
+					Metadata: map[string]any{store.ProjectionKey: map[string]any{"attention": map[string]any{label: true}}}}
+			}
+			a := makeRun("a", tc.first, "attention:ci-failed")
+			b := makeRun("b", tc.second, "attention:review")
+			db.EXPECT().List(ctx, []string{"o/r"}, (*int)(nil), 1).Return([]store.Run{a}, nil).Once()
+			lock := db.EXPECT().Lock(ctx, a).Return(nil).Once()
+			read := db.EXPECT().Get(ctx, a).Return(a, nil).Once().NotBefore(lock)
+			siblings := db.EXPECT().ProjectorIssueRuns(ctx, a).Return([]store.Run{a, b}, nil).Once().NotBefore(read)
+			labels := github.EXPECT().Run([]string{"issue", "view", "1", "--repo", "o/r", "--json", "labels"}).
+				Return(gh.Result{Out: `{"labels":[{"name":"status:ready-to-merge"},{"name":"type:bug"}]}`}).Once().NotBefore(siblings)
+			args := []string{"issue", "edit", "1", "--repo", "o/r"}
+			for _, label := range tc.add {
+				args = append(args, "--add-label", label)
+			}
+			for _, label := range tc.remove {
+				args = append(args, "--remove-label", label)
+			}
+			edited := github.EXPECT().Run(args).Return(gh.Result{}).Once().NotBefore(labels)
+			saved := db.EXPECT().Reconciled(ctx, a).Return(nil).Once().NotBefore(edited)
+			db.EXPECT().Unlock(ctx, a).Return(nil).Once().NotBefore(saved)
+			ok, failed, err := Once(ctx, db, id, github, time.Now, []string{"o/r"}, nil, 1, io.Discard)
+			require.NoError(t, err)
+			require.Equal(t, 1, ok)
+			require.Zero(t, failed)
 		})
 	}
 }

@@ -44,7 +44,7 @@ func TestMergeRecordsCompletion(t *testing.T) {
 				require.Len(t, listed, 1)
 				require.Equal(t, true, listed[0].HasWorkRecord)
 				if !external {
-					projection, applied, err := s.RecordIssueLabelProjectionObservation("o/r", 1, "pr_watching", 7, "1", "2026-11-07", *fixtureAs[IssueLabelProjection](pyjson.O()))
+					projection, applied, err := s.RecordIssueLabelProjectionObservation(testRunID(s, "o/r", 1), "pr_watching", 7, "1", "2026-11-07", *fixtureAs[IssueLabelProjection](pyjson.O()))
 					require.NoError(t, err)
 					require.True(t, applied)
 					require.Equal(t, true, fixtureJSON(projection).Get("has_work_record"))
@@ -54,7 +54,7 @@ func TestMergeRecordsCompletion(t *testing.T) {
 					if external {
 						return s.CompleteObservedMerge(fixtureAs[WatcherRun](observed), 7, fixtureAs[MergeObservation](f))
 					}
-					return s.MarkDone("o/r", 1, fixtureAs[WatcherMetadata](pyjson.O("merge_record", f)), []string{"pr_watching"})
+					return s.MarkDone(testRunID(s, "o/r", 1), fixtureAs[WatcherMetadata](pyjson.O("merge_record", f)), []string{"pr_watching"})
 				}
 				_, err = complete(pyjson.O())
 				require.Error(t, err)
@@ -124,7 +124,7 @@ func TestMergeCompletionRollback(t *testing.T) {
 	watcherExec(t, s, `INSERT INTO work_records(producer,repository,issue_number,agent_run_id) SELECT 'sushisoup',repository_full_name,github_issue_number,run_id FROM agent_runs`)
 	watcherExec(t, s, `CREATE FUNCTION reject_test_done() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test done failure'; END $$;
  CREATE TRIGGER reject_test_done BEFORE UPDATE ON agent_runs FOR EACH ROW WHEN (NEW.status='done') EXECUTE FUNCTION reject_test_done()`)
-	_, err := s.MarkDone("o/r", 1, fixtureAs[WatcherMetadata](pyjson.O("merge_record", savedMergeFacts("merge"))), []string{"pr_watching"})
+	_, err := s.MarkDone(testRunID(s, "o/r", 1), fixtureAs[WatcherMetadata](pyjson.O("merge_record", savedMergeFacts("merge"))), []string{"pr_watching"})
 	require.ErrorContains(t, err, "test done failure")
 	var count int
 	require.NoError(t, s.conn.QueryRow(context.Background(), `SELECT count(*) FROM merge_records`).Scan(&count))
@@ -136,6 +136,6 @@ func TestMergeCompletionRollback(t *testing.T) {
 	}
 	require.Equal(t, "pr_watching", watcherRun(t, s).Get("status"))
 	watcherExec(t, s, `DROP TRIGGER reject_test_done ON agent_runs`)
-	_, err = s.MarkDone("o/r", 1, fixtureAs[WatcherMetadata](pyjson.O("merge_record", savedMergeFacts("merge"))), []string{"pr_watching"})
+	_, err = s.MarkDone(testRunID(s, "o/r", 1), fixtureAs[WatcherMetadata](pyjson.O("merge_record", savedMergeFacts("merge"))), []string{"pr_watching"})
 	require.NoError(t, err)
 }

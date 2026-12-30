@@ -87,7 +87,7 @@ func TestLandingBothPaths(t *testing.T) {
 					r.MergeFacts = fixtureAs[store.MergeObservation](landingFacts())
 					done := run.Copy()
 					done.Set("status", "done")
-					db.EXPECT().MarkDone("o/r", 12, mock.Anything, []string{"pr_watching"}).Run(func(_ string, _ int, mdTyped *store.WatcherMetadata, _ []string) {
+					db.EXPECT().MarkDone(fixtureRunID, mock.Anything, []string{"pr_watching"}).Run(func(_ string, mdTyped *store.WatcherMetadata, _ []string) {
 						md := fixtureJSON(mdTyped)
 						facts = objectOrEmpty(md.Get("merge_record"))
 					}).Return(fixtureAs[store.WatcherRun](done), nil).Once()
@@ -128,7 +128,7 @@ func TestMergeFactsRetry(t *testing.T) {
 	expect(g, args, 0, jsonText(t, fixtures[args[4]]), "")
 	done := run.Copy()
 	done.Set("status", "done")
-	db.EXPECT().MarkDone("o/r", 12, mock.Anything, []string{"pr_watching"}).Return(fixtureAs[store.WatcherRun](done), nil).Once()
+	db.EXPECT().MarkDone(fixtureRunID, mock.Anything, []string{"pr_watching"}).Return(fixtureAs[store.WatcherRun](done), nil).Once()
 	n.EXPECT().Done(fixtureMatch[*store.WatcherRun](run)).Return(true, nil).Once()
 	row, _, err = s.merged()
 	require.NoError(t, err)
@@ -210,7 +210,7 @@ func TestPassPendingContractCommentOnMergedPR(t *testing.T) {
 			}
 			db.EXPECT().ListPRWatchRuns().Return(fixtureRows[store.WatcherRun]([]*pyjson.Object{run}), nil).Once()
 			fetch.EXPECT().FetchPRReality("o/r", 45, 4).Return(r, nil).Once()
-			db.EXPECT().RecordIssueLabelProjectionObservation("o/r", 12, "pr_watching", 45, "feat/12", mock.Anything, mock.Anything).Return(fixtureAs[store.WatcherRun](run), true, nil).Once()
+			db.EXPECT().RecordIssueLabelProjectionObservation(fixtureRunID, "pr_watching", 45, "feat/12", mock.Anything, mock.Anything).Return(fixtureAs[store.WatcherRun](run), true, nil).Once()
 			sent := n.EXPECT().ContractReset(fixtureMatch[*store.WatcherRun](run), contractResetMessage).Return(nil).Once()
 			ack := run.Copy()
 			md := objectOrEmpty(run.Get("metadata")).Copy()
@@ -224,7 +224,7 @@ func TestPassPendingContractCommentOnMergedPR(t *testing.T) {
 				expect(g, []string{"gh", "api", "--method", "GET", "repos/o/r/commits/" + landedTip}, 0, jsonText(t, fixtures["repos/o/r/commits/"+landedTip]), "")
 				want = ack.Copy()
 				want.Set("status", "done")
-				written := db.EXPECT().MarkDone("o/r", 12, mock.Anything, []string{"pr_watching"}).Run(func(_ string, _ int, mdTyped *store.WatcherMetadata, _ []string) {
+				written := db.EXPECT().MarkDone(fixtureRunID, mock.Anything, []string{"pr_watching"}).Run(func(_ string, mdTyped *store.WatcherMetadata, _ []string) {
 					md := fixtureJSON(mdTyped)
 					facts := objectOrEmpty(md.Get("merge_record"))
 					require.Equal(t, "merge", facts.Get("merge_method"))

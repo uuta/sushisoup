@@ -341,6 +341,74 @@ func (_c *MockStore_Lock_Call) RunAndReturn(run func(context1 context.Context, r
 	return _c
 }
 
+// ProjectorIssueRuns provides a mock function for the type MockStore
+func (_mock *MockStore) ProjectorIssueRuns(context1 context.Context, run store.Run) ([]store.Run, error) {
+	ret := _mock.Called(context1, run)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ProjectorIssueRuns")
+	}
+
+	var r0 []store.Run
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, store.Run) ([]store.Run, error)); ok {
+		return returnFunc(context1, run)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, store.Run) []store.Run); ok {
+		r0 = returnFunc(context1, run)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]store.Run)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, store.Run) error); ok {
+		r1 = returnFunc(context1, run)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockStore_ProjectorIssueRuns_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ProjectorIssueRuns'
+type MockStore_ProjectorIssueRuns_Call struct {
+	*mock.Call
+}
+
+// ProjectorIssueRuns is a helper method to define mock.On call
+//   - context1 context.Context
+//   - run store.Run
+func (_e *MockStore_Expecter) ProjectorIssueRuns(context1 any, run any) *MockStore_ProjectorIssueRuns_Call {
+	return &MockStore_ProjectorIssueRuns_Call{Call: _e.mock.On("ProjectorIssueRuns", context1, run)}
+}
+
+func (_c *MockStore_ProjectorIssueRuns_Call) Run(run func(context1 context.Context, run store.Run)) *MockStore_ProjectorIssueRuns_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 store.Run
+		if args[1] != nil {
+			arg1 = args[1].(store.Run)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockStore_ProjectorIssueRuns_Call) Return(runs []store.Run, err error) *MockStore_ProjectorIssueRuns_Call {
+	_c.Call.Return(runs, err)
+	return _c
+}
+
+func (_c *MockStore_ProjectorIssueRuns_Call) RunAndReturn(run func(context1 context.Context, run store.Run) ([]store.Run, error)) *MockStore_ProjectorIssueRuns_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Reconciled provides a mock function for the type MockStore
 func (_mock *MockStore) Reconciled(context1 context.Context, run store.Run) error {
 	ret := _mock.Called(context1, run)

@@ -4,16 +4,16 @@ const supersededGeneration = "superseded_generation"
 
 const launcherColumns = `repository_full_name,github_issue_number,status,runner_id,machine_id,pr_number,metadata,parent_branch,branch_name,locked_by,lease_until,worktree_basename,tmux_window,run_id::text`
 
-// A first claim and a command enqueue compete on the same unique issue key.
+// Admission serializes name reservation per issue. The unique key protects each base.
 var insertLauncherSQL = `
  INSERT INTO agent_runs (
-   repository_full_name, github_issue_number, parent_branch, branch_name,
+   run_id, repository_full_name, github_issue_number, parent_branch, branch_name,
    status, runner_id, machine_id, locked_by, lease_until, worktree_basename,
    tmux_window, review_result_relative_path, metadata
- ) VALUES (@repo, @issue, @parent, @branch, ` + transitionValue("NULL", "@status") + `,
+ ) VALUES (@id, @repo, @issue, @parent, @branch, ` + transitionValue("NULL", "@status") + `,
    @runner, @machine, @locked_by, @lease_until, @worktree, @window,
    'tmp/review-result.json', @metadata)
- ON CONFLICT (repository_full_name, github_issue_number) DO NOTHING
+ ON CONFLICT (repository_full_name, github_issue_number, parent_branch) DO NOTHING
  RETURNING ` + launcherColumns
 
 const enqueueEventSQL = `SELECT 1 FROM run_events e WHERE e.agent_run_id=agent_runs.run_id
@@ -23,10 +23,11 @@ const firstClaimSQL = `SELECT h.recorded_at FROM run_status_history h
  WHERE h.agent_run_id=agent_runs.run_id AND h.previous_status IS DISTINCT FROM h.new_status
  AND h.new_status='claimed' AND h.event_kind<>'baseline' ORDER BY h.history_id LIMIT 1`
 
-const launcherCandidateSQL = `SELECT ` + launcherColumns + `,
+const launcherCandidateColumns = launcherColumns + `,
  EXISTS (` + enqueueEventSQL + `),
- EXISTS (` + firstClaimSQL + `)
- FROM agent_runs WHERE repository_full_name=ANY($1) ORDER BY updated_at ASC`
+ EXISTS (` + firstClaimSQL + `)`
+
+const launcherCandidateSQL = "SELECT " + launcherCandidateColumns + " FROM agent_runs WHERE repository_full_name=ANY($1) ORDER BY updated_at ASC"
 
 var claimReadySQL = `
  WITH claimed AS (

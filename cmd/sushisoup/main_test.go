@@ -128,7 +128,7 @@ func TestResumeHelp(t *testing.T) {
 	run := isolatedRun(t)
 	var b bytes.Buffer
 	code := run([]string{"resume", "--help"}, &b, &b)
-	if code != 0 || !strings.Contains(b.String(), "sushisoup resume <owner/repo>#<issue> [--reset-fix-rounds] [--reason <text>]") {
+	if code != 0 || !strings.Contains(b.String(), "sushisoup resume {<owner/repo>#<issue>|--run ID} [--reset-fix-rounds] [--reason <text>]") {
 		t.Fatalf("exit=%d: %s", code, b.String())
 	}
 }
