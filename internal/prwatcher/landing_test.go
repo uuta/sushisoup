@@ -2,6 +2,9 @@ package prwatcher
 
 import (
 	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -9,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/uuta/sushisoup/internal/config"
 	"github.com/uuta/sushisoup/internal/gh"
+	"github.com/uuta/sushisoup/internal/prwatcher/cleanup"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/store"
 )
@@ -242,4 +246,68 @@ func TestPassPendingContractCommentOnMergedPR(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExternalMergeAndCleanupUseOnlyWorkPR(t *testing.T) {
+	root := t.TempDir()
+	repo := config.Repository{Enabled: true, WorkspaceRoot: root, DefaultBranch: "main", MainCheckoutPath: filepath.Join(root, "main")}
+	require.NoError(t, os.Mkdir(repo.MainCheckout(), 0755))
+	git := func(args ...string) string {
+		out, err := exec.Command("git", append([]string{"-C", repo.MainCheckout()}, args...)...).CombinedOutput()
+		require.NoError(t, err, string(out))
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-b", "main")
+	git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-m", "base")
+	tree := filepath.Join(root, ".worktrees", "run-external")
+	git("worktree", "add", "-b", "feat/run-external", tree)
+	head := git("rev-parse", "HEAD")
+	id := fixtureRunID(12)
+	run := mergeRun()
+	run.Set("status", "blocked")
+	run.Set("source_repository", "upstream/tool")
+	run.Set("has_work_record", true)
+	run.Set("worktree_basename", "run-external")
+	run.Set("branch_name", "feat/run-external")
+	pr := mergePull()
+	pr.Set("url", "https://api.github.com/repos/O/R/pulls/45")
+	pr.Set("merge_commit_sha", landedTip)
+	objectOrEmpty(pr.Get("head")).Set("sha", head)
+	objectOrEmpty(pr.Get("head")).Set("ref", "feat/run-external")
+	for _, key := range []string{"head", "base"} {
+		objectOrEmpty(pr.Get(key)).Set("repo", pyjson.O("full_name", "O/R"))
+	}
+	commit := pyjson.O("sha", landedTip, "parents", []any{pyjson.O("sha", landedBase), pyjson.O("sha", head)})
+	g := NewMockMergeGitHub(t)
+	for range 2 {
+		expectMergeRead(t, g, "repos/o/r/pulls/45", false, pr)
+		expectMergeRead(t, g, "repos/o/r/commits/"+landedTip, false, commit)
+	}
+	observer := &MergeClient{GitHub: g}
+	repos := map[string]config.Repository{"o/r": repo}
+	row := fixtureAs[store.WatcherRun](run)
+	done := *row
+	done.Status = "done"
+	done.Metadata.WorkspaceClose = &store.WorkspaceClose{State: "closed"}
+	db := NewMockStore(t)
+	db.EXPECT().ListMergeReconciliationRuns().Return([]*store.WatcherRun{row}, nil).Once()
+	db.EXPECT().CompleteObservedMerge(row, 45, mock.MatchedBy(func(facts *store.MergeObservation) bool {
+		return facts.Outcome == "merged" && facts.HeadSHA == head && facts.BaseBranch == "main"
+	})).Return(&done, nil).Once()
+	rows, err := ReconcileMerges(db, repos, observer, nil, &bytes.Buffer{})
+	require.NoError(t, err)
+	require.Equal(t, []*store.WatcherRun{&done}, rows)
+	require.Equal(t, id, done.RunID)
+	clean := NewMockCleanupStore(t)
+	clean.EXPECT().ListWorktreeCleanupRuns().Return(rows, nil).Once()
+	clean.EXPECT().CleanupFinishedWorktree(&done, mock.Anything).RunAndReturn(func(current *store.WatcherRun, prepare func(*store.WatcherRun) (store.WorktreeCleanup, func() store.WorktreeCleanup)) error {
+		_, action := prepare(current)
+		require.NotNil(t, action)
+		actual := action()
+		require.Equal(t, "removed", actual.Outcome, actual.Reason)
+		return nil
+	}).Once()
+	cleanup.SweepFinishedWorktrees(t.Context(), clean, repos, observer, &bytes.Buffer{}, nil)
+	require.NoDirExists(t, tree)
+	require.Len(t, g.Calls, 4, "both observations must use only the work PR and its landing commit")
 }

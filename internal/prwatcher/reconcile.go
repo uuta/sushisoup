@@ -64,6 +64,7 @@ type Notifier interface {
 // row; current follows fenced writes and refreshes. Later steps own metadata
 // and their review/CI partitions on this same state.
 type reconcileState struct {
+	noExternalChecks  bool
 	run, current      *store.WatcherRun
 	reality           PRReality
 	db                Store
@@ -121,7 +122,7 @@ func newReconcileState(run *store.WatcherRun, reality PRReality, db Store, h Han
 // reconcile remains unexported and unwired until Part 14. Append later steps
 // here in Python order; each step can also be driven independently by tests.
 func (s *reconcileState) reconcile() (*store.WatcherRun, error) {
-	steps := []func() (*store.WatcherRun, bool, error){s.structural, s.merged, s.receipts, s.foreignCommits, s.ciBinding, s.conflict, s.ciDecisions, s.reviewRefresh, s.reviewReconcile, s.threadHold, s.rejected, s.decisions}
+	steps := []func() (*store.WatcherRun, bool, error){s.structural, s.merged, s.checkExternalCI, s.receipts, s.foreignCommits, s.ciBinding, s.conflict, s.ciDecisions, s.reviewRefresh, s.reviewReconcile, s.threadHold, s.rejected, s.decisions}
 	for _, step := range steps {
 		row, stop, e := step()
 		if e != nil || stop {
@@ -130,6 +131,14 @@ func (s *reconcileState) reconcile() (*store.WatcherRun, error) {
 	}
 	return s.current, nil
 }
+func (s *reconcileState) checkExternalCI() (*store.WatcherRun, bool, error) {
+	if !s.noExternalChecks {
+		return nil, false, nil
+	}
+	row, err := s.blocked("No CI checks reported within 15 minutes of opening the work PR. Enable and run the fork's workflows, then resume this run.", nil)
+	return row, true, err
+}
+
 func (s *reconcileState) coordinates() (string, int) {
 	return s.run.Repository, s.run.Issue
 }

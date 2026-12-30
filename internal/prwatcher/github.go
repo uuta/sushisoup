@@ -460,36 +460,45 @@ func parseChecks(r Result) ([]any, error) {
 	return raw, nil
 }
 func (c *Client) FetchRequiredChecks(repo string, pr int, rollup any, head string) ([]RequiredCheck, error) {
+	checks, _, err := c.fetchRequiredChecks(repo, pr, rollup, head)
+	return checks, err
+}
+
+// Some gh failures share exit 1 with legitimate failing checks. Only a JSON
+// observation or the CLI's explicit no-checks response verifies the read.
+func (c *Client) fetchRequiredChecks(repo string, pr int, rollup any, head string) ([]RequiredCheck, bool, error) {
 	args := []string{"gh", "pr", "checks", strconv.Itoa(pr), "--repo", repo}
 	tail := []string{"--json", "name,state,link,bucket,workflow,description"}
 	r, e := c.GitHub.Run(append(append(append([]string{}, args...), "--required"), tail...))
 	if e != nil {
-		return nil, e
+		return nil, false, e
 	}
+	items, _ := rollup.([]any)
+	confirmedEmptyRollup := len(items) == 0
 	fallback := strings.Contains(pytext.Lower(r.Err), "no required checks reported")
 	var raw []any
 	if !fallback {
 		raw, e = parseChecks(r)
 		if e != nil {
-			return nil, e
+			return nil, false, e
 		}
 		fallback = len(raw) == 0
 	}
 	if fallback {
 		r, e = c.GitHub.Run(append(args, tail...))
 		if e != nil {
-			return nil, e
+			return nil, false, e
 		}
-		if strings.Contains(pytext.Lower(r.Err), "no checks reported") {
-			return []RequiredCheck{}, nil
+		if strings.HasPrefix(strings.TrimSpace(pytext.Lower(r.Err)), "no checks reported") {
+			return []RequiredCheck{}, confirmedEmptyRollup, nil
 		}
 		raw, e = parseChecks(r)
 		if e != nil {
-			return nil, e
+			return nil, false, e
 		}
 	}
+	verified := len(raw) > 0 || confirmedEmptyRollup && r.Code == 0 && strings.TrimSpace(r.Out) != ""
 	pairs := map[[2]string]bool{}
-	items, _ := rollup.([]any)
 	for _, v := range items {
 		o, ok := v.(*pyjson.Object)
 		if !ok {
@@ -509,27 +518,27 @@ func (c *Client) FetchRequiredChecks(repo string, pr int, rollup any, head strin
 	for _, v := range raw {
 		o, ok := v.(*pyjson.Object)
 		if !ok {
-			return nil, runtimeError("gh pr checks contained a non-object entry")
+			return nil, false, runtimeError("gh pr checks contained a non-object entry")
 		}
 		name := pytext.Strip(text(o.Get("name")))
 		url := redactText(o.Get("link"), 2000)
 		bucket := pytext.Lower(text(o.Get("bucket")))
 		if name == "" || url == "" || !(bucket == "pass" || bucket == "fail" || bucket == "pending" || bucket == "skipping" || bucket == "cancel") {
-			return nil, runtimeError("required check is missing name/link or has an unknown bucket")
+			return nil, false, runtimeError("required check is missing name/link or has an unknown bucket")
 		}
 		if !pairs[[2]string{name, url}] {
-			return nil, runtimeError("required check %s / %s does not match the head-bound status rollup", pyjson.Repr(name), pyjson.Repr(url))
+			return nil, false, runtimeError("required check %s / %s does not match the head-bound status rollup", pyjson.Repr(name), pyjson.Repr(url))
 		}
 		var evidence []*pyjson.Object
 		if bucket == "fail" || bucket == "cancel" {
 			evidence, e = c.FetchCheckFailureEvidence(repo, o, head)
 			if e != nil {
-				return nil, e
+				return nil, false, e
 			}
 		}
 		checks = append(checks, RequiredCheck{Name: name, URL: url, Bucket: bucket, State: text(o.Get("state")), Workflow: text(o.Get("workflow")), Description: RedactFailureText(o.Get("description")), Evidence: evidence})
 	}
-	return checks, nil
+	return checks, verified, nil
 }
 func (c *Client) FetchPRHeadSHA(repo string, pr int) (string, error) {
 	o, e := c.rereadPR(repo, pr, "headRefOid", "after required checks")

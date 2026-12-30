@@ -226,3 +226,29 @@ func TestAllPromptsUseResolvedBinary(t *testing.T) {
 		require.NotContains(t, got, ".local/share/sushisoup/bin/sushisoup")
 	}
 }
+
+func TestExternalHandoffsUseApprovedContractAndWorkPR(t *testing.T) {
+	doc, reality, keys, ci := promptFixture()
+	doc.Set("source_repository", "upstream/tool")
+	doc.Set("approved_task", pyjson.O("title", "Approved upstream title", "body", "Owner-written task\r\n", "original_body", "Original evidence only"))
+	run := fixtureAs[store.WatcherRun](doc)
+	b := testPrompts()
+	for _, handoff := range []func() (string, error){
+		func() (string, error) { return b.BuildCIClassification(run, reality, ci) },
+		func() (string, error) { return b.BuildCIFix(run, reality, ci) },
+		func() (string, error) { return b.BuildConflict(run, reality, ".", "main") },
+		func() (string, error) { return b.BuildValidation(run, reality, keys) },
+		func() (string, error) { return b.BuildFix(run, reality, keys) },
+	} {
+		prompt, err := handoff()
+		require.NoError(t, err)
+		require.Contains(t, prompt, "Approved upstream title\n\nOwner-written task\r\n")
+		require.Contains(t, prompt, "run "+run.RunID)
+		require.NotContains(t, prompt, "Original evidence only")
+		require.NotContains(t, prompt, "upstream/tool")
+		require.NotContains(t, prompt, "o/r#12")
+		require.NotContains(t, prompt, "comment on the issue")
+		require.Contains(t, prompt, "work PR")
+		require.Contains(t, prompt, "--run "+run.RunID)
+	}
+}

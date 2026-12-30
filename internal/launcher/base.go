@@ -51,7 +51,7 @@ func chooseBase(defaultBranch string, labels []string, flag *string, number int,
 	if strings.ContainsFunc(branch, unicode.IsSpace) {
 		return "", explicit, baseRefusal(fmt.Sprintf("branch %q contains whitespace", branch))
 	}
-	if branch == fmt.Sprintf("feat/%d", number) {
+	if number > 0 && branch == fmt.Sprintf("feat/%d", number) {
 		return "", explicit, baseRefusal(fmt.Sprintf("branch %q is this issue's feature branch", branch))
 	}
 	err = gittext.ValidateBranch(branch, "the run base", checkRef, func(message string) error { return baseRefusal(message) })
@@ -109,7 +109,7 @@ func (c cycle) selectBase(i issue, run store.LauncherRun) (launchPlan, bool) {
 			c.authorizeReady(&i, true)
 			run.ReadyEvent = i.ReadyEvent
 		}
-		fresh := run.CommandQueued && !run.PreviouslyClaimed && (run.Parent != i.Repo.DefaultBranch || strings.HasPrefix(run.Branch, fmt.Sprintf("feat/%d-", i.Number)))
+		fresh := run.CommandQueued && !run.PreviouslyClaimed && (!run.HasWritableIssue() || run.Parent != i.Repo.DefaultBranch || strings.HasPrefix(run.Branch, fmt.Sprintf("feat/%d-", i.Number)))
 		return launchPlan{issue: i, run: run, reuse: !fresh}, true
 	}
 	if !i.ready() {

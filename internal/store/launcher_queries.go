@@ -2,16 +2,16 @@ package store
 
 const supersededGeneration = "superseded_generation"
 
-const launcherColumns = `repository_full_name,github_issue_number,status,runner_id,machine_id,pr_number,metadata,parent_branch,branch_name,locked_by,lease_until,worktree_basename,tmux_window,run_id::text`
+const launcherColumns = `repository_full_name,github_issue_number,status,runner_id,machine_id,pr_number,metadata,parent_branch,branch_name,locked_by,lease_until,worktree_basename,tmux_window,run_id::text,source_repository,approved_task`
 
 var insertLauncherSQL = `
  INSERT INTO agent_runs (
    run_id, repository_full_name, github_issue_number, parent_branch, branch_name,
    status, runner_id, machine_id, locked_by, lease_until, worktree_basename,
-   tmux_window, review_result_relative_path, metadata
+   tmux_window, review_result_relative_path, metadata, source_repository, approved_task
  ) VALUES (@id, @repo, @issue, @parent, @branch, ` + transitionValue("NULL", "@status") + `,
    @runner, @machine, @locked_by, @lease_until, @worktree, @window,
-   'tmp/review-result.json', @metadata)
+   'tmp/review-result.json', @metadata, @source, @task)
  RETURNING ` + launcherColumns
 
 const enqueueEventSQL = `SELECT 1 FROM run_events e WHERE e.agent_run_id=agent_runs.run_id

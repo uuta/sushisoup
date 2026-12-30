@@ -67,7 +67,7 @@ func (pr ResidualPR) Verify(run func([]string) Result, head func() (string, erro
 	}
 	if current.Number != pr.Number || current.State != "open" || current.Head.SHA != pr.HeadSHA ||
 		current.Head.Ref != pr.HeadBranch || current.Base.Ref != pr.BaseBranch ||
-		current.Head.Repo.FullName != pr.Repository || current.Base.Repo.FullName != pr.Repository {
+		!SameRepository(current.Head.Repo.FullName, pr.Repository) || !SameRepository(current.Base.Repo.FullName, pr.Repository) {
 		return fmt.Errorf("residual PR #%d is no longer open at the reviewed head and repository branches", pr.Number)
 	}
 	if !pr.hasRenderedIssueLinks(current.BodyHTML) {
@@ -111,7 +111,7 @@ func (pr ResidualPR) hasRenderedIssueLinks(body string) bool {
 		if n, err := strconv.Atoi(number); !hasTitle || !isBullet || err != nil || n <= 0 || strconv.Itoa(n) != number {
 			return false
 		}
-		missing["/"+pr.Repository+"/issues/"+number] = true
+		missing["/"+strings.ToLower(pr.Repository)+"/issues/"+number] = true
 	}
 	// GitHub has already rendered and sanitized the HTML fragment. Decode
 	// its elements so comments and escaped markup cannot count as links.
@@ -153,7 +153,7 @@ func (pr ResidualPR) hasRenderedIssueLinks(body string) bool {
 					child.closedDetails = false
 				case "href":
 					if tag == "a" && token.Name.Space == "" {
-						child.link = strings.TrimPrefix(attr.Value, "https://"+ResidualHost)
+						child.link = strings.TrimPrefix(strings.ToLower(attr.Value), "https://"+ResidualHost)
 					}
 				}
 			}

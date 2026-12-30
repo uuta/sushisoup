@@ -18,7 +18,7 @@ import (
 )
 
 func TestRewriteClosesBeforeFreshHandoff(t *testing.T) {
-	for _, state := range []string{"closed", "absent", "mismatch", "uncertain", "restart-reserved", "restart-delivery-uncertain"} {
+	for _, state := range []string{"closed", "external", "absent", "mismatch", "uncertain", "restart-reserved", "restart-delivery-uncertain"} {
 		t.Run(state, func(t *testing.T) {
 			git, err := exec.LookPath("git")
 			require.NoError(t, err)
@@ -61,6 +61,13 @@ func TestRewriteClosesBeforeFreshHandoff(t *testing.T) {
 			claimed.EffectState = "applying"
 			plan := &store.RewritePlan{Title: "Claimed title", URL: "https://github.com/o/r/issues/1", Contract: "Claimed contract",
 				InitialBase: base, HeadSHA: head, Defects: []store.RewriteDefect{{Title: "Defect title", Description: "Defect description"}}}
+			external := state == "external"
+			gHub := NewMockGitHub(t)
+			if external {
+				run.SourceRepository = "upstream/tool"
+				run.ApprovedTask = &store.ApprovedTask{Title: "Claimed title", Body: "Owner wording\r\n", OriginalBody: new("Evidence only")}
+				plan.URL, plan.Contract = "", run.ApprovedTask.Body
+			}
 			effect := &claimed
 			restarting := strings.HasPrefix(state, "restart-")
 			if restarting {
@@ -90,6 +97,9 @@ func TestRewriteClosesBeforeFreshHandoff(t *testing.T) {
 				return
 			}
 			closeState := state
+			if external {
+				closeState = "closed"
+			}
 			if restarting {
 				closeState = "absent"
 			}
@@ -103,7 +113,7 @@ func TestRewriteClosesBeforeFreshHandoff(t *testing.T) {
 			}
 			closeCall := old.EXPECT().CloseBoundWorkspace(identity, wt, snapshot).Return(closeState, "fixture close", closeErr).Once().NotBefore(read)
 			policy := run.EngineerPolicy()
-			w := worker{db: db, tipsCheckout: root, d: Dependencies{Git: git, Environment: env, NewHerdr: func(session, engine, _ string) (Herdr, error) {
+			w := worker{db: db, tipsCheckout: root, d: Dependencies{GH: gHub, Git: git, Environment: env, NewHerdr: func(session, engine, _ string) (Herdr, error) {
 				require.Equal(t, "codex", engine)
 				if session == identity.Session {
 					return old, nil
@@ -151,7 +161,14 @@ func TestRewriteClosesBeforeFreshHandoff(t *testing.T) {
 				return strings.Contains(strings.Join(argv, " "), "pinned-engineer") && strings.Contains(strings.Join(argv, " "), `model_reasoning_effort="high"`)
 			})).Return(nil).Once().NotBefore(bind)
 			fresh.EXPECT().DeliverBound(newIdentity, mock.MatchedBy(func(prompt string) bool {
-				return strings.Contains(prompt, "Claimed title\nhttps://github.com/o/r/issues/1\n\nClaimed contract") &&
+				contract := "Claimed title\nhttps://github.com/o/r/issues/1\n\nClaimed contract"
+				if external {
+					contract = "Claimed title\n\n\n" + run.ApprovedTask.Body
+					require.NotContains(t, prompt, "/issues/1")
+					require.NotContains(t, prompt, "Evidence only")
+					require.Contains(t, prompt, "Ask for decisions on the work PR")
+				}
+				return strings.Contains(prompt, contract) &&
 					strings.Contains(prompt, "Defect title\n  Defect description") && strings.Contains(prompt, rewriteInstruction) &&
 					strings.Contains(prompt, "--base-sha "+rotated.Rewrite.RestoreSHA) &&
 					!strings.Contains(prompt, "stale-")
@@ -160,6 +177,10 @@ func TestRewriteClosesBeforeFreshHandoff(t *testing.T) {
 			ok, err := w.apply(cfg, run, job)
 			require.NoError(t, err)
 			require.True(t, ok)
+			if external {
+				require.Contains(t, g(wt, "log", "-1", "--format=%B"), run.RunID)
+				require.Empty(t, gHub.Calls)
+			}
 		})
 	}
 }

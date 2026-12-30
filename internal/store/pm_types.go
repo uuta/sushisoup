@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/herdr"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
@@ -12,6 +13,8 @@ import (
 // PMRun is the operational view of a run. Metadata updates still use the
 // persisted document so keys outside this view survive writes.
 type PMRun struct {
+	gh.TaskSource
+	ApprovedTask     *ApprovedTask `json:"approved_task,omitempty"`
 	RunID            string        `json:"run_id"`
 	Repository       string        `json:"repository_full_name"`
 	Issue            int           `json:"github_issue_number"`
@@ -29,6 +32,10 @@ type PMRun struct {
 	EngineerEngine string         `json:"engineer_engine"`
 	EngineerModel  string         `json:"engineer_model"`
 	EngineerEffort string         `json:"engineer_effort"`
+}
+
+func (r PMRun) ExternalTaskPrompt() string {
+	return r.TaskSource.ExternalTaskInstructions(r.RunID) + "\n\nApproved task:\n" + r.ApprovedTask.Title + "\n\n" + r.ApprovedTask.Body + "\n\n"
 }
 
 func (r PMRun) EngineerPolicy() []string {

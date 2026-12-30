@@ -57,3 +57,21 @@ func TestFileObservation(t *testing.T) {
 		})
 	}
 }
+
+func TestExternalIssuesDisabledAndSameNumberObservation(t *testing.T) {
+	run := fixtureRow[store.PMRun](t, pyjson.O("repository_full_name", "o/r", "github_issue_number", 1, "source_repository", "upstream/tool", "metadata", pyjson.O("orchestration_generation", "gen")))
+	db, g := NewMockStore(t), NewMockGitHub(t)
+	note := store.Observation{Summary: "Owner decision recorded", ExistingIssue: new(1)}
+	w := worker{db: db, d: Dependencies{GH: g}}
+	require.ErrorContains(t, w.publishObservation(run, note), "same-number")
+	require.Empty(t, g.Calls)
+	repoSettings := []string{"api", "repos/o/r", "--hostname", "github.com", "--jq", ".has_issues"}
+	g.EXPECT().Run(repoSettings).Return(gh.Result{Out: "false"}).Twice()
+	note.ExistingIssue = nil
+	db.EXPECT().ReserveObservation(run.RunID, "gen").Return(&store.ReservedObservation{Observation: note}, nil).Once()
+	w.fileObservation(run)
+	job := &store.PMStep{Input: fixtureJSON(t, pyjson.O("review_status", "residual"))}
+	_, err := w.fileResidualIssues(run, job, "head")
+	require.Equal(t, "work_repository_issues_disabled", errorCode(err))
+	require.Len(t, g.Calls, 2, "both paths read repository settings without touching either issue")
+}

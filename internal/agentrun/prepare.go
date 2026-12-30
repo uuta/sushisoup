@@ -99,10 +99,13 @@ func prepareCandidate(db Store, a store.EngineerReport, run *store.PMRun, tree s
 	if e != nil {
 		return nil, e
 	}
-	if planning == nil || strip(planning.Input.Contract) == "" {
+	if planning == nil || (run.HasWritableIssue() && strip(planning.Input.Contract) == "") {
 		return nil, store.EngineerRejected("the Engineer assignment has no durable issue contract; candidate NOT recorded")
 	}
 	contract := planning.Input.Contract
+	if !run.HasWritableIssue() {
+		contract = run.ExternalTaskPrompt()
+	}
 	spec, _ := reviewprotocol.Specification(reviewprotocol.Standard)
 	floor := spec.Get("floor").([]any)
 	dropped := pyjson.O()

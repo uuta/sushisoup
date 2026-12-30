@@ -37,11 +37,6 @@ func CanonicalIssuePayload(i IssueSnapshot) ([]byte, error) {
 // requires an agent_runs row; this sushisoup writer fences against the owned
 // generation, even after watcher progress or completion during the issue read.
 func (s *Store) RecordIssueSnapshot(ctx context.Context, expected LauncherRun, i IssueSnapshot) error {
-	raw, err := CanonicalIssuePayload(i)
-	if err != nil {
-		return err
-	}
-	hash := fmt.Sprintf("%x", sha256.Sum256(raw))
 	tx, err := s.conn.Begin(ctx)
 	if err != nil {
 		return err
@@ -54,6 +49,16 @@ func (s *Store) RecordIssueSnapshot(ctx context.Context, expected LauncherRun, i
 	if r.Generation() != expected.Generation() || r.Runner != s.Identity.Runner || r.Machine != s.Identity.Machine {
 		return errors.New("snapshot requires the current owned claim generation")
 	}
+	var raw []byte
+	if r.HasWritableIssue() {
+		raw, err = CanonicalIssuePayload(i)
+	} else {
+		raw, err = CanonicalBytes(map[string]any{"title": r.ApprovedTask.Title, "body": r.ApprovedTask.Body, "labels": []string{}, "state": "OPEN", "last_edited_at": nil})
+	}
+	if err != nil {
+		return err
+	}
+	hash := fmt.Sprintf("%x", sha256.Sum256(raw))
 	_, err = tx.Exec(ctx, `INSERT INTO work_records(producer,repository,issue_number,agent_run_id) VALUES ('sushisoup',$1,$2,$3) ON CONFLICT(agent_run_id) DO NOTHING`, r.Repo, r.Issue, r.ID)
 	if err != nil {
 		return err

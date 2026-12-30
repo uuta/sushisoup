@@ -51,7 +51,7 @@ query($id:ID!,$cursor:String){
 `
 
 const reviewThreadsMaxPages = 20
-const PRViewJSONFields = "number,headRefName,state,mergedAt,statusCheckRollup,reviewDecision,comments,latestReviews,mergeable,headRefOid,baseRefName,mergeCommit,mergedBy"
+const PRViewJSONFields = "number,headRefName,state,createdAt,mergedAt,statusCheckRollup,reviewDecision,comments,latestReviews,mergeable,headRefOid,baseRefName,mergeCommit,mergedBy"
 
 type (
 	PRReality     = prdata.PRReality
@@ -280,7 +280,7 @@ func (c *Client) FetchPRReality(repo string, pr, threshold int) (PRReality, erro
 		return reality, e
 	}
 	head := text(data.Get("headRefOid"))
-	checks, e := c.FetchRequiredChecks(repo, pr, data.Get("statusCheckRollup"), head)
+	checks, checksVerified, e := c.fetchRequiredChecks(repo, pr, data.Get("statusCheckRollup"), head)
 	if e != nil {
 		return reality, e
 	}
@@ -315,6 +315,7 @@ func (c *Client) FetchPRReality(repo string, pr, threshold int) (PRReality, erro
 	return PRReality{
 		MergeFacts: &store.MergeObservation{MergedAt: text(data.Get("mergedAt")), MergeCommitSHA: text(objectOrEmpty(data.Get("mergeCommit")).Get("oid")),
 			MergedBy: jsonString(objectOrEmpty(data.Get("mergedBy")).Get("login")), HeadSHA: head, BaseBranch: text(data.Get("baseRefName")), PRNumber: integerIdentity(id)},
+		ChecksReadFailed: !checksVerified, CreatedAt: text(data.Get("createdAt")),
 		Exists: true, PRNumber: id, HeadBranch: text(data.Get("headRefName")),
 		Merged: merged, Closed: state == "CLOSED", CIGreen: green,
 		MustFixReviewComments: len(keys) > 0, MustFixCommentKeys: keys,

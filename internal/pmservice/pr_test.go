@@ -599,3 +599,24 @@ func TestPMPRMissingIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestExternalPRPublicationGuardsAndRepositoryIdentity(t *testing.T) {
+	run := fixtureRow[store.PMRun](t, pyjson.O("repository_full_name", "o/r", "github_issue_number", 1,
+		"source_repository", "upstream/tool", "branch_name", "feat/run-example", "parent_branch", "main"))
+	g := NewMockGitHub(t)
+	w := worker{d: Dependencies{GH: g}}
+	head := strings.Repeat("a", 40)
+	for _, body := range []string{"Reference #1", "[source](/upstream/tool/issues/1)", "[fork](/O/R/issues/1)", "Fixes #50"} {
+		job := &store.PMStep{Input: fixtureJSON(t, pyjson.O("head_sha", head)),
+			Result: fixtureJSON(t, pyjson.O("title", "Implement task", "body", body))}
+		_, err := w.preparePR(config.Repository{}, run, job)
+		require.Equal(t, "external_task_publication_rejected", errorCode(err))
+	}
+	require.Empty(t, g.Calls)
+	matching := strings.NewReplacer("o/r", "O/R", `"login":"o"`, `"login":"O"`).Replace(prRow(head, run.Branch))
+	g.EXPECT().Run([]string{"api", "-X", "GET", "repos/o/r/pulls", "-f", "state=open", "-f", "head=o:feat/run-example",
+		"-f", "per_page=100", "--hostname", "github.com"}).Return(gh.Result{Out: "[" + matching + "]"}).Once()
+	number, err := w.matchingPR(run, head, "--hostname", "github.com")
+	require.NoError(t, err)
+	require.Equal(t, 7, *number)
+}

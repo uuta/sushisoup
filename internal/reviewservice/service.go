@@ -425,12 +425,14 @@ func (w *worker) once(repos []config.Repository, owner string) error {
 		if state != "queued" && state != "publishing" && !recovery {
 			continue
 		}
-		allowed, err := w.verify(repo, issue)
-		if err != nil {
-			return err
-		}
-		if !allowed {
-			continue
+		if run.HasWritableIssue() {
+			allowed, err := w.verify(repo, issue)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				continue
+			}
 		}
 		worktree := pathutil.Join(strings.TrimRight(configuration.WorkspaceRoot, "/")+"/.worktrees", run.WorktreeBasename)
 		if state == "publishing" {
@@ -467,13 +469,16 @@ func (w *worker) once(repos []config.Repository, owner string) error {
 		if err != nil {
 			return err
 		}
-		if reason != "" {
+		switch {
+		case reason == "":
+			if err = w.db.ReviewContinue(runID); err != nil {
+				return err
+			}
+		case run.HasWritableIssue():
 			r := w.d.GH.Run([]string{"issue", "comment", strconv.Itoa(issue), "--repo", repo, "--body", BlockedCommentBody(reason, runID)})
 			if r.Code != 0 {
 				fmt.Fprintf(w.errout, "WARN: blocked comment failed for %s#%d: %s\n", repo, issue, pytext.Strip(r.Err))
 			}
-		} else if err = w.db.ReviewContinue(runID); err != nil {
-			return err
 		}
 	}
 	return nil

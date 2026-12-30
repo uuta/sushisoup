@@ -44,13 +44,17 @@ func (n *LiveNotifier) Ready(row *store.WatcherRun, entryCount *big.Int, optiona
 				return err
 			}
 		}
+		task := fmt.Sprintf("%s#%s", repo, issue)
+		if !row.HasWritableIssue() {
+			task = fmt.Sprintf("run %s (base %s)\nsource: %s", row.RunID, row.ParentBranch, row.IssueURL(repo, issueNumber))
+		}
 		outstanding := "no unresolved non-blocking comments"
 		if optionalCount == 1 {
 			outstanding = "1 unresolved non-blocking comment"
 		} else if optionalCount != 0 {
 			outstanding = fmt.Sprintf("%d unresolved non-blocking comments", optionalCount)
 		}
-		lines := []string{"sushisoup PR ready to merge", fmt.Sprintf("%s#%s -> PR #%s", repo, issue, strconv.Itoa(*pr)), fmt.Sprintf("https://github.com/%s/pull/%s", repo, strconv.Itoa(*pr)), "ready to merge — " + outstanding}
+		lines := []string{"sushisoup PR ready to merge", fmt.Sprintf("%s -> PR #%s", task, strconv.Itoa(*pr)), fmt.Sprintf("https://github.com/%s/pull/%s", repo, strconv.Itoa(*pr)), "ready to merge — " + outstanding}
 		if len(requirements) > 0 {
 			lines = append(lines, "Supervisor/human verifies these items before merge.")
 			for _, item := range requirements {

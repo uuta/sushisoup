@@ -20,9 +20,11 @@ type ReviewThread struct {
 }
 
 type PRReality struct {
-	ReviewJudgments map[string][]ReviewComment
-	Exists          bool
-	MergeFacts      *store.MergeObservation
+	ChecksReadFailed bool
+	CreatedAt        string
+	ReviewJudgments  map[string][]ReviewComment
+	Exists           bool
+	MergeFacts       *store.MergeObservation
 	// Python int(data["number"]) is unbounded, like identities in Part 4.
 	PRNumber                                       string
 	HeadBranch                                     string

@@ -15,8 +15,9 @@ import (
 )
 
 type RunIdentity struct {
-	Repo, Branch string
-	Issue        int
+	gh.TaskSource
+	Repo, Branch, ID string
+	Issue            int
 }
 
 func Command(args []string, load runtimeenv.Loader, out, errout io.Writer, resolve ...func(runtimeenv.Environment, string) (RunIdentity, error)) int {
@@ -112,7 +113,7 @@ func (w *Runner) command(args []string, out, errout io.Writer, setup ...func() (
 		payload = d.object(true)
 	case "integrate":
 		var o MergeOutcome
-		o, e = w.Integrate(*wt, base, *remote, *branch, *managed, true, !noSnapshot)
+		o, e = w.Integrate(*wt, base, *remote, *branch, *managed, true, !noSnapshot, selected)
 		payload = o.object()
 		payload.Set("command", "integrate")
 		decision = o.needsDecision()
@@ -131,10 +132,10 @@ func (w *Runner) command(args []string, out, errout io.Writer, setup ...func() (
 				if err != nil {
 					return err
 				}
-				if strings.Contains(destination, "\n") || gh.RemoteRepository(destination) != selected.Repo {
+				if strings.Contains(destination, "\n") || !gh.SameRepository(gh.RemoteRepository(destination), selected.Repo) {
 					return baseError("push destination does not match the assigned GitHub repository")
 				}
-				return w.CheckFollowupIssueCommits(*wt, base, *remote, *branch, head, selected.Repo, selected.Issue)
+				return w.CheckFollowupIssueCommits(*wt, base, *remote, *branch, head, selected)
 			})
 		}
 		b, e = w.Push(*wt, base, *branch, *managed, *remote, checks...)

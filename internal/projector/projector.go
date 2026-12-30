@@ -46,6 +46,9 @@ func due(r store.Run, now time.Time) bool {
 	return e != nil || now.Sub(t) >= 30*time.Minute
 }
 func reconcile(r store.Run, siblings []store.Run, w io.Writer, run func([]string) gh.Result) bool {
+	if !r.HasWritableIssue() {
+		return true
+	}
 	target := ""
 	order := []string{"status:blocked", "status:ready", "status:in-progress", "status:pr-open", "status:ready-to-merge", ""}
 	rank := len(order) - 1

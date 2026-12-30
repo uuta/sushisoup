@@ -129,14 +129,14 @@ func (w *worker) matchingPR(run *store.PMRun, head string, hostArgs ...string) (
 		if e != nil {
 			return nil, e
 		}
-		if repository.Get("full_name") != repo {
+		if !gh.SameRepository(repository.Get("full_name"), repo) {
 			continue
 		}
 		user, e := strictObject(getDefault(h, "user"))
 		if e != nil {
 			return nil, e
 		}
-		if user.Get("login") != owner || h.Get("ref") != branch {
+		if !gh.SameRepository(user.Get("login"), owner) || h.Get("ref") != branch {
 			continue
 		}
 		owned = append(owned, row)
@@ -164,14 +164,17 @@ func (w *worker) matchingPR(run *store.PMRun, head string, hostArgs ...string) (
 		if e != nil {
 			return nil, e
 		}
-		mismatch = repository.Get("full_name") != repo
+		mismatch = !gh.SameRepository(repository.Get("full_name"), repo)
 	}
 	if mismatch {
 		return nil, prePR(prCoordinatesMismatch, "existing PR does not match reviewed head/base/repository coordinates")
 	}
 	for _, key := range []string{"title", "body"} {
 		original := text(row, key)
-		if basesync.NonClosingIssueReferences(original, repo, run.Issue) != original {
+		if err := runPublication(run).ValidatePublication(original); err != nil {
+			return nil, prePR(prCoordinatesMismatch, err.Error())
+		}
+		if run.HasWritableIssue() && basesync.NonClosingIssueReferences(original, repo, run.Issue) != original {
 			return nil, prePR(prCoordinatesMismatch, "the existing PR contains a closing reference to the shared issue; replace it with a non-closing reference before resuming")
 		}
 	}
@@ -238,9 +241,22 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 	}
 	repo, writerRepo := run.Repository, run.Repository
 	var hostArgs []string
-	if text(input, "review_status") == "residual" {
+	if !run.HasWritableIssue() || text(input, "review_status") == "residual" {
 		hostArgs = []string{"--hostname", gh.ResidualHost}
 		writerRepo = gh.ResidualHost + "/" + repo
+	}
+	result := protocolDocument(job.Result)
+	body, title := text(result, "body"), text(result, "title")
+	if run.HasWritableIssue() {
+		body = basesync.NonClosingIssueReferences(body, repo, run.Issue)
+		title = basesync.NonClosingIssueReferences(title, repo, run.Issue)
+	} else {
+		body += "\n\nTask run: " + run.RunID
+		for _, value := range []string{title, body} {
+			if err := runPublication(run).ValidatePublication(value); err != nil {
+				return 0, prePR("external_task_publication_rejected", err.Error())
+			}
+		}
 	}
 	wt := worktree(cfg, run)
 	stage := prLocalHeadVerificationFailed
@@ -298,14 +314,14 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 		return 0, err
 	}
 	section := pmprotocol.ResidualIssueSection(links)
-	result := protocolDocument(job.Result)
-	body := basesync.NonClosingIssueReferences(text(result, "body"), repo, run.Issue)
-	title := basesync.NonClosingIssueReferences(text(result, "title"), repo, run.Issue)
 	proof := gh.ResidualPR{Repository: repo, HeadSHA: head,
 		HeadBranch: run.Branch, BaseBranch: run.ParentBranch, Section: section}
 	if section != "" {
 		if existing == nil {
 			body += "\n\n" + section
+			if err := runPublication(run).ValidatePublication(body); err != nil {
+				return 0, prePR("external_task_publication_rejected", err.Error())
+			}
 			if err := proof.VerifyMarkdown(w.d.GH.Run, body); err != nil {
 				return 0, prePR(store.ResidualPreviewUnverified, err.Error())
 			}
@@ -343,7 +359,11 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 			return 0, err
 		}
 	}
-	command := runtimeenv.Command(context.Background(), w.d.Environment, "gh", "pr", "create", "--repo", writerRepo, "--base", run.ParentBranch, "--head", strings.SplitN(repo, "/", 2)[0]+":"+run.Branch, "--title", title, "--body", body)
+	writerHead := run.Branch
+	if run.HasWritableIssue() {
+		writerHead = strings.SplitN(repo, "/", 2)[0] + ":" + writerHead
+	}
+	command := runtimeenv.Command(context.Background(), w.d.Environment, "gh", "pr", "create", "--repo", writerRepo, "--base", run.ParentBranch, "--head", writerHead, "--title", title, "--body", body)
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout

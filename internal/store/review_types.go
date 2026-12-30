@@ -5,12 +5,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/pytext"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
 )
 
 type ReviewRunSnapshot struct {
+	gh.TaskSource
 	RunID            string            `json:"run_id"`
 	Repository       string            `json:"repository_full_name"`
 	Issue            int               `json:"github_issue_number"`
