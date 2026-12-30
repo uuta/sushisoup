@@ -153,6 +153,21 @@ func TestEnqueuePlanningChallengerSnapshot(t *testing.T) {
 }
 
 func TestCompletePlanningCompetitionEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		corrected, retry bool
+	}{
+		{name: "first synthesis completes"},
+		{name: "corrected synthesis completes", corrected: true},
+		{name: "corrected synthesis completes on pre-start retry", corrected: true, retry: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testCompletePlanningCompetitionEvidence(t, tc.corrected, tc.retry)
+		})
+	}
+}
+
+func testCompletePlanningCompetitionEvidence(t *testing.T, corrected, retry bool) {
 	s, _ := testStore(t)
 	ctx := t.Context()
 	_, err := s.ModelSettings(ctx, "set", []string{"pm.challenger", "claude", "claude-opus-5-5", "high"})
@@ -163,6 +178,19 @@ func TestCompletePlanningCompetitionEvidence(t *testing.T) {
 	require.NoError(t, s.EnqueuePlanning(ctx, run, map[string]any{"issue_contract": "contract"}))
 	step, err := s.PMClaim(selectionOwner)
 	require.NoError(t, err)
+	candidateAttempt := 1
+	if retry {
+		original := step
+		require.NoError(t, s.PMFail(original.ID, selectionOwner, original.Generation, string(reviewprotocol.CodeDeadlineExceededBeforeStart), false))
+		handled, err := s.PMRetryBeforeStart(original.ID)
+		require.NoError(t, err)
+		require.True(t, handled)
+		step, err = s.PMClaim(selectionOwner)
+		require.NoError(t, err)
+		require.NotEqual(t, original.ID, step.ID)
+		require.Equal(t, original.DedupeKey+":retry", step.DedupeKey)
+		candidateAttempt = 2
+	}
 	require.NoError(t, s.PMRecordProcess(step.ID, selectionOwner, step.Generation, 123, 456))
 	require.NoError(t, s.PMCheckPlanningOwnership(step.ID, selectionOwner, step.Generation))
 	launcherExec(t, s, "UPDATE agent_runs SET status='blocked',block_reason='fixture' WHERE run_id=$1", run.ID)
@@ -190,24 +218,48 @@ func TestCompletePlanningCompetitionEvidence(t *testing.T) {
 		return raw
 	}
 	_, err = s.PMCompletePlanning(step.ID, selectionOwner, step.Generation, encode(), candidates)
-	require.ErrorContains(t, err, "observable assertion")
+	require.ErrorContains(t, err, `only source inspection for surface "root route"`)
 	result.Set("instructions", "Proof Matrix:\n```json\n"+`[{"surface":"root route","required_behavioral_proof":"http GET / => status is 200","regression_anchor":"base vs worktree"}]`+"\n```")
-	_, err = s.PMCompletePlanning(step.ID, selectionOwner, step.Generation, encode(), candidates)
-	require.ErrorContains(t, err, "all three usage records")
-	require.Empty(t, readEvidence(t, s, "o/r", 1)[0]["planning_events"])
-	for _, call := range []string{pmprotocol.PlanningPrimary, pmprotocol.PlanningChallenger, pmprotocol.PlanningSynthesis} {
+	requireMissingUsage := func() {
+		t.Helper()
+		_, err := s.PMCompletePlanning(step.ID, selectionOwner, step.Generation, encode(), candidates)
+		require.ErrorContains(t, err, "requires completed candidate and synthesis usage records")
+		require.Empty(t, readEvidence(t, s, "o/r", 1)[0]["planning_events"])
+		var state string
+		require.NoError(t, s.conn.QueryRow(ctx, "SELECT state FROM pm_step_executions WHERE step_execution_id=$1", step.ID).Scan(&state))
+		require.Equal(t, "running", state)
+	}
+	recordUsage := func(call string, attempt int, outcome string) {
+		t.Helper()
 		engine, model, effort := "codex", DefaultPMModel, DefaultPMEffort
 		if call == pmprotocol.PlanningChallenger {
 			engine, model, effort = "claude", "claude-opus-5-5", "high"
 		}
 		require.NoError(t, s.RecordModelCallUsage(ModelCallUsage{
-			Source: "pm", ExecutionID: step.ID, CallName: call, Attempt: 1, Engine: engine, Model: model, Effort: effort,
-			Outcome: "completed", ObservedAt: time.Now(),
+			Source: "pm", ExecutionID: step.ID, CallName: call, Attempt: attempt, Engine: engine, Model: model, Effort: effort,
+			Outcome: outcome, ObservedAt: time.Now(),
 		}))
+	}
+	requireMissingUsage()
+	recordUsage(pmprotocol.PlanningPrimary, candidateAttempt, "completed")
+	recordUsage(pmprotocol.PlanningChallenger, candidateAttempt, "completed")
+	wantSynthesis := "1:completed"
+	if corrected {
+		recordUsage(pmprotocol.PlanningSynthesis, 2, "completed")
+		requireMissingUsage()
+		recordUsage(pmprotocol.PlanningSynthesis, 1, "failed")
+		wantSynthesis = "1:failed,2:completed"
+	} else {
+		recordUsage(pmprotocol.PlanningSynthesis, 1, "completed")
 	}
 	completed, err := s.PMCompletePlanning(step.ID, selectionOwner, step.Generation, encode(), candidates)
 	require.NoError(t, err)
 	require.Equal(t, "completed", completed.State)
+	var synthesisAttempts string
+	require.NoError(t, s.conn.QueryRow(ctx, `SELECT string_agg(attempt::text || ':' || outcome, ',' ORDER BY attempt)
+		FROM model_call_usage WHERE source='pm' AND source_execution_id=$1 AND run_generation=$2 AND call_name=$3`,
+		step.ID, step.Generation, pmprotocol.PlanningSynthesis).Scan(&synthesisAttempts))
+	require.Equal(t, wantSynthesis, synthesisAttempts)
 	_, err = s.PMCompletePlanning(step.ID, selectionOwner, step.Generation, encode(), candidates)
 	require.Error(t, err)
 	g := readEvidence(t, s, "o/r", 1)

@@ -81,16 +81,24 @@ func (s *Store) completePlanningCompetition(id, owner, generation string, raw an
 		if strings.HasSuffix(pyjson.Str(job.Get("dedupe_key")), ":retry") {
 			attempt = 2
 		}
-		var usageCount int
-		err = tx.tx.QueryRow(reviewContext, `SELECT count(*) FROM model_call_usage
-			WHERE source='pm' AND source_execution_id=$1 AND run_generation=$2 AND attempt=$3
-			AND outcome='completed' AND call_name=ANY($4)`, id, generation, attempt,
-			[]string{pmprotocol.PlanningPrimary, pmprotocol.PlanningChallenger, pmprotocol.PlanningSynthesis}).Scan(&usageCount)
+		var hasUsage bool
+		err = tx.tx.QueryRow(reviewContext, `SELECT
+			count(*) FILTER (WHERE call_name=ANY($4) AND attempt=$3 AND outcome='completed') = 2
+			AND (
+				count(*) FILTER (WHERE call_name=$5 AND attempt=1 AND outcome='completed') = 1
+				OR (
+					count(*) FILTER (WHERE call_name=$5 AND attempt=1 AND outcome='failed') = 1
+					AND count(*) FILTER (WHERE call_name=$5 AND attempt=2 AND outcome='completed') = 1
+				)
+			)
+			FROM model_call_usage
+			WHERE source='pm' AND source_execution_id=$1 AND run_generation=$2`, id, generation, attempt,
+			[]string{pmprotocol.PlanningPrimary, pmprotocol.PlanningChallenger}, pmprotocol.PlanningSynthesis).Scan(&hasUsage)
 		if err != nil {
 			return err
 		}
-		if usageCount != 3 {
-			return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "planning competition requires all three usage records")
+		if !hasUsage {
+			return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "planning competition requires completed candidate and synthesis usage records, including the failed first synthesis when corrected")
 		}
 		if err := appendRunEvent(reviewContext, tx.tx, pyjson.Str(run.Get("run_id")), RunEventPlanningCompetition, runEventKinds[RunEventPlanningCompetition], generation, event); err != nil {
 			return err

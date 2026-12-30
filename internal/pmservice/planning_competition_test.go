@@ -1,8 +1,10 @@
 package pmservice
 
 import (
+	"bytes"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,23 +18,21 @@ import (
 	"github.com/uuta/sushisoup/internal/store"
 )
 
+func planningCandidateFixture(summary string) *pyjson.Object {
+	return pyjson.O("action", "handoff_engineer", "summary", summary, "minimal_approach", "Reuse the owner",
+		"touched_paths", []any{"app.go"}, "unrequested_scope_to_avoid", []any{}, "proof_matrix", []any{}, "human_attention_reason", nil)
+}
+
 func TestPlanningCompetition(t *testing.T) {
-	for _, scenario := range []string{"handoff", "attention", "source-only", "usage missing", "usage write failed", "ownership changed"} {
+	for _, scenario := range []string{"handoff", "attention", "usage missing", "usage write failed", "ownership changed"} {
 		t.Run(scenario, func(t *testing.T) {
 			w, job, db, model := executeFixture(t, "planning")
 			w.errout = io.Discard
 			job.Set("deadline_at", w.d.Now().Add(time.Minute).Format(time.RFC3339Nano))
 			job.Set("input", pyjson.O("issue_contract", "fixture issue", "challenger_policy", []any{"claude", "fixture-model", "high"}))
-			candidate := func(summary string) *pyjson.Object {
-				return pyjson.O("action", "handoff_engineer", "summary", summary, "minimal_approach", "Reuse the owner",
-					"touched_paths", []any{"app.go"}, "unrequested_scope_to_avoid", []any{}, "proof_matrix", []any{}, "human_attention_reason", nil)
-			}
-			primary, challenger := candidate("unique primary plan"), candidate("unique challenger plan")
+			primary, challenger := planningCandidateFixture("unique primary plan"), planningCandidateFixture("unique challenger plan")
 			synthesis := executeResult("handoff_engineer")
 			proof := "http GET / => status is 200"
-			if scenario == "source-only" {
-				proof = "go test -run TestRoute => assert that the source code contains a route"
-			}
 			synthesis.Set("instructions", "Proof Matrix:\n```json\n"+
 				`[{"surface":"HTTP API","required_behavioral_proof":"`+proof+`","regression_anchor":"Compare base vs worktree"}]`+"\n```")
 			if scenario == "attention" {
@@ -98,8 +98,6 @@ func TestPlanningCompetition(t *testing.T) {
 				var usageErr error
 				if i == 2 {
 					switch scenario {
-					case "source-only":
-						wantOutcome = "failed"
 					case "usage write failed":
 						usageErr = errors.New("usage insert failed")
 					}
@@ -120,6 +118,169 @@ func TestPlanningCompetition(t *testing.T) {
 				db.EXPECT().PMFail(passID, "owner", "generation", mock.Anything, scenario == "ownership changed").Return(nil).Once()
 				require.Error(t, w.execute(step, w.serviceCwd))
 			}
+		})
+	}
+	t.Run("synthesis correction", testPlanningSynthesisCorrection)
+}
+
+func testPlanningSynthesisCorrection(t *testing.T) {
+	const credential = "ghp_111111111111111111111111"
+	const marker = "PRIVATE-ANSWER-TEXT"
+	surface := "API\n" + strings.Repeat("界", 181) + " " + credential + " " + strings.Repeat("z", 30)
+	redactedLabel := "API\n" + strings.Repeat("界", 181) + " [REDACTED] zzz"
+	sourceReason := "Proof Matrix only source inspection for surface " + strconv.Quote(redactedLabel)
+	const actionReason = "planning synthesis action must be handoff_engineer or human_attention"
+	const jsonReason = "planning synthesis must return one valid JSON result matching the schema"
+	for _, tc := range []struct {
+		name, reason string
+		refusal      reviewprotocol.Code
+		uncertain    bool
+		correct      bool
+		final        reviewprotocol.Code
+	}{
+		{name: "source only", reason: sourceReason, correct: true},
+		{name: "invalid action", reason: actionReason, correct: true},
+		{name: "malformed JSON", reason: jsonReason, correct: true},
+		{name: "pre-start retry execution", reason: sourceReason, correct: true},
+		{name: "two refusals", reason: sourceReason, correct: true, final: reviewprotocol.CodeInvalidFinalResult},
+		{name: "provider failure", refusal: reviewprotocol.CodeProviderFailure, final: reviewprotocol.CodeProviderFailure},
+		{name: "uncertain refusal", refusal: reviewprotocol.CodeInvalidFinalResult, uncertain: true, final: reviewprotocol.CodeInvalidFinalResult},
+		{name: "timeout", refusal: reviewprotocol.CodeDeadlineExceeded, final: reviewprotocol.CodeDeadlineExceeded},
+		{name: "expired after refusal", reason: sourceReason, final: reviewprotocol.CodeInvalidFinalResult},
+		{name: "ownership lost", reason: sourceReason, correct: true, final: reviewprotocol.CodeExecutionOwnershipChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, job, db, model := executeFixture(t, "planning")
+			var log bytes.Buffer
+			w.errout = &log
+			window := time.Minute
+			if tc.name == "expired after refusal" {
+				window = 50 * time.Millisecond
+			}
+			job.Set("deadline_at", w.d.Now().Add(window).Format(time.RFC3339Nano))
+			job.Set("input", pyjson.O("issue_contract", "fixture issue", "challenger_policy", []any{"claude", "fixture-model", "high"}))
+			candidateAttempt := 1
+			if tc.name == "pre-start retry execution" {
+				job.Set("dedupe_key", "fixture:retry")
+				candidateAttempt = 2
+			}
+			step := fixtureRow[store.PMStep](t, job)
+			primary, challenger := planningCandidateFixture("unique primary"), planningCandidateFixture("unique challenger")
+			handoff := func(label, proof string) *pyjson.Object {
+				result := executeResult("handoff_engineer")
+				rows := []any{pyjson.O("surface", label, "required_behavioral_proof", proof, "regression_anchor", marker)}
+				result.Set("instructions", "Proof Matrix:\n```json\n"+string(fixtureJSON(t, rows))+"\n```")
+				return result
+			}
+			valid := handoff("API", "http GET / => status is 200")
+			rejected := handoff(surface, "git grep "+marker+" => prints the matching line")
+			if tc.name == "invalid action" {
+				rejected.Set("action", marker)
+			}
+
+			recordUsage := func(name string, attempt int, outcome string) *mock.Call {
+				return db.EXPECT().RecordModelCallUsage(mock.MatchedBy(func(u store.ModelCallUsage) bool {
+					return u.Source == "pm" && u.ExecutionID == passID && u.CallName == name &&
+						u.Attempt == attempt && u.Outcome == outcome && u.InputFresh == int64(100+attempt)
+				})).Return(nil).Once()
+			}
+			db.EXPECT().PMRecordProcess(passID, "owner", "generation", 111, 112).Return(nil).Once()
+			db.EXPECT().PMCheckPlanningOwnership(passID, "owner", "generation").Return(nil).Twice()
+			recordUsage(pmprotocol.PlanningPrimary, candidateAttempt, "completed")
+			recordUsage(pmprotocol.PlanningChallenger, candidateAttempt, "completed")
+			firstUsage := recordUsage(pmprotocol.PlanningSynthesis, 1, "failed")
+
+			var fence error
+			callCount := 3
+			if tc.correct {
+				callCount++
+				if tc.final == reviewprotocol.CodeExecutionOwnershipChanged {
+					fence = &reviewprotocol.Error{Code: string(tc.final), Uncertain: true}
+				} else {
+					outcome := "completed"
+					if tc.final != "" {
+						outcome = "failed"
+					}
+					recordUsage(pmprotocol.PlanningSynthesis, 2, outcome).NotBefore(firstUsage)
+				}
+				db.EXPECT().PMCheckPlanningOwnership(passID, "owner", "generation").Return(fence).Once().NotBefore(firstUsage)
+			}
+			calls, submitted := 0, 0
+			var firstSynthesis reviewprocess.Options
+			var deadline time.Time
+			model.EXPECT().Run(mock.Anything).RunAndReturn(func(o reviewprocess.Options) (any, error) {
+				calls++
+				if calls == 1 {
+					deadline = o.Deadline
+				}
+				require.Equal(t, deadline, o.Deadline)
+				if err := o.OnStarted(111, 112); err != nil {
+					return nil, err
+				}
+				submitted++
+				attempt := candidateAttempt
+				if calls >= 3 {
+					attempt = calls - 2
+				}
+				o.OnUsage(reviewprocess.Usage{InputFresh: int64(100 + attempt)})
+				switch calls {
+				case 1:
+					return primary, o.Validate(primary)
+				case 2:
+					return challenger, o.Validate(challenger)
+				case 3:
+					firstSynthesis = o
+					require.Contains(t, o.Prompt, "unique primary")
+					require.Contains(t, o.Prompt, "unique challenger")
+					if tc.refusal != "" {
+						return nil, &reviewprotocol.Error{Code: string(tc.refusal), Uncertain: tc.uncertain}
+					}
+					if tc.reason != jsonReason {
+						require.EqualError(t, o.Validate(rejected), tc.reason)
+					}
+					if tc.name == "expired after refusal" {
+						time.Sleep(time.Until(o.Deadline))
+					}
+					return nil, &reviewprotocol.Error{Code: string(reviewprotocol.CodeInvalidFinalResult), Message: marker}
+				default:
+					require.Equal(t, firstSynthesis.Argv, o.Argv)
+					require.Equal(t, firstSynthesis.Engine, o.Engine)
+					require.Contains(t, o.Prompt, tc.reason)
+					require.Equal(t, firstSynthesis.Prompt, strings.Replace(o.Prompt, "\n\nThe previous planning synthesis was rejected. Correct this rule and return a new result: "+tc.reason, "", 1))
+					require.Contains(t, log.String(), tc.reason)
+					require.NotContains(t, o.Prompt, marker)
+					require.NotContains(t, o.Prompt, credential)
+					if tc.final != "" {
+						require.EqualError(t, o.Validate(rejected), tc.reason)
+						return nil, &reviewprotocol.Error{Code: string(tc.final)}
+					}
+					return valid, o.Validate(valid)
+				}
+			}).Times(callCount)
+			if tc.final == "" {
+				db.EXPECT().PMCompletePlanning(passID, "owner", "generation", fixtureJSON(t, valid),
+					store.PlanningCandidates{Primary: primary, Challenger: challenger}).Return(step, nil).Once()
+				require.NoError(t, w.execute(step, w.serviceCwd))
+			} else {
+				db.EXPECT().PMFail(passID, "owner", "generation", string(tc.final), tc.uncertain || fence != nil).Return(nil).Once()
+				require.Equal(t, string(tc.final), errorCode(w.execute(step, w.serviceCwd)))
+			}
+			require.Equal(t, callCount, calls)
+			if fence != nil {
+				callCount--
+			}
+			require.Equal(t, callCount, submitted)
+			wantLogs := 0
+			if tc.reason != "" {
+				wantLogs = 1
+			}
+			if tc.name == "two refusals" {
+				wantLogs = 2
+			}
+			require.Equal(t, wantLogs, strings.Count(log.String(), " rejected: "))
+			require.Equal(t, wantLogs, strings.Count(log.String(), " rejected: "+tc.reason+"\n"))
+			require.NotContains(t, log.String(), marker)
+			require.NotContains(t, log.String(), credential)
 		})
 	}
 }
