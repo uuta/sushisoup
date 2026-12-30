@@ -159,17 +159,3 @@ func TestResumePRPolicy(t *testing.T) {
 		}
 	}
 }
-
-func TestExternalResumeUsesRunIDWithoutTaskIssueRequests(t *testing.T) {
-	db, d := ownerDB(t, true)
-	github := NewMockGitHub(t)
-	d.GH = github
-	github.EXPECT().Run([]string{"api", "user", "--hostname", gh.ResidualHost, "--jq", ".login"}).Return(gh.Result{Out: "owner"}).Once()
-	run := fixtureRow[store.PMRun](t, pyjson.O("run_id", testRunID, "status", "blocked", "source_repository", "upstream/project"))
-	db.EXPECT().ReadPMRun(testRunID).Return(run, nil).Once()
-	db.EXPECT().CommandResume(testRunID, false, "owner", "inspected").Return(fixtureResume(t, pyjson.O("previous_status", "blocked")), nil).Once()
-	code, out, errout := runOwner(t, "resume", []string{"--run", testRunID, "--reason", "inspected"}, d)
-	require.Zero(t, code, errout)
-	require.Contains(t, out, "run "+testRunID)
-	require.NotContains(t, out, "o/r#1")
-}

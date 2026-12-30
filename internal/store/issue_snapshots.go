@@ -20,10 +20,7 @@ type IssueSnapshot struct {
 // CanonicalIssuePayload owns the snapshot wire format. Capture time and claim
 // identity are excluded so identical issue content has an identical digest.
 func CanonicalIssuePayload(i IssueSnapshot) ([]byte, error) {
-	return canonicalIssuePayload(i, func(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") })
-}
-
-func canonicalIssuePayload(i IssueSnapshot, normalize func(string) string) ([]byte, error) {
+	normalize := func(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
 	labels := make([]string, len(i.Labels))
 	for n, label := range i.Labels {
 		labels[n] = normalize(label)
@@ -40,6 +37,11 @@ func canonicalIssuePayload(i IssueSnapshot, normalize func(string) string) ([]by
 // requires an agent_runs row; this sushisoup writer fences against the owned
 // generation, even after watcher progress or completion during the issue read.
 func (s *Store) RecordIssueSnapshot(ctx context.Context, expected LauncherRun, i IssueSnapshot) error {
+	raw, err := CanonicalIssuePayload(i)
+	if err != nil {
+		return err
+	}
+	hash := fmt.Sprintf("%x", sha256.Sum256(raw))
 	tx, err := s.conn.Begin(ctx)
 	if err != nil {
 		return err
@@ -52,21 +54,6 @@ func (s *Store) RecordIssueSnapshot(ctx context.Context, expected LauncherRun, i
 	if r.Generation() != expected.Generation() || r.Runner != s.Identity.Runner || r.Machine != s.Identity.Machine {
 		return errors.New("snapshot requires the current owned claim generation")
 	}
-	encode := CanonicalIssuePayload
-	if !r.HasWritableTaskIssue() {
-		if err := r.readApproval(ctx, tx); err != nil {
-			return err
-		}
-		i = r.Approval.snapshot()
-		encode = func(snapshot IssueSnapshot) ([]byte, error) {
-			return canonicalIssuePayload(snapshot, func(s string) string { return s })
-		}
-	}
-	raw, err := encode(i)
-	if err != nil {
-		return err
-	}
-	hash := fmt.Sprintf("%x", sha256.Sum256(raw))
 	_, err = tx.Exec(ctx, `INSERT INTO work_records(producer,repository,issue_number,agent_run_id) VALUES ('sushisoup',$1,$2,$3) ON CONFLICT(agent_run_id) DO NOTHING`, r.Repo, r.Issue, r.ID)
 	if err != nil {
 		return err

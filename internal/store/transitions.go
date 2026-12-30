@@ -46,7 +46,7 @@ func transitionValue(previous, next string) string {
 func (s *Store) RegisterRunTransitionAlerts(ctx context.Context, repos []string) error {
 	rows, err := s.conn.Query(ctx, `SELECT r.run_id::text,r.repository_full_name,r.github_issue_number,
  r.runner_id,r.machine_id,h.new_orchestration_generation::text,h.history_id,
- COALESCE(h.previous_status,''),h.new_status,COALESCE(r.source_repository,''),r.parent_branch,COALESCE(h.block_reason,'')
+ COALESCE(h.previous_status,''),h.new_status
  FROM run_status_history h JOIN agent_runs r ON r.run_id=h.agent_run_id
  WHERE r.repository_full_name=ANY($1) AND r.runner_id=$2 AND r.machine_id=$3
  AND h.recorded_at >= (SELECT activated_at FROM run_transition_monitor)
@@ -60,9 +60,9 @@ func (s *Store) RegisterRunTransitionAlerts(ctx context.Context, repos []string)
 	var alerts []MonitorNotification
 	for rows.Next() {
 		var n MonitorNotification
-		var repo, previous, next, source, base, reason string
+		var repo, previous, next string
 		var issue int
-		if err := rows.Scan(&n.RunID, &repo, &issue, &n.Runner, &n.Machine, &n.Generation, &n.EpisodeID, &previous, &next, &source, &base, &reason); err != nil {
+		if err := rows.Scan(&n.RunID, &repo, &issue, &n.Runner, &n.Machine, &n.Generation, &n.EpisodeID, &previous, &next); err != nil {
 			rows.Close()
 			return err
 		}
@@ -73,11 +73,7 @@ func (s *Store) RegisterRunTransitionAlerts(ctx context.Context, repos []string)
 		n.Rule = "unlisted_run_transition"
 		n.Level = "warning"
 		n.Threshold = 1
-		task := TaskIssueURL(repo, issue)
-		if !HasWritableTaskIssue(source) {
-			task = fmt.Sprintf("run: %s\nsource: %s\nbase: %s\nstatus: %s\nreason: %s", n.RunID, TaskIssueURL(source, issue), base, next, reason)
-		}
-		n.Message = fmt.Sprintf("sushisoup unlisted run transition\n%s\n%s -> %s\nhistory_id: %d\ngeneration: %s\nObservation only; transition was allowed.", task, previous, next, n.EpisodeID, n.Generation)
+		n.Message = fmt.Sprintf("sushisoup unlisted run transition\nhttps://github.com/%s/issues/%d\n%s -> %s\nhistory_id: %d\ngeneration: %s\nObservation only; transition was allowed.", repo, issue, previous, next, n.EpisodeID, n.Generation)
 		alerts = append(alerts, n)
 	}
 	rows.Close()

@@ -3,7 +3,6 @@ package store
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 
 	"github.com/uuta/sushisoup/internal/herdr"
 	"github.com/uuta/sushisoup/internal/pyjson"
@@ -15,7 +14,6 @@ import (
 type PMRun struct {
 	RunID            string        `json:"run_id"`
 	Repository       string        `json:"repository_full_name"`
-	SourceRepository string        `json:"source_repository"`
 	Issue            int           `json:"github_issue_number"`
 	Status           string        `json:"status"`
 	BlockReason      *string       `json:"block_reason"`
@@ -31,15 +29,6 @@ type PMRun struct {
 	EngineerEngine string         `json:"engineer_engine"`
 	EngineerModel  string         `json:"engineer_model"`
 	EngineerEffort string         `json:"engineer_effort"`
-}
-
-func (r PMRun) HasWritableTaskIssue() bool { return HasWritableTaskIssue(r.SourceRepository) }
-
-func (r PMRun) TaskName() string {
-	if !r.HasWritableTaskIssue() {
-		return "run " + r.RunID
-	}
-	return fmt.Sprintf("%s#%d", r.Repository, r.Issue)
 }
 
 func (r PMRun) EngineerPolicy() []string {
@@ -123,7 +112,6 @@ type EngineerPlan struct {
 
 type EngineerPlanInput struct {
 	Worktree *string `json:"worktree"`
-	Title    string  `json:"issue_title"`
 	Contract string  `json:"issue_contract"`
 }
 

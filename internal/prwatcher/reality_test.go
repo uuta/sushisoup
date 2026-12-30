@@ -229,7 +229,7 @@ func TestThreadPageLimits(t *testing.T) {
 	}
 }
 
-var realityArgs = []string{"gh", "pr", "view", "45", "--repo", "o/r", "--json", "number,headRefName,state,mergedAt,createdAt,statusCheckRollup,reviewDecision,comments,latestReviews,mergeable,headRefOid,baseRefName,mergeCommit,mergedBy"}
+var realityArgs = []string{"gh", "pr", "view", "45", "--repo", "o/r", "--json", "number,headRefName,state,mergedAt,statusCheckRollup,reviewDecision,comments,latestReviews,mergeable,headRefOid,baseRefName,mergeCommit,mergedBy"}
 var inlineArgs = []string{"gh", "api", "--paginate", "--slurp", "repos/o/r/pulls/45/comments?per_page=100"}
 
 func realityData() *pyjson.Object {

@@ -26,7 +26,7 @@ func prRow(head, branch string) string {
 	return `{"number":7,"head":{"repo":{"full_name":"o/r"},"user":{"login":"o"},"ref":"` + branch + `","sha":"` + head + `"},"base":{"ref":"main","repo":{"full_name":"o/r"}}}`
 }
 func TestPMPR(t *testing.T) {
-	for _, name := range []string{"create", "external-create", "external-unattributed-commit", "external-pr-url", "external-pr-qualified", "external-pr-closing", "external-pr-bare", "alternate-base", "existing", "ambiguous", "mismatch", "discovery-nonzero", "discovery-malformed", "discovery-object-empty", "discovery-object-keys", "discovery-null-repo", "remote-nonzero", "remote-changed", "local-head-missing", "local-head-changed", "wrong-remote", "two-push-urls", "remote-default", "configured-default", "parent-branch", "branch-dash", "branch-plus", "detached", "moved-head", "push-bad-stderr", "create-nonzero", "create-timeout", "create-missing", "create-bad-stdout", "create-unverified", "percent-branch", "existing-bool-number", "existing-string-number", "ls-remote-nonzero", "ls-remote-malformed", "ls-remote-empty", "push-timeout", "local-dirty", "discovery-short-circuit", "discovery-bad-stderr", "remote-bad-stderr", "writer-record-refused", "after-create-mismatch", "residual", "residual-replay", "residual-hidden", "residual-fence", "residual-preview-error", "residual-remote-moved", "residual-nonzero", "residual-timeout", "residual-bad-url", "residual-missing"} {
+	for _, name := range []string{"create", "alternate-base", "existing", "ambiguous", "mismatch", "discovery-nonzero", "discovery-malformed", "discovery-object-empty", "discovery-object-keys", "discovery-null-repo", "remote-nonzero", "remote-changed", "local-head-missing", "local-head-changed", "wrong-remote", "two-push-urls", "remote-default", "configured-default", "parent-branch", "branch-dash", "branch-plus", "detached", "moved-head", "push-bad-stderr", "create-nonzero", "create-timeout", "create-missing", "create-bad-stdout", "create-unverified", "percent-branch", "existing-bool-number", "existing-string-number", "ls-remote-nonzero", "ls-remote-malformed", "ls-remote-empty", "push-timeout", "local-dirty", "discovery-short-circuit", "discovery-bad-stderr", "remote-bad-stderr", "writer-record-refused", "after-create-mismatch", "residual", "residual-replay", "residual-hidden", "residual-fence", "residual-preview-error", "residual-remote-moved", "residual-nonzero", "residual-timeout", "residual-bad-url", "residual-missing"} {
 		t.Run("pm-pr-"+name, func(t *testing.T) {
 			git, err := exec.LookPath("git")
 			require.NoError(t, err)
@@ -46,17 +46,7 @@ func TestPMPR(t *testing.T) {
 			setupGit(wt, "push", "--quiet", "origin", "main")
 			setupGit(wt, "remote", "set-url", "--push", "origin", "https://github.com/o/r.git")
 			setupGit(wt, "checkout", "--quiet", "-b", "feat/1")
-			baseHead := setupGit(wt, "rev-parse", "HEAD")
-			external := strings.HasPrefix(name, "external-")
-			head := baseHead
-			if external {
-				message := "Implementation for run " + fixtureRunID(1)
-				if name == "external-unattributed-commit" {
-					message = "Ordinary implementation summary"
-				}
-				setupGit(wt, "commit", "--allow-empty", "--quiet", "-m", message)
-				head = setupGit(wt, "rev-parse", "HEAD")
-			}
+			head := setupGit(wt, "rev-parse", "HEAD")
 			branch := "feat/1"
 			if name == "percent-branch" {
 				branch = "feat/é#1"
@@ -84,20 +74,6 @@ func TestPMPR(t *testing.T) {
 			job.Set("source_review_execution_id", passID)
 			job.Set("input", pyjson.O("head_sha", head))
 			body := "Verified fixture body\n\nCloses #1"
-			if external {
-				run.Set("source_repository", "upstream/project")
-				body = "Verified fixture body"
-				switch name {
-				case "external-pr-url":
-					body += " https://github.com/upstream/project/issues/1"
-				case "external-pr-qualified":
-					body += " Upstream/Project#1"
-				case "external-pr-closing":
-					body += " Resolves: o/other#5"
-				case "external-pr-bare":
-					body += " See #1"
-				}
-			}
 			if name == "residual-fence" {
 				body += "\n\n" + "```go\nexample()"
 			}
@@ -129,9 +105,6 @@ func TestPMPR(t *testing.T) {
 			}
 			job.Set("result", result)
 			body = strings.Replace(body, "Closes #1", "Refs #1", 1)
-			if external {
-				body += "\n\nTask run " + fixtureRunID(1) + "."
-			}
 			command := prCommandConfig{Root: root, Git: git, Bare: bare, Mode: name}
 			shellQuote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 			script := "#!/bin/sh\nexec " + shellQuote(binary) + " -test.run=^TestPRCommandChild$ -- git \"$@\"\n"
@@ -142,11 +115,9 @@ func TestPMPR(t *testing.T) {
 			issueScript := ""
 			writerRepo := "o/r"
 			var hostArgs []string
-			if residual || external {
+			if residual {
 				hostArgs = []string{"--hostname", "github.com"}
 				writerRepo = "github.com/o/r"
-			}
-			if residual {
 				object(job.Get("input")).Set("review_status", "residual")
 				object(job.Get("input")).Set("must_fix", []any{pyjson.O("title", "Residual defect")})
 				issueScript = "if [ \"$1\" = issue ]; then\nprintf '%s\\0' \"$@\" > " + shellQuote(filepath.Join(root, "issue-args")) + "\n"
@@ -197,9 +168,6 @@ func TestPMPR(t *testing.T) {
 			discovery := gh.Result{Out: "[]"}
 			remote := gh.Result{Out: head + "\n"}
 			verified := gh.Result{Out: "[" + strings.Replace(prRow(head, branch), `"base":{"ref":"main"`, `"base":{"ref":"`+base+`"`, 1) + "]"}
-			if name == "external-create" {
-				verified.Out = strings.NewReplacer(`"full_name":"o/r"`, `"full_name":"O/R"`, `"login":"o"`, `"login":"O"`).Replace(verified.Out)
-			}
 			code := ""
 			uncertain := false
 			gitCount := len(gitArgs)
@@ -210,11 +178,6 @@ func TestPMPR(t *testing.T) {
 			refuse := func(c string, n int) { code = c; gitCount = n; writer = false; ghCount = 1; completeWriter = false }
 			pushFailure := func(n int) { refuse("pr_branch_publication_failed", n) }
 			switch name {
-			case "external-pr-url", "external-pr-qualified", "external-pr-closing", "external-pr-bare":
-				refuse("external_pr_text_refused", len(gitArgs))
-				ghCount = 2
-			case "external-unattributed-commit":
-				pushFailure(9)
 			case "local-head-missing":
 				object(job.Get("input")).Set("head_sha", nil)
 				refuse("pr_reviewed_head_missing", 0)
@@ -506,9 +469,6 @@ Outcome: passed
 					if uncertain {
 						return strings.Contains(reason, "inspect external reality before retrying")
 					}
-					if name == "external-unattributed-commit" && !strings.Contains(reason, "must include the assigned run ID "+fixtureRunID(1)) {
-						return false
-					}
 					return strings.HasPrefix(reason, "PR creation was not attempted ("+code+"):")
 				}), persisted, uncertain, (*store.DeliveryReceipt)(nil)).Return(true, nil).Once()
 			}
@@ -522,12 +482,7 @@ Outcome: passed
 				{"rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + base + "^{commit}"},
 				{"fetch", "origin", "--", "refs/heads/" + base},
 				{"rev-parse", "--verify", "--quiet", "FETCH_HEAD^{commit}"},
-				{"log", "--format=%B%x00", head, "^" + baseHead, "--"},
-			}
-			if name == "external-unattributed-commit" {
-				// Include the publication guard scan in the trace at the rejected push position.
-				gitArgs = append(gitArgs[:gitCount:gitCount], scan...)
-				gitCount = len(gitArgs)
+				{"log", "--format=%B%x00", head, "^" + head, "--"},
 			}
 			for index, args := range gitArgs[:gitCount] {
 				if len(args) > 0 && (args[0] == "push" && len(args) > 2 || index == 2 && strings.HasPrefix(name, "existing")) {
@@ -562,9 +517,7 @@ Outcome: passed
 			if pid > 0 {
 				require.Eventually(t, func() bool { return errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH) }, time.Second, time.Millisecond, "writer process group leaked: %d", pid)
 			}
-			if name == "external-unattributed-commit" {
-				require.Empty(t, setupGit(bare, "for-each-ref", "--format=%(refname)", "refs/heads/"+branch))
-			} else if gitCount >= 10 && name != "push-timeout" && name != "push-bad-stderr" && name != "existing" && !strings.HasPrefix(name, "existing-") {
+			if gitCount >= 10 && name != "push-timeout" && name != "push-bad-stderr" && name != "existing" && !strings.HasPrefix(name, "existing-") {
 				require.Equal(t, head, setupGit(bare, "rev-parse", "refs/heads/"+branch))
 			}
 		})

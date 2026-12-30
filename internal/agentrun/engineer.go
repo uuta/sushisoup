@@ -6,7 +6,6 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/uuta/sushisoup/internal/gh"
@@ -137,7 +136,7 @@ func engineer(db Store, report store.EngineerReport, tree string, d Dependencies
 				if e != nil {
 					fmt.Fprintf(errout, "WARN: rejection notification context unavailable: %s\n", class(e))
 				} else if run.Status == "blocked" && stringValue(run.BlockReason) == stringValue(blocked.BlockReason) && run.Metadata.Generation == report.Generation && run.Metadata.Assignment != nil && run.Metadata.Assignment.StepID == report.Step {
-					if e = n.CommentPMRun(run); e != nil {
+					if e = n.CommentBlocked(run.Repository, run.Issue, run.RunID, run.BlockReason); e != nil {
 						fmt.Fprintf(errout, "WARN: rejection notification failed: %s\n", class(e))
 					}
 				}
@@ -151,7 +150,7 @@ func engineer(db Store, report store.EngineerReport, tree string, d Dependencies
 		if e != nil {
 			fmt.Fprintf(errout, "WARN: blocker notification context unavailable: %s\n", class(e))
 		} else if run.Status == "blocked" && run.Metadata.Generation == row.Generation && run.Metadata.SubmissionID == row.SubmissionID {
-			if e = n.CommentPMRun(run); e != nil {
+			if e = n.CommentBlocked(run.Repository, run.Issue, run.RunID, run.BlockReason); e != nil {
 				fmt.Fprintf(errout, "WARN: blocker notification failed: %s\n", class(e))
 			}
 		}
@@ -235,7 +234,7 @@ func submitOnce(db Store, a store.EngineerReport, tree string, d Dependencies) (
 	if e != nil {
 		return nil, false, e
 	}
-	if !strings.EqualFold(gh.RemoteRepository(strip(remote)), a.Repo) {
+	if gh.RemoteRepository(strip(remote)) != a.Repo {
 		return nil, false, store.EngineerRejected("worktree origin does not match the assigned repository")
 	}
 	if _, e = git("merge-base", "--is-ancestor", a.Base, a.Head); e != nil {

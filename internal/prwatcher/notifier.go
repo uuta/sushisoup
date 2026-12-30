@@ -42,18 +42,12 @@ func (n *LiveNotifier) configured() runnotify.Notifier {
 	return shared
 }
 func (n *LiveNotifier) Comment(row *store.WatcherRun, reason string) error {
-	if !row.HasWritableTaskIssue() {
-		return nil
-	}
 	return n.configured().CommentBlocked(row.Repository, row.Issue, row.RunID, &reason)
 }
 
 // Blocked is observed by workflow monitor from committed transition history.
 func (n *LiveNotifier) Blocked(_ *store.WatcherRun, _ bool) error { return nil }
 func (n *LiveNotifier) ContractReset(row *store.WatcherRun, message string) error {
-	if !row.HasWritableTaskIssue() {
-		return nil
-	}
 	result := n.configured().GH([]string{"issue", "comment", strconv.Itoa(row.Issue), "--repo", row.Repository, "--body", message})
 	if err := runnotify.DecodeGH(result); err != nil {
 		return err

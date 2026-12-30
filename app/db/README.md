@@ -791,23 +791,3 @@ launcher requires the old unique key, so keep it stopped across this cutover.
 Verify with one sandbox issue on two bases. Check that each run gets its own
 branch, worktree and PR, that the issue stays open after the first merge, and
 that it closes after the last unfinished run completes.
-
-## External task sources (migration 040)
-
-Migration 040 adds nullable `source_repository` to the per-base unique key.
-A null source identifies a local task. Existing run IDs, bases, branches and
-worktrees are preserved. The down migration refuses atomically while any
-external run exists. Its approval and original task evidence stay in the
-existing `run_enqueued` event.
-
-Use the stopped-services cutover documented for migration 039. Rehearse the
-migration and rollback on a copy, drain Engineer work, stop all services, back
-up the live database, then migrate and install the matching build. Run
-`sushisoup doctor` before restarting. Keep old builds stopped across the
-cutover.
-
-For the maintainer check, follow the
-[fork setup and approval procedure](../../docs/sushisoup.md#running-a-task-from-a-repository-you-can-read)
-using a source repository where the runner has read access only. Verify the
-work PR reaches ready, then inspect runner activity for source writes or
-cross-references to the source issue.

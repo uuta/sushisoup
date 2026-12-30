@@ -12,14 +12,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/uuta/sushisoup/internal/basesync"
 	"github.com/uuta/sushisoup/internal/config"
-	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/herdr"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/store"
 )
 
 func TestRewriteClosesBeforeFreshHandoff(t *testing.T) {
-	for _, state := range []string{"closed", "external-closed", "absent", "mismatch", "uncertain", "restart-reserved", "restart-delivery-uncertain"} {
+	for _, state := range []string{"closed", "absent", "mismatch", "uncertain", "restart-reserved", "restart-delivery-uncertain"} {
 		t.Run(state, func(t *testing.T) {
 			git, err := exec.LookPath("git")
 			require.NoError(t, err)
@@ -27,12 +26,7 @@ func TestRewriteClosesBeforeFreshHandoff(t *testing.T) {
 			tips := filepath.Join(root, "app", "provider_tips")
 			require.NoError(t, os.MkdirAll(tips, 0700))
 			require.NoError(t, os.WriteFile(filepath.Join(tips, "codex.txt"), []byte("Fixture provider tips"), 0600))
-			branch, basename := "feat/1", "1"
-			external := state == "external-closed"
-			if external {
-				branch, basename = "feat/1-external", "1-external"
-			}
-			wt, bare := filepath.Join(root, ".worktrees", basename), filepath.Join(root, "origin.git")
+			wt, bare := filepath.Join(root, ".worktrees/1"), filepath.Join(root, "origin.git")
 			require.NoError(t, os.MkdirAll(wt, 0700))
 			env := []string{"HOME=" + root, "PATH=/usr/bin:/bin", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
 				"GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@example.test", "GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@example.test"}
@@ -43,7 +37,7 @@ func TestRewriteClosesBeforeFreshHandoff(t *testing.T) {
 			base := g(wt, "rev-parse", "HEAD")
 			g(wt, "remote", "add", "origin", bare)
 			g(wt, "push", "origin", "main")
-			g(wt, "switch", "-c", branch)
+			g(wt, "switch", "-c", "feat/1")
 			require.NoError(t, os.WriteFile(filepath.Join(wt, "discarded_test.go"), []byte("package fixture"), 0600))
 			g(wt, "add", ".")
 			g(wt, "commit", "-m", "discarded")
@@ -53,8 +47,7 @@ func TestRewriteClosesBeforeFreshHandoff(t *testing.T) {
 			row := passRun()
 			row.Set("status", "fixing")
 			row.Set("parent_branch", "main")
-			row.Set("branch_name", branch)
-			row.Set("worktree_basename", basename)
+			row.Set("branch_name", "feat/1")
 			run := fixtureRow[store.PMRun](t, row)
 			run.Metadata.EngineerBackend = "herdr"
 			run.Metadata.Generation = passID
@@ -68,19 +61,13 @@ func TestRewriteClosesBeforeFreshHandoff(t *testing.T) {
 			claimed.EffectState = "applying"
 			plan := &store.RewritePlan{Title: "Claimed title", URL: "https://github.com/o/r/issues/1", Contract: "Claimed contract",
 				InitialBase: base, HeadSHA: head, Defects: []store.RewriteDefect{{Title: "Defect title", Description: "Defect description"}}}
-			if external {
-				run.SourceRepository = "upstream/project"
-				plan.Title = "Approved title"
-				plan.Contract = "Owner replacement body"
-				plan.URL = run.TaskName()
-			}
 			effect := &claimed
 			restarting := strings.HasPrefix(state, "restart-")
 			if restarting {
 				job.EffectState = "applying"
 				effect = job
 				gitRunner := basesync.Runner{Git: git, Environment: env}
-				restore, err := gitRunner.RestoreBaseTree(wt, "main", "origin", branch, "main", base, head, job.ID, basesync.RestoreOutcome{}, func(reserved basesync.RestoreOutcome) error {
+				restore, err := gitRunner.RestoreBaseTree(wt, "main", "origin", "feat/1", "main", base, head, job.ID, basesync.RestoreOutcome{}, func(reserved basesync.RestoreOutcome) error {
 					plan.ReservedRestore = reserved
 					return nil
 				})
@@ -106,9 +93,6 @@ func TestRewriteClosesBeforeFreshHandoff(t *testing.T) {
 			if restarting {
 				closeState = "absent"
 			}
-			if external {
-				closeState = "closed"
-			}
 			identity, err := run.Binding.Identity()
 			require.NoError(t, err)
 			snapshot := &herdr.WorkspaceSnapshot{}
@@ -119,13 +103,7 @@ func TestRewriteClosesBeforeFreshHandoff(t *testing.T) {
 			}
 			closeCall := old.EXPECT().CloseBoundWorkspace(identity, wt, snapshot).Return(closeState, "fixture close", closeErr).Once().NotBefore(read)
 			policy := run.EngineerPolicy()
-			github := NewMockGitHub(t)
-			var githubCalls [][]string
-			github.EXPECT().Run(mock.Anything).RunAndReturn(func(args []string) gh.Result {
-				githubCalls = append(githubCalls, args)
-				return gh.Result{Code: 1, Err: "unexpected GitHub call during rewrite"}
-			}).Maybe()
-			w := worker{db: db, tipsCheckout: root, d: Dependencies{Git: git, Environment: env, GH: github, NewHerdr: func(session, engine, _ string) (Herdr, error) {
+			w := worker{db: db, tipsCheckout: root, d: Dependencies{Git: git, Environment: env, NewHerdr: func(session, engine, _ string) (Herdr, error) {
 				require.Equal(t, "codex", engine)
 				if session == identity.Session {
 					return old, nil
@@ -156,9 +134,6 @@ func TestRewriteClosesBeforeFreshHandoff(t *testing.T) {
 				require.Equal(t, base, restore.BaseSHA)
 				require.Equal(t, head, g(wt, "rev-parse", "HEAD^"))
 				require.Empty(t, g(wt, "diff", base, "HEAD"))
-				if external {
-					require.Contains(t, g(wt, "log", "-1", "--format=%B"), run.RunID)
-				}
 				if restarting {
 					require.Equal(t, plan.ReservedRestore, restore)
 				}
@@ -176,18 +151,7 @@ func TestRewriteClosesBeforeFreshHandoff(t *testing.T) {
 				return strings.Contains(strings.Join(argv, " "), "pinned-engineer") && strings.Contains(strings.Join(argv, " "), `model_reasoning_effort="high"`)
 			})).Return(nil).Once().NotBefore(bind)
 			fresh.EXPECT().DeliverBound(newIdentity, mock.MatchedBy(func(prompt string) bool {
-				contract := plan.Title + "\n" + plan.URL + "\n\n" + plan.Contract
-				if external {
-					for _, forbidden := range []string{"Original upstream body", "github.com/upstream/project/issues/1", "github.com/o/r/issues/1"} {
-						if strings.Contains(prompt, forbidden) {
-							return false
-						}
-					}
-					if !strings.Contains(prompt, "work PR when available") {
-						return false
-					}
-				}
-				return strings.Contains(prompt, contract) &&
+				return strings.Contains(prompt, "Claimed title\nhttps://github.com/o/r/issues/1\n\nClaimed contract") &&
 					strings.Contains(prompt, "Defect title\n  Defect description") && strings.Contains(prompt, rewriteInstruction) &&
 					strings.Contains(prompt, "--base-sha "+rotated.Rewrite.RestoreSHA) &&
 					!strings.Contains(prompt, "stale-")
@@ -196,7 +160,6 @@ func TestRewriteClosesBeforeFreshHandoff(t *testing.T) {
 			ok, err := w.apply(cfg, run, job)
 			require.NoError(t, err)
 			require.True(t, ok)
-			require.Empty(t, githubCalls)
 		})
 	}
 }

@@ -128,7 +128,7 @@ func (w *worker) push(wt, defaultBranch string, run *store.PMRun, head string) e
 		return err
 	}
 	destinations := splitlines(urls)
-	if len(destinations) != 1 || !strings.EqualFold(gh.RemoteRepository(destinations[0]), run.Repository) {
+	if len(destinations) != 1 || gh.RemoteRepository(destinations[0]) != run.Repository {
 		return baseError("push destination does not match the assigned GitHub repository")
 	}
 	branch := run.Branch
@@ -211,13 +211,7 @@ func (w *worker) push(wt, defaultBranch string, run *store.PMRun, head string) e
 
 func (w *worker) checkIssueCommits(wt string, run *store.PMRun, head string) error {
 	git := basesync.Runner{Git: w.d.Git, Environment: w.d.Environment, TimeoutFor: func([]string) time.Duration { return w.d.PushTimeout }}
-	var err error
-	if run.HasWritableTaskIssue() {
-		err = git.CheckIssueCommits(wt, run.ParentBranch, "origin", head, run.Repository, run.Issue)
-	} else {
-		err = git.CheckExternalTaskCommits(wt, run.ParentBranch, "origin", head, run.SourceRepository, run.Repository, run.Issue, run.RunID)
-	}
-	if err != nil {
+	if err := git.CheckIssueCommits(wt, run.ParentBranch, "origin", head, run.Repository, run.Issue); err != nil {
 		return prePR(prBranchPublicationFailed, err.Error())
 	}
 	return nil

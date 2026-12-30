@@ -400,7 +400,7 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 			return fail(e)
 		}
 		db.Close()
-		if e = n.CommentPMRun(run); e != nil {
+		if e = n.CommentBlocked(run.Repository, run.Issue, run.RunID, run.BlockReason); e != nil {
 			fmt.Fprintf(errout, "WARN: blocked GitHub notification raised for %s#%d: %s: %s\n", v["repo"], issue, class(e), e)
 		}
 		fmt.Fprintf(errout, "%s#%d: status=%s block_reason=%s\n", v["repo"], issue, run.Status, repr(stringValue(run.BlockReason)))

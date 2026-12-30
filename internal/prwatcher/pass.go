@@ -82,7 +82,6 @@ func (d PassDependencies) reconcile(run *store.WatcherRun, r PRReality) (*store.
 	s.ciValidator = d.CIRetry
 	s.ciRerunner = d.CIRerun
 	s.ciClient = d.CIClient
-	s.now = d.Now
 	return s.reconcile()
 }
 
@@ -103,7 +102,6 @@ func CheckOnce(d PassDependencies) ([]*store.WatcherRun, error) {
 		repo := run.Repository
 		issue := run.Issue
 		firstClaim := run.FirstClaimAt
-		approval := run.Approval
 		if run.PRNumber == nil {
 			row, e := d.reconcile(run, PRReality{PRNumber: "0"})
 			if e != nil {
@@ -127,11 +125,6 @@ func CheckOnce(d PassDependencies) ([]*store.WatcherRun, error) {
 			continue
 		}
 		owned := reality.Exists && equalPR(integerIdentity(reality.PRNumber), run.PRNumber) && reality.HeadBranch == run.Branch
-		if owned && !run.HasWritableTaskIssue() && !reality.Merged && !reality.Closed &&
-			reality.BaseBranch == run.ParentBranch && !reality.RollupKnown {
-			fmt.Fprintf(d.Stderr, "WARN: deferring PR watch for run %s: required checks observation could not be verified\n", run.RunID)
-			continue
-		}
 		absent := !reality.Exists && equalPR(integerIdentity(reality.PRNumber), run.PRNumber)
 		if owned || absent {
 			var row *store.WatcherRun
@@ -163,7 +156,6 @@ func CheckOnce(d PassDependencies) ([]*store.WatcherRun, error) {
 		}
 		// Projection and contract writes return rows without list-only claim history.
 		run.FirstClaimAt = firstClaim
-		run.Approval = approval
 		row, e := d.reconcile(run, reality)
 		if e != nil {
 			return nil, e

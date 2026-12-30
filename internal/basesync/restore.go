@@ -18,7 +18,7 @@ var commitID = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 // RestoreBaseTree discards the reviewed implementation with one forward
 // commit. Git's fast-forward updates the branch and tracked worktree together,
 // with its own index and overwrite checks after the snapshot/refusal preflight.
-func (w *Runner) RestoreBaseTree(wt, parent, remote, branch, managed, initial, reviewed, step string, reserved RestoreOutcome, reserve func(RestoreOutcome) error, runID ...string) (out RestoreOutcome, err error) {
+func (w *Runner) RestoreBaseTree(wt, parent, remote, branch, managed, initial, reviewed, step string, reserved RestoreOutcome, reserve func(RestoreOutcome) error) (out RestoreOutcome, err error) {
 	if !commitID.MatchString(initial) || !commitID.MatchString(reviewed) {
 		return out, baseError("base restore requires the issue branch and exact assignment and reviewed commits")
 	}
@@ -40,9 +40,6 @@ func (w *Runner) RestoreBaseTree(wt, parent, remote, branch, managed, initial, r
 		return out, err
 	}
 	message := "Restore base tree for local review rewrite " + step
-	if len(runID) != 0 && runID[0] != "" {
-		message += "\n\nTask run " + runID[0] + "."
-	}
 	base, restore := reserved.BaseSHA, reserved.RestoreSHA
 	if head != reviewed && head != restore {
 		return out, baseError("feature HEAD changed after the review authorized the base restore")

@@ -33,23 +33,19 @@ func ParseIssueReference(ref string) (string, int, error) {
 	return repo, n, nil
 }
 
-const runUsage = "usage: sushisoup run OWNER/REPO#N [--base BRANCH] [--config PATH]\n       sushisoup run https://github.com/OWNER/REPO/issues/N --repo OWNER/FORK [--base BRANCH] [--task-file PATH] [--approve CODE] [--config PATH]"
+const runUsage = "usage: sushisoup run OWNER/REPO#N [--base BRANCH] [--config PATH]"
 
 type enqueueOptions struct {
-	repo, path                  string
-	workRepo, taskFile, approve string
-	number                      int
-	base                        *string
-	configGiven, approveGiven   bool
+	repo, path  string
+	number      int
+	base        *string
+	configGiven bool
 }
 
 func parseEnqueue(args []string) (enqueueOptions, error) {
 	var o enqueueOptions
 	flags := flag.NewFlagSet("run", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	flags.StringVar(&o.workRepo, "repo", "", "work repository")
-	flags.StringVar(&o.taskFile, "task-file", "", "replacement task body")
-	flags.StringVar(&o.approve, "approve", "", "approval code from the preview")
 	flags.StringVar(&o.path, "config", "", "repositories config path")
 	flags.Func("base", "run base branch", func(value string) error {
 		if o.base != nil {
@@ -71,10 +67,7 @@ func parseEnqueue(args []string) (enqueueOptions, error) {
 	if flags.NArg() != 0 {
 		return o, errors.New(runUsage)
 	}
-	flags.Visit(func(f *flag.Flag) {
-		o.configGiven = o.configGiven || f.Name == "config"
-		o.approveGiven = o.approveGiven || f.Name == "approve"
-	})
+	flags.Visit(func(f *flag.Flag) { o.configGiven = o.configGiven || f.Name == "config" })
 
 	if strings.Contains(ref, "://") {
 		u, err := url.Parse(ref)
@@ -119,17 +112,15 @@ func runEnqueue(args []string, dir string, load func() (Dependencies, error), ou
 	if err != nil {
 		return refuse(err)
 	}
-	id, err := enqueueCommand(o, dir, d, out)
+	id, err := enqueueCommand(o, dir, d)
 	if err != nil {
 		return refuse(err)
 	}
-	if id != "" {
-		fmt.Fprintln(out, id)
-	}
+	fmt.Fprintln(out, id)
 	return 0
 }
 
-func enqueueCommand(o enqueueOptions, dir string, d Dependencies, out io.Writer) (string, error) {
+func enqueueCommand(o enqueueOptions, dir string, d Dependencies) (string, error) {
 	ctx := d.commandContext
 	child := d.Environment
 	home, err := d.Home()
@@ -151,47 +142,19 @@ func enqueueCommand(o enqueueOptions, dir string, d Dependencies, out io.Writer)
 	if err != nil {
 		return "", err
 	}
-	target := o.workRepo
-	if target == "" {
-		target = o.repo
-	}
 	for _, repo := range repos {
-		if !repo.Enabled || !strings.EqualFold(repo.FullName, target) {
+		if !repo.Enabled || !strings.EqualFold(repo.FullName, o.repo) {
 			continue
-		}
-		c := cycle{ctx: ctx, cli: ctx, gh: d.GH, w: io.Discard, environment: child}
-		var external *externalEnqueue
-		if !strings.EqualFold(o.repo, repo.FullName) {
-			task, err := c.externalTask(o, dir, repo)
-			if err != nil {
-				return "", err
-			}
-			if !strings.EqualFold(task.source, repo.FullName) {
-				if o.approve != task.approval.Code {
-					task.preview(out, repo.FullName)
-					if o.approveGiven {
-						return "", errors.New("approval code does not match the current task")
-					}
-					return "", nil
-				}
-				external = &task
-			}
-		}
-		if external == nil && (o.approveGiven || o.taskFile != "") {
-			return "", errors.New("--approve and --task-file require an external source")
 		}
 		db, id, err := d.Open(ctx)
 		if err != nil {
 			return "", fmt.Errorf("could not open runner database (%T)", err)
 		}
 		defer db.Close()
-		c.db, c.id = db, id
-		if external != nil {
-			return c.enqueueExternal(repo, *external)
-		}
+		c := cycle{ctx: ctx, cli: ctx, db: db, id: id, gh: d.GH, w: io.Discard, environment: child}
 		return c.enqueue(repo, o.number, o.base)
 	}
-	return "", fmt.Errorf("repository %s is not enabled in %s", target, path)
+	return "", fmt.Errorf("repository %s is not enabled in %s", o.repo, path)
 }
 
 func (c cycle) enqueue(repo config.Repository, number int, base *string) (string, error) {

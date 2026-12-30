@@ -60,10 +60,6 @@ func resume(db Store, o options, issue int, d Dependencies, out, errout io.Write
 	if err != nil {
 		return fail(err)
 	}
-	if !run.HasWritableTaskIssue() {
-		fmt.Fprintf(out, "run %s: status=%s; resumed by %s at %s; audit saved\n", run.RunID, event.Status, login, event.ResumedAt)
-		return 0
-	}
 	// Use the committed event so the Issue comment and DB audit agree, including time.
 	raw := event.Audit
 	body := fmt.Sprintf("Agent run resumed: %s → %s.\n\nResume audit (quoted JSON data):\n\n```json\n%s\n```", event.PreviousStatus, event.Status, raw)
@@ -90,9 +86,6 @@ func resumeEligibility(github GitHub, repo string, issue int, run *store.PMRun) 
 	case "blocked":
 	default:
 		return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "resume requires a blocked or cancelled run; nothing was resumed")
-	}
-	if !run.HasWritableTaskIssue() {
-		return nil
 	}
 	result := github.Run([]string{"issue", "view", fmt.Sprint(issue), "--repo", gh.ResidualHost + "/" + repo, "--json", "state"})
 	value, err := pyjson.Decode([]byte(result.Out))

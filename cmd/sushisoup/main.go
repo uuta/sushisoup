@@ -165,7 +165,7 @@ func runWithEnvironment(args []string, load runtimeenv.Loader, out, errout io.Wr
 			}
 			defer db.Close()
 			run, err := db.ResolveRun(ctx, id, "", 0)
-			return basesync.RunIdentity{ID: run.ID, Repo: run.Repo, Branch: run.Branch, Issue: run.Issue, Base: run.Parent, SourceRepository: run.SourceRepository}, err
+			return basesync.RunIdentity{Repo: run.Repo, Branch: run.Branch, Issue: run.Issue}, err
 		})
 	case "record-review-comment-resolution":
 		return resolution.Command(args, load, func(env runtimeenv.Environment, stderr io.Writer) resolution.GitHub {

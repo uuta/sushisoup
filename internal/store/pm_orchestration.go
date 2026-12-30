@@ -137,21 +137,6 @@ func (s *Store) PMFinishTriage(runID string, stepID, kind string, document json.
 		if !authorized {
 			return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "triage review authorization changed")
 		}
-		if source, _ := run.Get("source_repository").(string); !HasWritableTaskIssue(source) {
-			snapshot, err := reviewOne(tx.tx, `SELECT i.title,i.body FROM work_records w
-                JOIN issue_snapshots i ON i.work_record_id=w.id
-                WHERE w.agent_run_id=$1 AND i.run_generation=$2`, run.Get("run_id"), parent.Get("run_generation"))
-			if err != nil {
-				return err
-			}
-			if snapshot == nil {
-				return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "external task handoff requires its approved snapshot")
-			}
-			input.Set("run_id", run.Get("run_id"))
-			input.Set("source_repository", source)
-			input.Set("issue_title", snapshot.Get("title"))
-			input.Set("issue_contract", snapshot.Get("body"))
-		}
 		input.Delete("rewrite")
 		if kind == "fix_handoff" && review.Get("rewrite_authorized") == true {
 			input.Set("rewrite", true)

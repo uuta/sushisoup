@@ -35,66 +35,15 @@ sushisoup run https://github.com/owner/repo/issues/123 --config /path/to/reposit
 
 Like `sushisoup up`, `sushisoup run` uses an explicit `--config PATH` first.
 Otherwise it looks in the sushisoup checkout you invoke it from, then under
-`~/.config/sushisoup/`. If you started `sushisoup up` with a custom config,
-pass that same path to `sushisoup run --config PATH`.
+`~/.config/sushisoup/`. If you started `sushisoup up` with a custom config
+or started the launcher by hand with a different file, pass that same path
+to `sushisoup run --config PATH`.
 
-For a local task, the issue must be open on github.com and its repository must
-be enabled.
+The issue must be open on github.com and its repository must be enabled.
 Success prints the run ID and exits 0. The launcher picks up the queued row
 when capacity is available, regardless of status labels. A refusal exits 2
 and writes its reason to stderr. For an existing run, it shows the run ID
 and status.
-
-## Running a task from a repository you can read
-
-Prepare the work repository before queueing a task.
-
-1. Create or choose a fork you can push to, sync the target branch with upstream,
-   and push the updated base to the fork. Use GitHub's **Sync fork** for the
-   default branch, or merge the upstream branch locally and push the fork
-   branch. Resolve conflicts before queueing.
-2. Add the fork as an enabled entry in the same `repositories.yml` used by
-   `sushisoup up`. The managed checkout's `origin` must point to the fork.
-3. Enable GitHub Actions in the fork and enable any disabled workflows. Ensure
-   the selected base has workflows that run for pull requests in the fork.
-   Configure the secrets, permissions, and runners those jobs require.
-4. If the fork uses issue filing, enable Issues and provision the labels
-   used by the runner, including `observation` and `release-blocker`.
-
-Run the command once to preview the source title and body, resolved work
-repository and base, and approval code. Use `--task-file PATH` to supply your
-own task body. The preview includes both bodies in that case. The original
-stays in the enqueue record as evidence and the replacement is the approved
-contract. The preview shows control characters and literal backslashes as
-escape sequences so the terminal cannot interpret them. A preview writes
-nothing.
-
-```sh
-sushisoup run https://github.com/upstream/project/issues/123 --repo owner/fork --base main
-sushisoup run https://github.com/upstream/project/issues/123 --repo owner/fork --base main --approve CODE
-```
-
-Repeat the same options, including `--task-file` when used. The command prints
-a fresh preview and refuses to queue if the approval code has gone stale.
-Without `--base`, it uses the fork's configured `default_branch`. Source labels
-and comments have no workflow role. Approval gives the Engineer the task text
-for every claim and handoff. The Engineer runs with full access and the owner's
-logins. Approve only text you have read and are prepared to let it act on.
-
-Use the printed run ID with `sushisoup run-evidence --run ID` and
-`sushisoup resume --run ID`. Slack identifies the run by its ID, source, base
-and status. Include the assigned run ID in each commit message, pull request
-and filed finding. Publication refuses references to either task issue,
-including bare issue numbers that would link the same-number fork issue,
-and GitHub closing directives. The runner opens the PR in the fork. The owner can
-open an upstream PR by hand later.
-
-A confirmed empty check rollup keeps an external PR out of `ready_to_merge`.
-If the rollup is still empty 15 minutes after PR creation, the run blocks.
-Checks that appear during that window enter the normal CI path. A failed
-status read is handled as an observation failure. If the fork has Issues
-disabled, optional observations remain in run evidence and required residual
-filing blocks the run.
 
 ## Choosing a run base
 

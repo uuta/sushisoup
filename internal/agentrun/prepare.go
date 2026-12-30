@@ -3,7 +3,6 @@ package agentrun
 import (
 	"fmt"
 	"github.com/uuta/sushisoup/internal/gittext"
-	"github.com/uuta/sushisoup/internal/pmprotocol"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/reviewprocess"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
@@ -100,16 +99,10 @@ func prepareCandidate(db Store, a store.EngineerReport, run *store.PMRun, tree s
 	if e != nil {
 		return nil, e
 	}
-	if planning == nil || (run.HasWritableTaskIssue() && strip(planning.Input.Contract) == "") {
+	if planning == nil || strip(planning.Input.Contract) == "" {
 		return nil, store.EngineerRejected("the Engineer assignment has no durable issue contract; candidate NOT recorded")
 	}
 	contract := planning.Input.Contract
-	if !run.HasWritableTaskIssue() {
-		if planning.Input.Title == "" {
-			return nil, store.EngineerRejected("the Engineer assignment has no approved task title; candidate NOT recorded")
-		}
-		contract = run.TaskName() + "\n" + pmprotocol.ExternalTaskPolicy + "\n\n" + planning.Input.Title + "\n\n" + contract
-	}
 	spec, _ := reviewprotocol.Specification(reviewprotocol.Standard)
 	floor := spec.Get("floor").([]any)
 	dropped := pyjson.O()
