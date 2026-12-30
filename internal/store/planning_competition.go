@@ -82,10 +82,10 @@ func (s *Store) completePlanningCompetition(id, owner, generation string, raw an
 			attempt = 2
 		}
 		var usageCount int
-		err = tx.tx.QueryRow(reviewContext, `SELECT count(*) FROM model_call_usage
-			WHERE source='pm' AND source_execution_id=$1 AND run_generation=$2 AND attempt=$3
-			AND outcome='completed' AND call_name=ANY($4)`, id, generation, attempt,
-			[]string{pmprotocol.PlanningPrimary, pmprotocol.PlanningChallenger, pmprotocol.PlanningSynthesis}).Scan(&usageCount)
+		err = tx.tx.QueryRow(reviewContext, `SELECT count(DISTINCT call_name) FROM model_call_usage
+			WHERE source='pm' AND source_execution_id=$1 AND run_generation=$2 AND outcome='completed'
+			AND ((attempt=$3 AND call_name=ANY($4)) OR (attempt IN (1, 2) AND call_name=$5))`, id, generation, attempt,
+			[]string{pmprotocol.PlanningPrimary, pmprotocol.PlanningChallenger}, pmprotocol.PlanningSynthesis).Scan(&usageCount)
 		if err != nil {
 			return err
 		}

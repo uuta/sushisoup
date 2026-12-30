@@ -4,6 +4,10 @@ import "testing"
 
 func TestCredentials(t *testing.T) {
 	for _, tc := range []struct{ source, want string }{
+		{"OAuth client_secret=opaque-value", "OAuth client_secret=[REDACTED]"},
+		{"Cookie: auth=opaque-session; other=opaque-value", "Cookie: [REDACTED]"},
+		{"Cookie: auth=\"opaque-session\"; other=opaque-value", "Cookie: [REDACTED]"},
+		{"{\"client_secret\":\n\"opaque-value\", \"session_cookie\":\n\"opaque-session\"}", "{\"client_secret\":\n\"[REDACTED]\", \"session_cookie\":\n\"[REDACTED]\"}"},
 		{`env -i HOME="$HOME" SUSHISOUP_TEST_DATABASE_URL="$SUSHISOUP_TEST_DATABASE_URL" go test ./...`, `env -i HOME="$HOME" SUSHISOUP_TEST_DATABASE_URL="$SUSHISOUP_TEST_DATABASE_URL" go test ./...`},
 		{`PGPASSWORD='literal password' psql`, `PGPASSWORD='[REDACTED]' psql`},
 		{`--token "literal token" --dry-run`, `--token "[REDACTED]" --dry-run`},

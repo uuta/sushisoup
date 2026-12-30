@@ -1,8 +1,8 @@
 package pmservice
 
 import (
+	"bytes"
 	"errors"
-	"io"
 	"strings"
 	"testing"
 	"time"
@@ -17,10 +17,14 @@ import (
 )
 
 func TestPlanningCompetition(t *testing.T) {
-	for _, scenario := range []string{"handoff", "attention", "source-only", "usage missing", "usage write failed", "ownership changed"} {
+	for _, scenario := range []string{
+		"handoff", "attention", "usage missing", "usage write failed", "ownership changed",
+		"proof corrected", "JSON corrected", "refused twice", "provider failure", "uncertain end", "timeout", "ownership lost before correction",
+	} {
 		t.Run(scenario, func(t *testing.T) {
 			w, job, db, model := executeFixture(t, "planning")
-			w.errout = io.Discard
+			var log bytes.Buffer
+			w.errout = &log
 			job.Set("deadline_at", w.d.Now().Add(time.Minute).Format(time.RFC3339Nano))
 			job.Set("input", pyjson.O("issue_contract", "fixture issue", "challenger_policy", []any{"claude", "fixture-model", "high"}))
 			candidate := func(summary string) *pyjson.Object {
@@ -29,12 +33,32 @@ func TestPlanningCompetition(t *testing.T) {
 			}
 			primary, challenger := candidate("unique primary plan"), candidate("unique challenger plan")
 			synthesis := executeResult("handoff_engineer")
-			proof := "http GET / => status is 200"
-			if scenario == "source-only" {
-				proof = "go test -run TestRoute => assert that the source code contains a route"
+			instructions := func(surface, proof string) string {
+				raw := fixtureJSON(t, []any{pyjson.O("surface", surface, "required_behavioral_proof", proof, "regression_anchor", "Compare base vs worktree")})
+				return "Proof Matrix:\n```json\n" + string(raw) + "\n```"
 			}
-			synthesis.Set("instructions", "Proof Matrix:\n```json\n"+
-				`[{"surface":"HTTP API","required_behavioral_proof":"`+proof+`","regression_anchor":"Compare base vs worktree"}]`+"\n```")
+			synthesis.Set("instructions", instructions("HTTP API", "http GET / => status is 200"))
+			refused := executeResult("handoff_engineer")
+			const secret = "opaque-oauth-value"
+			const cookie = "opaque-session-value"
+			surface := "HTTP API {\"client_secret\":\n\"" + secret + "\", \"session_cookie\":\n\"" + cookie + "\"}"
+			refused.Set("instructions", instructions(surface, "git diff --raw -p base HEAD => output mentions private-model-text"))
+			reason := "Proof Matrix: only source inspection for surface"
+			failureCode := ""
+			switch scenario {
+			case "proof corrected", "refused twice", "ownership lost before correction":
+				failureCode = string(reviewprotocol.CodeInvalidFinalResult)
+			case "JSON corrected":
+				reason = "planning synthesis must return one valid JSON result matching the schema"
+				failureCode = string(reviewprotocol.CodeInvalidFinalResult)
+			case "provider failure":
+				failureCode = string(reviewprotocol.CodeProviderFailure)
+			case "uncertain end":
+				failureCode = string(reviewprotocol.CodeInvalidFinalResult)
+			case "timeout":
+				failureCode = string(reviewprotocol.CodeDeadlineExceeded)
+			}
+			correction := scenario == "proof corrected" || scenario == "JSON corrected" || scenario == "refused twice"
 			if scenario == "attention" {
 				synthesis = executeResult("human_attention")
 				synthesis.Set("human_attention_reason", "Owner must choose the API compatibility policy")
@@ -55,8 +79,16 @@ func TestPlanningCompetition(t *testing.T) {
 				{pmprotocol.PlanningChallenger, "claude", "fixture-model", "high", challenger},
 				{pmprotocol.PlanningSynthesis, "codex", store.DefaultPMModel, store.DefaultPMEffort, synthesis},
 			}
+			if correction {
+				calls = append(calls, calls[2])
+			}
+			var firstSynthesisPrompt string
 			var previous *mock.Call
 			for i, call := range calls {
+				if i == 3 {
+					fence := db.EXPECT().PMCheckPlanningOwnership(passID, "owner", "generation").Return(nil).Once().NotBefore(previous)
+					previous = fence
+				}
 				if i > 0 {
 					db.EXPECT().PMCheckPlanningOwnership(passID, "owner", "generation").Return(ownershipErr).Once()
 				}
@@ -74,10 +106,27 @@ func TestPlanningCompetition(t *testing.T) {
 					}
 					require.Contains(t, o.Prompt, "fixture issue")
 					for _, summary := range []string{"unique primary plan", "unique challenger plan"} {
-						require.Equal(t, i == 2, strings.Contains(o.Prompt, summary))
+						require.Equal(t, i >= 2, strings.Contains(o.Prompt, summary))
 					}
 					if i < 2 || scenario != "usage missing" {
 						o.OnUsage(reviewprocess.Usage{InputFresh: 17})
+					}
+					if i == 2 {
+						firstSynthesisPrompt = o.Prompt
+					}
+					if i == 3 {
+						require.True(t, strings.HasPrefix(o.Prompt, firstSynthesisPrompt))
+						require.Contains(t, o.Prompt, reason)
+						require.NotContains(t, o.Prompt, secret)
+						require.NotContains(t, o.Prompt, cookie)
+						require.NotContains(t, o.Prompt, "private-model-text")
+					}
+					switch {
+					case i == 2 && failureCode != "", i == 3 && scenario == "refused twice":
+						if scenario == "proof corrected" || scenario == "refused twice" || scenario == "ownership lost before correction" {
+							require.ErrorContains(t, o.Validate(refused), reason)
+						}
+						return nil, &reviewprotocol.Error{Code: failureCode, Uncertain: scenario == "uncertain end", Message: "private-model-text"}
 					}
 					if err := o.Validate(call.result); err != nil {
 						return nil, err
@@ -96,30 +145,52 @@ func TestPlanningCompetition(t *testing.T) {
 				}
 				wantOutcome := "completed"
 				var usageErr error
-				if i == 2 {
-					switch scenario {
-					case "source-only":
-						wantOutcome = "failed"
-					case "usage write failed":
-						usageErr = errors.New("usage insert failed")
-					}
+				if i == 2 && failureCode != "" || i == 3 && scenario == "refused twice" {
+					wantOutcome = "failed"
+				}
+				if i == 2 && scenario == "usage write failed" {
+					usageErr = errors.New("usage insert failed")
+				}
+				attempt := 1
+				if i == 3 {
+					attempt = 2
 				}
 				previous = db.EXPECT().RecordModelCallUsage(mock.MatchedBy(func(u store.ModelCallUsage) bool {
-					return u.Source == "pm" && u.ExecutionID == passID && u.Attempt == 1 &&
+					return u.Source == "pm" && u.ExecutionID == passID && u.Attempt == attempt &&
 						u.CallName == call.name && u.Engine == call.engine && u.Model == call.model && u.Effort == call.effort &&
 						u.InputFresh == 17 && u.Outcome == wantOutcome
 				})).Return(usageErr).Once().NotBefore(previous)
 			}
 			step := fixtureRow[store.PMStep](t, job)
 			switch scenario {
-			case "handoff", "attention":
+			case "handoff", "attention", "proof corrected", "JSON corrected":
 				db.EXPECT().PMCompletePlanning(passID, "owner", "generation", fixtureJSON(t, synthesis),
 					store.PlanningCandidates{Primary: primary, Challenger: challenger}).Return(step, nil).Once().NotBefore(previous)
 				require.NoError(t, w.execute(step, w.serviceCwd))
 			default:
-				db.EXPECT().PMFail(passID, "owner", "generation", mock.Anything, scenario == "ownership changed").Return(nil).Once()
+				uncertain := scenario == "ownership changed" || scenario == "ownership lost before correction" || scenario == "uncertain end"
+				var code any = mock.Anything
+				if failureCode != "" {
+					code = failureCode
+				}
+				if scenario == "ownership lost before correction" {
+					code = string(reviewprotocol.CodeExecutionOwnershipChanged)
+					db.EXPECT().PMCheckPlanningOwnership(passID, "owner", "generation").
+						Return(&reviewprotocol.Error{Code: code.(string), Uncertain: true}).Once().NotBefore(previous)
+				}
+				db.EXPECT().PMFail(passID, "owner", "generation", code, uncertain).Return(nil).Once()
 				require.Error(t, w.execute(step, w.serviceCwd))
 			}
+			if correction || scenario == "ownership lost before correction" {
+				require.Contains(t, log.String(), "synthesis attempt 1 rejected: "+reason)
+			}
+			if scenario == "refused twice" {
+				require.Contains(t, log.String(), "synthesis attempt 2 rejected: "+reason)
+			}
+			require.NotContains(t, log.String(), secret)
+			require.NotContains(t, log.String(), cookie)
+			require.NotContains(t, log.String(), "private-model-text")
+
 		})
 	}
 }

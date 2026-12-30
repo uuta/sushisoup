@@ -52,10 +52,13 @@ func Validate(kind string, value any, input *pyjson.Object) (*pyjson.Object, err
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "PM step result fields must be exactly: "+strings.Join(fields, ", "))
 	}
 	action := Text(result, "action")
-	if !slices.Contains(actions, action) {
-		if kind == "pr_preparation" {
-			return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "PR preparation action must be open_pr or human_attention")
-		}
+	switch {
+	case slices.Contains(actions, action):
+	case synthesis:
+		return nil, planningError("planning synthesis action must be handoff_engineer or human_attention")
+	case kind == "pr_preparation":
+		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "PR preparation action must be open_pr or human_attention")
+	default:
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, fmt.Sprintf("invalid %s action %s", kind, pyjson.Repr(result.Get("action"))))
 	}
 	nonempty := func(key string) bool { s, ok := result.Get(key).(string); return ok && pytext.Strip(s) != "" }

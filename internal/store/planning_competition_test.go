@@ -190,20 +190,27 @@ func TestCompletePlanningCompetitionEvidence(t *testing.T) {
 		return raw
 	}
 	_, err = s.PMCompletePlanning(step.ID, selectionOwner, step.Generation, encode(), candidates)
-	require.ErrorContains(t, err, "observable assertion")
+	require.ErrorContains(t, err, `only source inspection for surface "root route"`)
 	result.Set("instructions", "Proof Matrix:\n```json\n"+`[{"surface":"root route","required_behavioral_proof":"http GET / => status is 200","regression_anchor":"base vs worktree"}]`+"\n```")
 	_, err = s.PMCompletePlanning(step.ID, selectionOwner, step.Generation, encode(), candidates)
 	require.ErrorContains(t, err, "all three usage records")
 	require.Empty(t, readEvidence(t, s, "o/r", 1)[0]["planning_events"])
 	for _, call := range []string{pmprotocol.PlanningPrimary, pmprotocol.PlanningChallenger, pmprotocol.PlanningSynthesis} {
-		engine, model, effort := "codex", DefaultPMModel, DefaultPMEffort
-		if call == pmprotocol.PlanningChallenger {
-			engine, model, effort = "claude", "claude-opus-5-5", "high"
+		usage := ModelCallUsage{
+			Source: "pm", ExecutionID: step.ID, CallName: call, Attempt: 1,
+			Engine: "codex", Model: DefaultPMModel, Effort: DefaultPMEffort, Outcome: "completed", ObservedAt: time.Now(),
 		}
-		require.NoError(t, s.RecordModelCallUsage(ModelCallUsage{
-			Source: "pm", ExecutionID: step.ID, CallName: call, Attempt: 1, Engine: engine, Model: model, Effort: effort,
-			Outcome: "completed", ObservedAt: time.Now(),
-		}))
+		switch call {
+		case pmprotocol.PlanningChallenger:
+			usage.Engine, usage.Model, usage.Effort = "claude", "claude-opus-5-5", "high"
+		case pmprotocol.PlanningSynthesis:
+			usage.Outcome = "failed"
+			require.NoError(t, s.RecordModelCallUsage(usage))
+			_, err = s.PMCompletePlanning(step.ID, selectionOwner, step.Generation, encode(), candidates)
+			require.ErrorContains(t, err, "all three usage records")
+			usage.Attempt, usage.Outcome = 2, "completed"
+		}
+		require.NoError(t, s.RecordModelCallUsage(usage))
 	}
 	completed, err := s.PMCompletePlanning(step.ID, selectionOwner, step.Generation, encode(), candidates)
 	require.NoError(t, err)

@@ -1,6 +1,7 @@
 package pmprotocol
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -809,6 +810,28 @@ func TestPlanningSynthesisProofMatrix(t *testing.T) {
 		{"runtime test", "go test ./internal/store -run TestChallenger => completing with missing usage rolls back", true},
 		{"tree changes", "Run `git diff --check` and `git diff --name-status <base> <candidate>` => both exit 0 and the only reported path is canary.txt with status A", true},
 		{"tree summary", "rtk git -C /worktree diff --stat base candidate => one file is added", true},
+		{"raw tree proof", "Run `git diff --raw --no-abbrev <base> HEAD` => exactly one entry reports status A and a mode change from 000000 to 100755 for canary-external.sh", true},
+		{"raw tree proof with patch", "Run `git diff --raw --no-abbrev <base> HEAD -p` => exactly one entry reports status A and a mode change from 000000 to 100755 for canary-external.sh", false},
+		{"summary", "git diff --summary base HEAD => one executable file created", true},
+		{"name only", "git diff --name-only base HEAD => only canary-external.sh is listed", true},
+		{"numeric stat", "git diff --numstat base HEAD => one line added", true},
+		{"short stat", "git diff --shortstat base HEAD => one file changed", true},
+		{"quoted pickaxe value", "git diff --raw -S '-p' <base> HEAD => one file changed", true},
+		{"separate pickaxe value before patch", "git diff --raw -S '--' --patch base HEAD => one file changed", false},
+		{"attached pickaxe value", "git diff --raw -G--patch base HEAD => one file changed", true},
+		{"option-like path after separator", "git diff --raw base HEAD -- -p => one file changed", true},
+		{"quoted patch flag", "git diff --raw base HEAD '--patch' => one file changed", false},
+		{"patch flag assembled from fragments", "git diff --raw base HEAD --pa\"tch\" => one file changed", false},
+		{"patch with raw", "git diff --patch-with-raw --raw base HEAD => one file changed", false},
+		{"patch with stat", "git diff --raw --patch-with-stat base HEAD => one file changed", false},
+		{"patch synonym", "git diff -u --raw base HEAD => one file changed", false},
+		{"unified context", "git diff --raw base HEAD -U0 => one file changed", false},
+		{"grouped short patch", "git diff --raw base HEAD -wp => one file changed", false},
+		{"patch next to semicolon", "git diff --raw <base> HEAD --patch; => one file changed", false},
+		{"patch next to pipe", "git diff --raw <base> HEAD --patch|wc -l => one file changed", false},
+		{"patch next to redirect", "git diff --raw <base> HEAD --patch>out => one file changed", false},
+		{"patch after descriptor redirect", "git diff --raw <base> HEAD 2>&1 --patch => one file changed", false},
+		{"tree check next to semicolon", "git diff <base> HEAD --raw; => one file changed", true},
 		{"tree exit status", "git diff --exit-code base candidate => exit status 1 when the tracked file changes", true},
 		{"review replay", "Apply a follow-up review against a real multi-hunk Git diff with overlapping line ranges, then replay the result => one event records the reviewed head", true},
 		{"run evidence", "Read store and CLI run evidence for an issue with a competed generation => planning_events contains only the competition event", true},
@@ -863,6 +886,42 @@ func TestPlanningSynthesisProofMatrix(t *testing.T) {
 	attention.Set("human_attention_reason", "Owner must select the policy for existing customers.")
 	if _, err := Validate(PlanningSynthesis, attention, nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPlanningProofMatrixDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		rule, instructions, surface string
+		proof                       any
+	}{
+		{rule: "missing section", instructions: "missing"},
+		{rule: "broken JSON block", instructions: "Proof Matrix:\ninvalid"},
+		{rule: "invalid row fields", surface: "CLI", proof: nil},
+		{rule: "missing \" => \" separator", surface: "CLI", proof: "go test private-model-text"},
+		{rule: "missing observable assertion", surface: "CLI", proof: "go test private-model-text => "},
+		{rule: "procedure not concrete", surface: "CLI", proof: "vague => private-model-text"},
+		{rule: "only source inspection", surface: strings.Repeat("界", 200) + "private-model-text", proof: "cat private-model-text => private-model-text"},
+	} {
+		t.Run(tc.rule, func(t *testing.T) {
+			instructions := tc.instructions
+			if tc.surface != "" {
+				rows, err := pyjson.Encode([]any{pyjson.O("surface", tc.surface, "required_behavioral_proof", tc.proof, "regression_anchor", "private-model-text")}, pyjson.Unicode)
+				if err != nil {
+					t.Fatal(err)
+				}
+				instructions = "Proof Matrix:\n```json\n" + string(rows) + "\n```"
+			}
+			err := validateProofMatrix(instructions)
+			if err == nil || !strings.Contains(err.Error(), tc.rule) || strings.Contains(err.Error(), "private-model-text") {
+				t.Fatalf("unexpected diagnostic %v", err)
+			}
+			if tc.surface != "" {
+				surface := strings.TrimSuffix(tc.surface, "private-model-text")
+				if !strings.HasSuffix(err.Error(), fmt.Sprintf("for surface %q", surface)) {
+					t.Fatalf("diagnostic omitted surface: %v", err)
+				}
+			}
+		})
 	}
 }
 

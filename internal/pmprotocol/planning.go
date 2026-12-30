@@ -1,12 +1,14 @@
 package pmprotocol
 
 import (
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/pytext"
+	"github.com/uuta/sushisoup/internal/redact"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
 )
 
@@ -133,57 +135,136 @@ func sourceOnlyProof(procedure, expected string) bool {
 	if diff == nil {
 		return false
 	}
-	// The diff can prove tree properties through its status or summary.
-	// A patch or a plain diff still exposes source text.
 	args, _, _ := strings.Cut(procedure[diff[1]:], "`")
-	treeCheck := false
-	for _, arg := range strings.Fields(args) {
-		switch arg {
-		case "--", "&&", "||", ";", "|":
-			return !treeCheck
-		case "-p", "-u", "--patch", "--patch-with-stat", "--patch-with-raw":
-			return true
-		case "--check", "--name-status", "--stat":
+	return !treeDiffProof(args, expected)
+}
+
+// Read a shell word as adjacent literal, quoted, or escaped fragments. Keep
+// the plan's revision placeholders (such as <base>) as ordinary arguments.
+var diffPlaceholder = regexp.MustCompile(`^<[[:alnum:]_-]+>(?:[[:space:]]|$)`)
+var diffWordPart = regexp.MustCompile(`^(?:'([^']*)'|"((?:\\.|[^"\\])*)"|\\([^\r\n])|([^[:space:]'"\\;&|<>()]+))`)
+var doubleQuoteEscape = regexp.MustCompile(`\\([$"\\])`)
+var shortPatchOption = regexp.MustCompile(`^-[abRzwWs]*[puU]`)
+
+func diffWord(args string) (string, string) {
+	if placeholder := diffPlaceholder.FindString(args); placeholder != "" {
+		word, _, _ := strings.Cut(args, ">")
+		return word + ">", args[len(word)+1:]
+	}
+	var word strings.Builder
+	for {
+		part := diffWordPart.FindStringSubmatch(args)
+		if part == nil {
+			return word.String(), args
+		}
+		word.WriteString(part[1] + doubleQuoteEscape.ReplaceAllString(part[2], "${1}") + part[3] + part[4])
+		args = args[len(part[0]):]
+	}
+}
+
+func treeDiffProof(args, expected string) bool {
+	treeCheck, optionValue := false, false
+	for {
+		args = strings.TrimLeft(args, " \t\r")
+		if args == "" || strings.ContainsRune(";&|)\n", rune(args[0])) {
+			return treeCheck
+		}
+		arg, rest := diffWord(args)
+		if args == rest {
+			if args[0] != '>' && args[0] != '<' {
+				return false
+			}
+			// A redirection target is not an argument to Git.
+			target := strings.TrimLeft(args, "<>")
+			if target != "" && strings.ContainsRune("&|", rune(target[0])) {
+				target = target[1:]
+			}
+			target = strings.TrimLeft(target, " \t")
+			_, args = diffWord(target)
+			if args == target {
+				return false
+			}
+			continue
+		}
+		args = rest
+		if optionValue {
+			optionValue = false
+			continue
+		}
+		flag, _, _ := strings.Cut(arg, "=")
+		switch flag {
+		case "--":
+			return treeCheck
+		case "--patch", "--patch-with-stat", "--patch-with-raw", "--unified", "--binary":
+			return false
+		case "--check", "--name-status", "--stat", "--raw", "--summary", "--name-only", "--numstat", "--shortstat":
 			treeCheck = true
 		case "--exit-code":
 			treeCheck = treeCheck || exitAssertion.MatchString(expected)
 		}
+		switch arg {
+		case "-S", "-G", "-I", "-O", "--find-object", "--diff-filter", "--rotate-to", "--skip-to", "--output", "--diff-algorithm":
+			optionValue = true
+		}
+		if shortPatchOption.MatchString(arg) {
+			return false
+		}
 	}
-	return !treeCheck
+}
+
+func proofSurfaceError(rule, surface string) error {
+	surface = strings.TrimSpace(redact.Credentials(surface))
+	if surface == "" {
+		return planningError("Proof Matrix: " + rule)
+	}
+	label := []rune(surface)
+	if len(label) > 200 {
+		label = label[:200]
+	}
+	return planningError(fmt.Sprintf("Proof Matrix: %s for surface %q", rule, string(label)))
 }
 
 func validateProofMatrix(instructions string) error {
-	err := planningError("engineer handoff requires a Proof Matrix: with a concrete behavioral procedure and observable assertion for every surface")
 	_, section, found := strings.Cut("\n"+strings.ReplaceAll(instructions, "\r\n", "\n"), "\nProof Matrix:\n")
 	if !found {
-		return err
+		return planningError("Proof Matrix: missing section")
 	}
 	block := strings.TrimSpace(section)
 	body, fenced := strings.CutPrefix(block, "```json\n")
 	body, closed := strings.CutSuffix(body, "\n```")
 	if !fenced || !closed {
-		return err
+		return planningError("Proof Matrix: broken JSON block")
 	}
 	value, decodeErr := pyjson.Decode([]byte(body))
 	rows, ok := value.([]any)
 	if decodeErr != nil || !ok || len(rows) == 0 {
-		return err
+		return planningError("Proof Matrix: broken JSON block")
 	}
 	proven := make(map[string]bool)
+	var surfaces []string
 	for _, value := range rows {
 		row := Object(value)
+		surface := strings.TrimSpace(Text(row, "surface"))
 		procedure, expected, hasAssertion := strings.Cut(Text(row, "required_behavioral_proof"), " => ")
 		procedure = strings.TrimSpace(procedure)
-		concreteProcedure := len(strings.Fields(procedure)) > 1 || namedTest.MatchString(procedure)
-		if !validProofRow(row) || !hasAssertion || !concreteProcedure || !nonemptyText(expected) {
-			return err
+		switch {
+		case !validProofRow(row):
+			return proofSurfaceError("invalid row fields", surface)
+		case !hasAssertion:
+			return proofSurfaceError(`missing " => " separator`, surface)
+		case !nonemptyText(expected):
+			return proofSurfaceError("missing observable assertion", surface)
+		case len(strings.Fields(procedure)) <= 1 && !namedTest.MatchString(procedure):
+			return proofSurfaceError("procedure not concrete", surface)
 		}
-		surface := strings.TrimSpace(Text(row, "surface"))
+		if _, seen := proven[surface]; !seen {
+			surfaces = append(surfaces, surface)
+		}
 		proven[surface] = proven[surface] || !sourceOnlyProof(procedure, strings.TrimSpace(expected))
 	}
-	for _, covered := range proven {
-		if !covered {
-			return err
+	for _, surface := range surfaces {
+		if !proven[surface] {
+			return proofSurfaceError("only source inspection", surface)
 		}
 	}
 	return nil
