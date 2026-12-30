@@ -48,7 +48,7 @@ func TestHandoffsStoredEngineer(t *testing.T) {
 		if engine != nil {
 			expected = engine.(string)
 		}
-		h := &LiveHandoffs{TipsCheckout: checkout, Prompts: testPrompts(), Repositories: map[string]config.Repository{"o/r": {WorkspaceRoot: "/snapshot/root/", DefaultBranch: "main"}}}
+		h := &LiveHandoffs{TipsCheckout: checkout, Prompts: testPrompts(), Repositories: map[string]config.Repository{"o/r": {WorkspaceRoot: "/snapshot/root/"}}}
 		for kind, callback := range handoffCallbacks(h) {
 			t.Run(kind+"/"+pyjson.Str(engine), func(t *testing.T) {
 				run := boundPromptRun()
@@ -71,12 +71,7 @@ func TestHandoffsStoredEngineer(t *testing.T) {
 				case "ci_fix":
 					want, e = h.Prompts.BuildCIFix(fixtureAs[store.WatcherRun](run), r, keys)
 				case "conflict":
-					run.Set("parent_branch", "release")
-					r.BaseBranch = "release"
-					want, e = h.Prompts.BuildConflict(fixtureAs[store.WatcherRun](run), r, "/snapshot/root/.worktrees/12", "main")
-					for _, operation := range []string{"diagnose", "integrate", "push"} {
-						require.Contains(t, want, "base-sync "+operation+" --worktree /snapshot/root/.worktrees/12 --base release --branch feat/12 --default-branch main")
-					}
+					want, e = h.Prompts.BuildConflict(fixtureAs[store.WatcherRun](run), r, "/snapshot/root/.worktrees/12")
 				}
 				require.NoError(t, e)
 				gateway := NewMockHerdr(t)

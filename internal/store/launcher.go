@@ -142,10 +142,6 @@ func (s *Store) AcquireClaim(ctx context.Context, r LauncherRun) (LauncherRun, e
 	return result, e
 }
 
-// AlternateBaseWorktreeConflict keeps preparation create-only on resume
-// when a fresh alternate-base claim encountered someone else's feature work.
-const AlternateBaseWorktreeConflict = "alternate_base_worktree_conflict"
-
 // CancelClaim releases only the acquired pre-dispatch state. A resumed PR may
 // already have progressed in the watcher under the same generation.
 func (s *Store) CancelClaim(ctx context.Context, r LauncherRun, reason string) error {
@@ -275,11 +271,6 @@ func (s *Store) EnqueuePlanning(ctx context.Context, expected LauncherRun, input
 		stepID, r.ID, generation, key, hash, string(raw), time.Now().Add(900*time.Second), primary[0], primary[1], primary[2])
 	if e != nil {
 		return e
-	}
-	if r.Metadata["cancel_reason"] == AlternateBaseWorktreeConflict {
-		if _, e = tx.Exec(ctx, "UPDATE agent_runs SET metadata=metadata-'cancel_reason' WHERE run_id=$1", r.ID); e != nil {
-			return e
-		}
 	}
 	return tx.Commit(ctx)
 }

@@ -50,7 +50,7 @@ func (w *Runner) fetchBase(wt, base, remote string, fetch bool) (BaseRef, error)
 		b.FetchedSHA = b.CachedSHA
 		return b, nil
 	}
-	r, e := w.git(wt, "fetch", remote, "--", "refs/heads/"+base)
+	r, e := w.git(wt, "fetch", remote, "--", base)
 	if e != nil {
 		return b, e
 	}

@@ -219,37 +219,6 @@ func TestCancelledResumeLifecycle(t *testing.T) {
 	require.Empty(t, pending)
 }
 
-func TestAlternateBaseWorktreeConflictSurvivesResume(t *testing.T) {
-	s, _ := testStore(t)
-	ctx := context.Background()
-	payload := launcherClaim(t, s, 1)
-	payload.Parent = "release"
-	run, err := s.AcquireClaim(ctx, payload)
-	require.NoError(t, err)
-	require.NoError(t, s.CancelClaim(ctx, run, AlternateBaseWorktreeConflict))
-	for range 2 {
-		resumed, err := s.CommandResume("o/r", 1, false, "owner", "inspect competing worktree")
-		require.NoError(t, err)
-		require.Equal(t, "ready", resumed.Status)
-		next, err := s.AcquireClaim(ctx, launcherClaim(t, s, 1))
-		require.NoError(t, err)
-		require.Equal(t, run.ID, next.ID)
-		require.NotEqual(t, run.Generation(), next.Generation())
-		require.Equal(t, "release", next.Parent)
-		require.Equal(t, AlternateBaseWorktreeConflict, next.Metadata["cancel_reason"])
-		run = next
-		require.NoError(t, s.CancelClaim(ctx, run, AlternateBaseWorktreeConflict))
-	}
-	_, err = s.CommandResume("o/r", 1, false, "owner", "competing worktree relocated")
-	require.NoError(t, err)
-	run, err = s.AcquireClaim(ctx, launcherClaim(t, s, 1))
-	require.NoError(t, err)
-	require.NoError(t, s.EnqueuePlanning(ctx, run, map[string]any{"issue": 1}))
-	current, err := s.GetLauncherRun(ctx, "o/r", 1)
-	require.NoError(t, err)
-	require.NotContains(t, current.Metadata, "cancel_reason")
-}
-
 func TestCommandResumeEventFailureRollsBack(t *testing.T) {
 	s, _ := testStore(t)
 	seedCommandRun(t, s, 1)

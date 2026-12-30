@@ -89,7 +89,7 @@ func (h *LiveHandoffs) CIFix(run *store.WatcherRun, r PRReality, keys []string) 
 	return h.sendEngineerPrompt(run, prompt)
 }
 func (h *LiveHandoffs) Conflict(run *store.WatcherRun, r PRReality) (herdr.Delivery, error) {
-	prompt, e := h.Prompts.BuildConflict(run, r, cleanup.ResolveWorktree(run, h.Repositories), h.Repositories[run.Repository].DefaultBranch)
+	prompt, e := h.Prompts.BuildConflict(run, r, cleanup.ResolveWorktree(run, h.Repositories))
 	if e != nil {
 		return herdr.Delivery{}, e
 	}

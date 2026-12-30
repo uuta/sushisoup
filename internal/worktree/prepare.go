@@ -3,7 +3,6 @@ package worktree
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -19,28 +18,66 @@ import (
 )
 
 func Prepare(repo config.Repository, number int, dry bool, w io.Writer, environment []string) (string, error) {
-	prepared, err := PrepareContext(context.Background(), repo, number, repo.DefaultBranch, false, dry, w, environment)
-	return prepared.Path, err
+	return PrepareContext(context.Background(), repo, number, dry, w, environment)
 }
 
-type Preparation struct {
-	Path, BaseSHA string
-}
-
-var ErrFeatureWorkExists = errors.New("feature work appeared after the claim")
-
-func PrepareContext(ctx context.Context, repo config.Repository, number int, parent string, createOnly, dry bool, w io.Writer, environment []string) (Preparation, error) {
+func PrepareContext(ctx context.Context, repo config.Repository, number int, dry bool, w io.Writer, environment []string) (string, error) {
 	main, wt, branch := repo.MainCheckout(), repo.Worktree(number), fmt.Sprintf("feat/%d", number)
 	ref := fmt.Sprintf("%s#%d", repo.FullName, number)
-	if dry && createOnly {
-		fmt.Fprintf(w, "DRY: would create worktree %s on %s for %s from origin/%s\n", wt, branch, ref, parent)
-		return Preparation{Path: wt}, nil
-	}
 	if dry {
-		fmt.Fprintf(w, "DRY: would prepare worktree %s on branch %s for %s (fetch origin %s into %s; cut %s from origin/%s if absent, else reuse existing work without reset)\n", wt, branch, ref, parent, main, branch, parent)
-		return Preparation{Path: wt}, nil
+		fmt.Fprintf(w, "DRY: would prepare worktree %s on branch %s for %s (fetch origin %s into %s; cut %s from origin/%s if absent, else reuse existing work without reset)\n", wt, branch, ref, repo.DefaultBranch, main, branch, repo.DefaultBranch)
+		return wt, nil
 	}
 	git := func(dir string, args ...string) gh.Result { return RunGitContext(ctx, environment, dir, args...) }
+	listed := git(main, "worktree", "list", "--porcelain")
+	if listed.Code != 0 {
+		return "", fmt.Errorf("git worktree list failed in %s: %s", main, strings.TrimSpace(listed.Err))
+	}
+	registered := map[string]string{}
+	path, registeredBranch := "", ""
+	save := func() error {
+		if path != "" {
+			resolved, e := pathutil.RealPath(path)
+			if e != nil {
+				return e
+			}
+			registered[resolved] = registeredBranch
+		}
+		return nil
+	}
+	for _, line := range strings.Split(listed.Out, "\n") {
+		if strings.HasPrefix(line, "worktree ") {
+			path = strings.TrimPrefix(line, "worktree ")
+			registeredBranch = ""
+		} else if strings.HasPrefix(line, "branch ") {
+			registeredBranch = strings.TrimPrefix(line, "branch ")
+		} else if line == "" {
+			if e := save(); e != nil {
+				return "", e
+			}
+			path = ""
+		}
+	}
+	if e := save(); e != nil {
+		return "", e
+	}
+	expected, e := pathutil.RealPath(wt)
+	if e != nil {
+		return "", e
+	}
+	if current, ok := registered[expected]; ok {
+		if current == "refs/heads/"+branch {
+			fmt.Fprintf(w, "OK: reusing existing worktree %s on %s for %s\n", wt, branch, ref)
+			return wt, nil
+		}
+		if current == "" {
+			current = "a detached HEAD"
+		}
+		return "", fmt.Errorf("worktree %s is registered on %s, not %s; refusing to reset or switch it. Resolve it manually and re-run.", wt, current, branch)
+	}
+	if _, e := os.Stat(wt); e == nil {
+		return "", fmt.Errorf("path %s already exists but is not a git worktree registered for %s; refusing to overwrite. Remove or relocate it and re-run.", wt, branch)
+	}
 	add := func(args []string, action string) error {
 		if e := os.MkdirAll(filepath.Dir(wt), 0755); e != nil {
 			return e
@@ -55,140 +92,29 @@ func PrepareContext(ctx context.Context, repo config.Repository, number int, par
 		}
 		return nil
 	}
-	if createOnly {
-		leftover, err := LocalLeftover(ctx, repo, number, environment)
-		if err != nil {
-			return Preparation{}, err
+	if git(main, "show-ref", "--verify", "--quiet", "refs/heads/"+branch).Code == 0 {
+		if e := add([]string{"worktree", "add", wt, branch}, "attaching existing local branch "+branch); e != nil {
+			return "", e
 		}
-		if leftover != "" {
-			return Preparation{}, fmt.Errorf("%w: %s", ErrFeatureWorkExists, leftover)
-		}
-	} else {
-		current, registered, e := registeredWorktree(ctx, environment, main, wt)
-		if e != nil {
-			return Preparation{}, e
-		}
-		if registered {
-			if current == "refs/heads/"+branch {
-				fmt.Fprintf(w, "OK: reusing existing worktree %s on %s for %s\n", wt, branch, ref)
-				return Preparation{Path: wt}, nil
-			}
-			if current == "" {
-				current = "a detached HEAD"
-			}
-			return Preparation{}, fmt.Errorf("worktree %s is registered on %s, not %s; refusing to reset or switch it. Resolve it manually and re-run.", wt, current, branch)
-		}
-		if _, e := os.Stat(wt); e == nil {
-			return Preparation{}, fmt.Errorf("path %s already exists but is not a git worktree registered for %s; refusing to overwrite. Remove or relocate it and re-run.", wt, branch)
-		}
-		if git(main, "show-ref", "--verify", "--quiet", "refs/heads/"+branch).Code == 0 {
-			if e := add([]string{"worktree", "add", wt, branch}, "attaching existing local branch "+branch); e != nil {
-				return Preparation{}, e
-			}
-			fmt.Fprintf(w, "OK: attached worktree %s to existing branch %s for %s\n", wt, branch, ref)
-			return Preparation{Path: wt}, nil
-		}
-		if git(main, "show-ref", "--verify", "--quiet", "refs/remotes/origin/"+branch).Code == 0 {
-			if e := add([]string{"worktree", "add", "--track", "-b", branch, wt, "origin/" + branch}, "attaching remote branch origin/"+branch); e != nil {
-				return Preparation{}, e
-			}
-			fmt.Fprintf(w, "OK: attached worktree %s tracking origin/%s for %s\n", wt, branch, ref)
-			return Preparation{Path: wt}, nil
-		}
+		fmt.Fprintf(w, "OK: attached worktree %s to existing branch %s for %s\n", wt, branch, ref)
+		return wt, nil
 	}
-	trackingRef := "refs/remotes/origin/" + parent
-	if parent != repo.DefaultBranch {
-		// An explicit fetch refspec can update a symbolic destination's referent.
-		symbolic := git(main, "symbolic-ref", "--quiet", "--no-recurse", trackingRef)
-		switch symbolic.Code {
-		case 0:
-			return Preparation{}, fmt.Errorf("refusing to fetch into symbolic tracking ref %s pointing to %s", trackingRef, strings.TrimSpace(symbolic.Out))
-		case 1:
-			// Direct or absent tracking ref.
-		default:
-			return Preparation{}, fmt.Errorf("could not inspect tracking ref %s: %s", trackingRef, strings.TrimSpace(symbolic.Err))
+	if git(main, "show-ref", "--verify", "--quiet", "refs/remotes/origin/"+branch).Code == 0 {
+		if e := add([]string{"worktree", "add", "--track", "-b", branch, wt, "origin/" + branch}, "attaching remote branch origin/"+branch); e != nil {
+			return "", e
 		}
+		fmt.Fprintf(w, "OK: attached worktree %s tracking origin/%s for %s\n", wt, branch, ref)
+		return wt, nil
 	}
-	fetched := git(main, "fetch", "origin", "+refs/heads/"+parent+":"+trackingRef)
+	fetched := git(main, "fetch", "origin", repo.DefaultBranch)
 	if fetched.Code != 0 {
-		return Preparation{}, fmt.Errorf("git fetch origin %s failed in %s: %s", parent, main, strings.TrimSpace(fetched.Err))
+		return "", fmt.Errorf("git fetch origin %s failed in %s: %s", repo.DefaultBranch, main, strings.TrimSpace(fetched.Err))
 	}
-	prepared := Preparation{Path: wt}
-	start := trackingRef
-	if createOnly {
-		tip := git(main, "rev-parse", "--verify", trackingRef+"^{commit}")
-		if tip.Code != 0 {
-			return Preparation{}, fmt.Errorf("could not resolve fetched base %s: %s", parent, strings.TrimSpace(tip.Err))
-		}
-		start = strings.TrimSpace(tip.Out)
-		prepared.BaseSHA = start
+	if e := add([]string{"worktree", "add", "-b", branch, wt, "origin/" + repo.DefaultBranch}, "creating "+branch+" from origin/"+repo.DefaultBranch); e != nil {
+		return "", e
 	}
-	if e := add([]string{"worktree", "add", "-b", branch, wt, start}, "creating "+branch+" from origin/"+parent); e != nil {
-		return Preparation{}, e
-	}
-	fmt.Fprintf(w, "OK: created worktree %s on %s from origin/%s for %s\n", wt, branch, parent, ref)
-	return prepared, nil
-}
-
-func registeredWorktree(ctx context.Context, environment []string, main, wt string) (string, bool, error) {
-	expected, err := pathutil.RealPath(wt)
-	if err != nil {
-		return "", false, err
-	}
-	listed := RunGitContext(ctx, environment, main, "worktree", "list", "--porcelain", "-z")
-	if listed.Code != 0 || !strings.HasPrefix(listed.Out, "worktree ") || !strings.HasSuffix(listed.Out, "\x00\x00") {
-		return "", false, fmt.Errorf("could not read registered worktrees in %s: %s", main, strings.TrimSpace(listed.Err))
-	}
-	for _, entry := range strings.Split(strings.TrimSuffix(listed.Out, "\x00\x00"), "\x00\x00") {
-		path, fields, ok := strings.Cut(entry, "\x00")
-		path, validPath := strings.CutPrefix(path, "worktree ")
-		if !ok || !validPath || path == "" {
-			return "", false, fmt.Errorf("invalid registered worktree entry in %s", main)
-		}
-		resolved, err := pathutil.RealPath(path)
-		if err != nil {
-			return "", false, err
-		}
-		if resolved != expected {
-			continue
-		}
-		for _, field := range strings.Split(fields, "\x00") {
-			if branch, ok := strings.CutPrefix(field, "branch "); ok {
-				return branch, true, nil
-			}
-		}
-		return "", true, nil
-	}
-	return "", false, nil
-}
-
-// LocalLeftover reports the worktree or feature ref that preparation could reuse.
-func LocalLeftover(ctx context.Context, repo config.Repository, number int, environment []string) (string, error) {
-	main, wt := repo.MainCheckout(), repo.Worktree(number)
-	_, pathErr := os.Lstat(wt)
-	if pathErr == nil {
-		return "an existing path at the issue worktree location", nil
-	}
-	if errors.Is(pathErr, os.ErrNotExist) {
-		pathErr = nil
-	}
-	_, registered, worktreeErr := registeredWorktree(ctx, environment, main, wt)
-	if registered {
-		return "a registered issue worktree", nil
-	}
-	branch := fmt.Sprintf("feat/%d", number)
-	local, tracking := "refs/heads/"+branch, "refs/remotes/origin/"+branch
-	refs := RunGitContext(ctx, environment, main, "for-each-ref", "--format=%(refname)", local, tracking)
-	for _, ref := range strings.Split(refs.Out, "\n") {
-		if ref == local || ref == tracking {
-			return "an existing feature ref " + ref, nil
-		}
-	}
-	var refErr error
-	if refs.Code != 0 || refs.Err != "" {
-		refErr = fmt.Errorf("could not check local feature refs: %s", strings.TrimSpace(refs.Err))
-	}
-	return "", errors.Join(pathErr, worktreeErr, refErr)
+	fmt.Fprintf(w, "OK: created worktree %s on %s from origin/%s for %s\n", wt, branch, repo.DefaultBranch, ref)
+	return wt, nil
 }
 
 // RunGit preserves the launcher and worktree commands' unbounded execution.

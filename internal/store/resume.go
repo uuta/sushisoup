@@ -65,10 +65,7 @@ func (s *Store) CommandResume(repo string, issue int, reset bool, actor, reason 
 			terminal.Set(key, run.Get(key))
 		}
 		details.Set("previous_terminal", terminal)
-		metadata += " - ARRAY['herdr_workspace_close','engineer_delivery','engineer_assignment']"
-		if run.Get("cancel_reason") != AlternateBaseWorktreeConflict {
-			metadata += " - 'cancel_reason'"
-		}
+		metadata += " - ARRAY['cancel_reason','herdr_workspace_close','engineer_delivery','engineer_assignment']"
 		terminalReset = ",herdr_session=NULL,herdr_workspace_id=NULL,herdr_pane_id=NULL,herdr_agent_name=NULL,herdr_terminal_id=NULL"
 	}
 	status := "ready"

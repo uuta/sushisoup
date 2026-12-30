@@ -91,7 +91,7 @@ func TestFixPromptLiteral(t *testing.T) {
 func TestConflictPromptLiteral(t *testing.T) {
 	run, r, keys, ciKeys := promptFixture()
 	_, _ = keys, ciKeys
-	got, err := testPrompts().BuildConflict(fixtureAs[store.WatcherRun](run), r, "/work/12", "main")
+	got, err := testPrompts().BuildConflict(fixtureAs[store.WatcherRun](run), r, "/work/12")
 	require.NoError(t, err)
 	const want = "sushisoup PR watcher handoff: PR #45 for o/r#12 is CONFLICTING with its base branch (GitHub reports mergeable=CONFLICTING), so it cannot merge until the base branch is integrated into it.\nBase branch: release/next. Head SHA: abc; head branch: feat/12; worktree: /work/12.\n\nYou resolve this yourself in this issue's worktree; the watcher does not run git, and this is NOT a task to hand to a maintainer. Do not trust GitHub's CONFLICTING alone and do not trust the worktree's cached remote refs: a stale origin/<base> makes a behind branch look up to date.\n\n1. Fetch the base branch and reproduce the situation locally:\n       '/home/pm space/.local/share/sushisoup/bin/sushisoup' base-sync diagnose --worktree /work/12 --base release/next --branch feat/12 --default-branch main\n   It reports whether the cached ref was stale, how far behind/ahead the branch is, and which files actually conflict.\n2. Integrate the base branch into this feature branch (a merge, not a rebase; uncommitted work and generated review artifacts are snapshotted first and never discarded):\n       '/home/pm space/.local/share/sushisoup/bin/sushisoup' base-sync integrate --worktree /work/12 --base release/next --branch feat/12 --default-branch main\n   - exit 0 `merged` or `up_to_date`: continue at step 3.\n   - exit 2 `conflicted`: the merge is left in progress with the conflicting files and their conflict sections printed. Resolve them yourself when the issue contract determines the intended result, then `git add` the files and `git commit --no-edit`.\n   - exit 2 `interrupted`: git stopped without a trustworthy process result, and the command printed its reconciled HEAD/MERGE_HEAD state. Do not retry integration or push. Follow the printed safe continuation: for a verified completed merge with stale MERGE_HEAD, inspect the new commit, run `git merge --quit`, and continue at step 4; otherwise finish/abort the existing merge as directed, or use the Blocked protocol if reconciliation could not establish a safe state.\n   - exit 2 `refused`: respect it. Nothing was merged and nothing was discarded; do what the printed reason asks and re-run.\n3. If (and only if) a conflict needs product or specification judgment that the issue does not settle, abort and escalate with the printed `escalation` block — the conflicting files, the conflict sections, and the exact decision needed — via the Blocked protocol. Never block with a generic \"a maintainer must resolve the conflict\" message:\n       '/home/pm space/.local/share/sushisoup/bin/sushisoup' base-sync abort --worktree /work/12 --branch feat/12 --default-branch main\n4. Re-run the FULL local verification for this issue and make it green, then re-review the resulting diff before publishing it.\n5. Push the feature branch (a plain push of this branch only; never push the base branch and never force-push — every command above is pinned to `--branch feat/12` and refuses to run on any other branch):\n       '/home/pm space/.local/share/sushisoup/bin/sushisoup' base-sync push --worktree /work/12 --base release/next --branch feat/12 --default-branch main\n6. Verify GitHub now reports the PR as mergeable (must show \"MERGEABLE\", not \"CONFLICTING\") before re-arming:\n       gh pr view 45 --repo o/r --json mergeable\n7. Only AFTER the push and the confirmed mergeability, re-arm the watcher by running exactly this full command; do not replace it with a bare interpreter invocation:\n       '/home/pm space/.local/share/sushisoup/bin/sushisoup' mark-pr-open --repo o/r --issue 12 --pr 45\n"
 	require.Equal(t, want, got)
@@ -150,7 +150,8 @@ func TestConflictPromptPlaceholders(t *testing.T) {
 	run, r, _, _ := promptFixture()
 	r.BaseBranch = ""
 	r.HeadSHA = ""
-	got, e := testPrompts().BuildConflict(fixtureAs[store.WatcherRun](run), r, "", "")
+	run.Set("parent_branch", "")
+	got, e := testPrompts().BuildConflict(fixtureAs[store.WatcherRun](run), r, "")
 	require.NoError(t, e)
 	require.Contains(t, got, "worktree: <this issue's worktree, basename 12>.")
 	require.Contains(t, got, "unknown — gh did not report baseRefName. Read it with `gh pr view 45 --repo o/r --json baseRefName` and replace the literal `<base-branch>` in the commands below with it; they will not run until you do")
@@ -212,7 +213,7 @@ func TestAllPromptsUseResolvedBinary(t *testing.T) {
 		}},
 		{"mark-pr-open", func() (string, error) { return builder.BuildCIFix(fixtureAs[store.WatcherRun](run), reality, checks) }},
 		{"base-sync", func() (string, error) {
-			return builder.BuildConflict(fixtureAs[store.WatcherRun](run), reality, "/fixture", "main")
+			return builder.BuildConflict(fixtureAs[store.WatcherRun](run), reality, "/fixture")
 		}},
 		{"record-review-comment-resolution", func() (string, error) {
 			return builder.BuildValidation(fixtureAs[store.WatcherRun](run), reality, comments)
