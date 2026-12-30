@@ -134,7 +134,7 @@ func databaseCommand(args []string, load runtimeenv.Loader, out, errout io.Write
 	return 0
 }
 
-const usage = "usage: sushisoup {version|slice|init|herdr-server|up|doctor|db|check-identity|launcher|pr-watcher|issue-label-projector|workflow-monitor|escape-observer|run-evidence|review-service|pm-step-service|engineer-result|mark-pr-open|record-ci-failure-classification|record-review-comment-resolution|base-sync|mark-blocked|run|resume|model-settings|provision-labels}"
+const usage = "usage: sushisoup {version|slice|init|herdr-server|up|doctor|db|check-identity|launcher|pr-watcher|issue-label-projector|workflow-monitor|escape-observer|run-evidence|review-service|pm-step-service|engineer-result|mark-pr-open|record-ci-failure-classification|record-review-comment-resolution|base-sync|mark-blocked|run|resume|cancel|model-settings|provision-labels}"
 
 func run(args []string, out, errout io.Writer) int {
 	return runWithEnvironment(args, runtimeenv.Load, out, errout)
@@ -171,7 +171,7 @@ func runWithEnvironment(args []string, load runtimeenv.Loader, out, errout io.Wr
 		return resolution.Command(args, load, func(env runtimeenv.Environment, stderr io.Writer) resolution.GitHub {
 			return prwatcher.NewClientWithEnvironment(env, stderr)
 		}, out, errout)
-	case "engineer-result", "mark-pr-open", "record-ci-failure-classification", "mark-blocked", "resume", "model-settings", "provision-labels":
+	case "engineer-result", "mark-pr-open", "record-ci-failure-classification", "mark-blocked", "resume", "cancel", "model-settings", "provision-labels":
 		return agentrun.Command(name, args, ".", load, out, errout)
 	case "version":
 		if len(args) != 0 {

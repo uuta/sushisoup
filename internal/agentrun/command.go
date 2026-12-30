@@ -20,6 +20,7 @@ import (
 	"github.com/uuta/sushisoup/internal/gittext"
 	"github.com/uuta/sushisoup/internal/launcher"
 	"github.com/uuta/sushisoup/internal/pyjson"
+	"github.com/uuta/sushisoup/internal/pyuuid"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
 	"github.com/uuta/sushisoup/internal/runnotify"
 	"github.com/uuta/sushisoup/internal/runtimeenv"
@@ -231,6 +232,8 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 		optional = []string{"worktree"}
 	case "resume":
 		optional = []string{"reset-fix-rounds", "reason"}
+	case "cancel":
+		required = []string{"run", "reason"}
 	case "mark-blocked":
 		required = []string{"reason"}
 	case "record-ci-failure-classification":
@@ -243,7 +246,7 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 	default:
 		return 2
 	}
-	selectsRun := name != "model-settings" && name != "provision-labels"
+	selectsRun := name != "model-settings" && name != "provision-labels" && name != "cancel"
 	if selectsRun {
 		optional = append(optional, "run", "repo", "issue")
 	}
@@ -251,6 +254,8 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 	synopsis := name
 	if name == "resume" {
 		synopsis += " <owner/repo>#<issue> [--reset-fix-rounds] [--reason <text>]"
+	} else if name == "cancel" {
+		synopsis += " --run <id> --reason <text>"
 	}
 	usage := func(e error) int {
 		fmt.Fprintf(errout, "usage: sushisoup %s\nsushisoup %s: error: %s\n", synopsis, name, e)
@@ -267,6 +272,14 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 		return 0
 	}
 	v := o.values
+	if name == "cancel" {
+		if v["run"], err = pyuuid.Parse(v["run"]); err != nil {
+			return usage(fmt.Errorf("--run must be a UUID"))
+		}
+		if strip(v["reason"]) == "" {
+			return usage(fmt.Errorf("--reason must be non-empty"))
+		}
+	}
 	issue, pr := 0, 0
 	for _, key := range []string{"issue", "pr"} {
 		if s, ok := v[key]; ok {
@@ -368,7 +381,7 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 			return fail(err)
 		}
 	}
-	db, err := d.Open(name == "model-settings" || name == "resume")
+	db, err := d.Open(name == "model-settings" || name == "resume" || name == "cancel")
 	if err != nil {
 		return fail(err)
 	}
@@ -392,6 +405,8 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 	switch name {
 	case "resume":
 		return resume(db, o, issue, d, out, errout, fail)
+	case "cancel":
+		return cancel(db, v["run"], v["reason"], d.GH, out, errout, fail)
 	case "engineer-result":
 		return engineer(db, report, dir, d, n, out, errout)
 	case "mark-blocked":
