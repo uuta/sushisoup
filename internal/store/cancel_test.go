@@ -1,8 +1,10 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -199,4 +201,80 @@ func TestCommandCancelConcurrent(t *testing.T) {
 	var count int
 	require.NoError(t, s.conn.QueryRow(t.Context(), `SELECT count(*) FROM run_events WHERE kind=$1`, RunEventCancelled).Scan(&count))
 	require.Equal(t, 1, count)
+}
+
+// afterCancelRollback lets the PM worker finish after cancel releases its first run lock.
+type afterCancelRollback struct {
+	finish   func()
+	rollback bool
+}
+
+func (trace *afterCancelRollback) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	trace.rollback = query.SQL == "rollback"
+	return ctx
+}
+
+func (trace *afterCancelRollback) TraceQueryEnd(_ context.Context, _ *pgx.Conn, query pgx.TraceQueryEndData) {
+	if trace.rollback && query.Err == nil && trace.finish != nil {
+		finish := trace.finish
+		trace.finish = nil
+		finish()
+	}
+}
+
+func TestCommandCancelWhileTriageApplies(t *testing.T) {
+	worker, url := testStore(t)
+	seedCommandResult(t, worker, "blocked", "product")
+	id := testRunID(t, worker, "o/r", 1)
+	launcherExec(t, worker, `UPDATE pm_step_executions SET state='failed',effect_state='applied';
+		UPDATE agent_runs SET source_repository='source/upstream',approved_task='{"title":"Approved","body":"Task"}'`)
+	head := strings.Repeat("a", 40)
+	input := pyjson.O("source_review_status", "blocked", "review_status", "blocked", "next_step", "blocked", "head_sha", head)
+	_, err := worker.ApplyCurrentResult(id, selectionExecution, head, func(tx *ReviewTx, run *PMRun, _ *AppliedReviewResult) error {
+		return tx.PMEnqueueReviewTriage(run, selectionExecution, fixtureProtocol(t, input))
+	})
+	require.NoError(t, err)
+	run, err := worker.ReadPMRun(id)
+	require.NoError(t, err)
+	require.Equal(t, "blocked", run.Status)
+	require.Nil(t, run.PRNumber)
+	step, err := worker.PMClaim(selectionOwner)
+	require.NoError(t, err)
+	require.NotNil(t, step)
+	require.Equal(t, "triage", step.Kind)
+	const attention = "Owner decision"
+	result := pyjson.O("action", "human_attention", "summary", "Review complete", "instructions", nil, "title", nil, "body", nil, "human_attention_reason", attention)
+	_, err = worker.pmComplete(step.ID, selectionOwner, step.Generation, result)
+	require.NoError(t, err)
+	step, err = worker.PMBeginEffect(step.ID)
+	require.NoError(t, err)
+	require.NotNil(t, step)
+	require.Equal(t, "applying", step.EffectState)
+	var finishErr error
+	trace := &afterCancelRollback{finish: func() { finishErr = worker.PMFinishHuman(step.ID, attention) }}
+	config, err := pgx.ParseConfig(url)
+	require.NoError(t, err)
+	config.Tracer = trace
+	conn, err := pgx.ConnectConfig(t.Context(), config)
+	require.NoError(t, err)
+	defer conn.Close(t.Context())
+	owner := &Store{conn: conn}
+	require.NoError(t, owner.CommandCancel(id, "owner", "cancel after review", nil))
+	require.Nil(t, trace.finish, "triage must settle after the first cancellation attempt releases the row")
+	require.NoError(t, finishErr)
+	finished, err := worker.EngineerStep(step.ID)
+	require.NoError(t, err)
+	require.Equal(t, "applied", finished.EffectState)
+	after, err := worker.reviewRun("o/r", 1)
+	require.NoError(t, err)
+	require.Equal(t, "cancelled", after.Get("status"))
+	for _, key := range []string{"block_reason", "locked_by", "lease_until"} {
+		require.Nil(t, after.Get(key), key)
+	}
+	events, err := reviewAll(worker.conn, `SELECT actor,generation::text,payload FROM run_events WHERE agent_run_id=$1 AND kind=$2`, id, RunEventCancelled)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.Equal(t, "owner", events[0].Get("actor"))
+	require.Equal(t, step.Generation, events[0].Get("generation"))
+	require.True(t, pyjson.Equal(pyjson.O("reason", "cancel after review"), events[0].Get("payload")))
 }
