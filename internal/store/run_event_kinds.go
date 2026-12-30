@@ -1,6 +1,7 @@
 package store
 
 const (
+	RunEventWorktreePrepared        = "launcher_worktree_prepared"
 	RunEventPlanningCompetition     = "planning_competition"
 	RunEventEngineerSessionObserved = "engineer_session_observed"     // Successful Engineer delivery observed a different CLI session.
 	RunEventLegacyMetadata          = "legacy_metadata"               // Unused historical metadata archived by migration 032.
@@ -25,6 +26,7 @@ const (
 )
 
 var runEventKinds = map[string]string{
+	RunEventWorktreePrepared:        "launcher",
 	RunEventPlanningCompetition:     "pm-step-service",
 	RunEventEngineerSessionObserved: "pm-step-service",
 	RunEventLegacyMetadata:          "032_legacy_metadata",

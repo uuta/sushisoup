@@ -2,6 +2,7 @@ package basesync
 
 import (
 	"fmt"
+	"github.com/uuta/sushisoup/internal/gittext"
 	"github.com/uuta/sushisoup/internal/pytext"
 	"regexp"
 	"strings"
@@ -17,23 +18,10 @@ func validateRemote(remote string) error {
 	return nil
 }
 func (w *Runner) validateBranch(wt, branch, what string) error {
-	if branch == "" {
-		return baseError("refusing to use an empty branch name as " + what)
-	}
-	if strings.HasPrefix(branch, "-") {
-		return baseError(fmt.Sprintf("refusing to use %s as %s: a branch name beginning with '-' is read by git as an option (e.g. --upload-pack=..., which would execute a program), not as a ref.", pytext.Repr(branch), what))
-	}
-	if strings.HasPrefix(branch, "+") {
-		return baseError(fmt.Sprintf("refusing to use %s as %s: a branch name beginning with '+' becomes git's force marker in a push refspec. Base recovery only performs plain non-force pushes.", pytext.Repr(branch), what))
-	}
-	r, e := w.git(wt, "check-ref-format", "refs/heads/"+branch)
-	if e != nil {
-		return e
-	}
-	if r.code != 0 {
-		return baseError(fmt.Sprintf("refusing to use %s as %s: it is not a valid git branch name.", pytext.Repr(branch), what))
-	}
-	return nil
+	return gittext.ValidateBranch(branch, what, func(ref string) (bool, error) {
+		r, err := w.git(wt, "check-ref-format", ref)
+		return r.code == 0, err
+	}, baseError)
 }
 func (w *Runner) currentBranch(wt string) (string, error) {
 	b, e := w.ok(wt, "reading HEAD", "rev-parse", "--abbrev-ref", "HEAD")

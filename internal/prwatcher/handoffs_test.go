@@ -48,7 +48,7 @@ func TestHandoffsStoredEngineer(t *testing.T) {
 		if engine != nil {
 			expected = engine.(string)
 		}
-		h := &LiveHandoffs{TipsCheckout: checkout, Prompts: testPrompts(), Repositories: map[string]config.Repository{"o/r": {WorkspaceRoot: "/snapshot/root/"}}}
+		h := &LiveHandoffs{TipsCheckout: checkout, Prompts: testPrompts(), Repositories: map[string]config.Repository{"o/r": {WorkspaceRoot: "/snapshot/root/", DefaultBranch: "main"}}}
 		for kind, callback := range handoffCallbacks(h) {
 			t.Run(kind+"/"+pyjson.Str(engine), func(t *testing.T) {
 				run := boundPromptRun()
@@ -71,7 +71,10 @@ func TestHandoffsStoredEngineer(t *testing.T) {
 				case "ci_fix":
 					want, e = h.Prompts.BuildCIFix(fixtureAs[store.WatcherRun](run), r, keys)
 				case "conflict":
-					want, e = h.Prompts.BuildConflict(fixtureAs[store.WatcherRun](run), r, "/snapshot/root/.worktrees/12")
+					r.BaseBranch = "release"
+					run.Set("parent_branch", r.BaseBranch)
+					want, e = h.Prompts.BuildConflict(fixtureAs[store.WatcherRun](run), r, "/snapshot/root/.worktrees/12", "main")
+					require.Contains(t, want, "--base release --branch feat/12 --default-branch main")
 				}
 				require.NoError(t, e)
 				gateway := NewMockHerdr(t)

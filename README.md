@@ -119,7 +119,7 @@ If you already run the sushisoup launchd jobs, see [Switch from launchd to sushi
 
 ### Give sushisoup an issue
 
-Put the goal, requested changes, non-goals, acceptance criteria, and required verification in the **issue body**. Then add `status:ready`.
+Put the goal, requested changes, non-goals, acceptance criteria, and required verification in the **issue body**. Then add `status:ready`. To target a branch other than the configured default, add one `base:<branch>` label before the first claim. The branch must already exist on origin. See [choosing a run base](docs/sushisoup.md#choosing-a-run-base).
 
 The issue body is the work contract. Issue comments are not included in that contract. Edit the body to change requirements; do not rely on a comment to update an assignment already in progress.
 

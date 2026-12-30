@@ -467,6 +467,63 @@ func (_c *MockStore_RecordIssueSnapshot_Call) RunAndReturn(run func(context1 con
 	return _c
 }
 
+// RecordLauncherWorktree provides a mock function for the type MockStore
+func (_mock *MockStore) RecordLauncherWorktree(context1 context.Context, launcherRun store.LauncherRun) error {
+	ret := _mock.Called(context1, launcherRun)
+
+	if len(ret) == 0 {
+		panic("no return value specified for RecordLauncherWorktree")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, store.LauncherRun) error); ok {
+		r0 = returnFunc(context1, launcherRun)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockStore_RecordLauncherWorktree_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RecordLauncherWorktree'
+type MockStore_RecordLauncherWorktree_Call struct {
+	*mock.Call
+}
+
+// RecordLauncherWorktree is a helper method to define mock.On call
+//   - context1 context.Context
+//   - launcherRun store.LauncherRun
+func (_e *MockStore_Expecter) RecordLauncherWorktree(context1 any, launcherRun any) *MockStore_RecordLauncherWorktree_Call {
+	return &MockStore_RecordLauncherWorktree_Call{Call: _e.mock.On("RecordLauncherWorktree", context1, launcherRun)}
+}
+
+func (_c *MockStore_RecordLauncherWorktree_Call) Run(run func(context1 context.Context, launcherRun store.LauncherRun)) *MockStore_RecordLauncherWorktree_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 store.LauncherRun
+		if args[1] != nil {
+			arg1 = args[1].(store.LauncherRun)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockStore_RecordLauncherWorktree_Call) Return(err error) *MockStore_RecordLauncherWorktree_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockStore_RecordLauncherWorktree_Call) RunAndReturn(run func(context1 context.Context, launcherRun store.LauncherRun) error) *MockStore_RecordLauncherWorktree_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // RecordTmpIgnoreWarning provides a mock function for the type MockStore
 func (_mock *MockStore) RecordTmpIgnoreWarning(context1 context.Context, launcherRun store.LauncherRun, time1 time.Time) (bool, error) {
 	ret := _mock.Called(context1, launcherRun, time1)

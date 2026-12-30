@@ -2,7 +2,8 @@ package store
 
 const supersededGeneration = "superseded_generation"
 
-const launcherColumns = `repository_full_name,github_issue_number,status,runner_id,machine_id,pr_number,metadata,parent_branch,branch_name,locked_by,lease_until,worktree_basename,tmux_window,run_id::text`
+const launcherColumns = `repository_full_name,github_issue_number,status,runner_id,machine_id,pr_number,metadata,parent_branch,branch_name,locked_by,lease_until,worktree_basename,tmux_window,run_id::text,
+    EXISTS (SELECT 1 FROM run_events WHERE agent_run_id=run_id AND kind='` + RunEventWorktreePrepared + `' AND payload->>'base'=parent_branch)`
 
 // acquireClaimSQL mirrors app.agent_runs.AgentRunsClient.acquire_claim.
 var acquireClaimSQL = `
@@ -27,9 +28,7 @@ var acquireClaimSQL = `
                 )
             )
             ON CONFLICT (repository_full_name, github_issue_number) DO UPDATE
-            SET parent_branch = CASE WHEN agent_runs.pr_number IS NOT NULL
-                                     THEN agent_runs.parent_branch ELSE EXCLUDED.parent_branch END,
-                branch_name = CASE WHEN agent_runs.pr_number IS NOT NULL
+            SET branch_name = CASE WHEN agent_runs.pr_number IS NOT NULL
                                    THEN agent_runs.branch_name ELSE EXCLUDED.branch_name END,
                 ` + transitionAssignment("agent_runs.status", `CASE WHEN agent_runs.pr_number IS NOT NULL
                               THEN 'pr_open' ELSE 'claimed' END`) + `,

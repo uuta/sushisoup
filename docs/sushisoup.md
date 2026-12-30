@@ -25,6 +25,23 @@ their metadata remain stored for audit, but active runtime refuses to start or
 recover them. Operators must inspect such a row explicitly instead of replaying
 an uncertain writer.
 
+## Choosing a run base
+
+Add one `base:<branch>` label before the first claim to create `feat/<issue>`
+from that branch on `origin` and target it in the PR. Without a `base:` label,
+the run uses `default_branch` from `repositories.yml`. The launcher refuses
+multiple `base:` labels, invalid branch names, the issue's own feature branch,
+and explicitly selected branches confirmed missing on origin. Fix the labels
+and leave `status:ready` in place. A read or remote check that cannot be
+confirmed is retried on a later cycle.
+
+An alternate-base run needs a free feature branch and worktree path before its
+first claim. Relocate any existing work before retrying. Once claimed, the
+recorded base applies through resume, PR creation, and conflict recovery.
+`default_branch` still identifies the managed checkout. If a stale tracking
+ref such as `origin/release` prevents fetching `release/next`, inspect the
+stale ref and use `git remote prune origin` before resuming the run.
+
 ## Draft vertical slices
 
 `sushisoup slice` drafts 1–5 implementation issues from exactly one of `--goal TEXT`,

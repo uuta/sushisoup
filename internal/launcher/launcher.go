@@ -33,6 +33,7 @@ type Store interface {
 	AcquireClaim(context.Context, store.LauncherRun) (store.LauncherRun, error)
 	CancelClaim(context.Context, store.LauncherRun, string) error
 	RecordIssueSnapshot(context.Context, store.LauncherRun, store.IssueSnapshot) error
+	RecordLauncherWorktree(context.Context, store.LauncherRun) error
 	RecordTmpIgnoreWarning(context.Context, store.LauncherRun, time.Time) (bool, error)
 	EnqueuePlanning(context.Context, store.LauncherRun, map[string]any) error
 	Close()
@@ -56,13 +57,18 @@ type options struct {
 	pathGiven, repoGiven, issueGiven, dry bool
 }
 type issue struct {
-	Repo               config.Repository
-	Number             int
-	Title, URL, Body   string
-	Snapshot           store.IssueSnapshot
-	Labels             []string
-	ConsumedReadyEvent string
-	ReadyEvent         string
+	Repo             config.Repository
+	Number           int
+	Title, URL, Body string
+	Snapshot         store.IssueSnapshot
+	Labels           []string
+	ReadyEvent       string
+}
+
+type launchPlan struct {
+	issue
+	parent string
+	reuse  bool
 }
 
 func (i issue) ref() string { return fmt.Sprintf("%s#%d", i.Repo.FullName, i.Number) }
@@ -434,8 +440,10 @@ func (c cycle) once(repos []config.Repository, known []store.LauncherRun, active
 			return 0, nil
 		}
 		if (exists && durable.Status == "ready") || (i.ready() && !exists) {
-			i.ConsumedReadyEvent, _ = durable.Metadata["ready_label_event"].(string)
-			return c.dispatch(*i, exists && durable.Status == "ready")
+			if plan, ok := c.selectBase(*i, durable); ok {
+				return c.dispatch(plan)
+			}
+			return 0, nil
 		}
 		c.log("SKIP: %s has no actionable queue or DB-backed recovery state; refusing to dispatch", i.ref())
 		return 0, nil
@@ -445,10 +453,11 @@ func (c cycle) once(repos []config.Repository, known []store.LauncherRun, active
 		return 0, e
 	}
 	capacity := cap - active
-	plan := []issue{}
+	var picked []string
+	result := 0
 	if capacity > 0 {
 		for _, r := range repos {
-			if len(plan) >= capacity {
+			if len(picked) >= capacity {
 				break
 			}
 			if !r.Enabled || !matches(r, c.o.repo) {
@@ -458,54 +467,48 @@ func (c cycle) once(repos []config.Repository, known []store.LauncherRun, active
 			if e != nil {
 				return 0, e
 			}
-			byNumber := map[int]issue{}
-			for _, i := range labeled {
-				byNumber[i.Number] = i
-			}
-			candidates := []issue{}
+			var candidates []int
 			for _, run := range known {
-				if run.Repo != r.FullName || run.Status != "ready" {
+				if run.Repo == r.FullName && run.Status == "ready" {
+					candidates = append(candidates, run.Issue)
+				}
+			}
+			for _, number := range labeled {
+				if _, exists := byKey[fmt.Sprintf("%s#%d", r.FullName, number)]; !exists {
+					candidates = append(candidates, number)
+				}
+			}
+			for _, number := range candidates {
+				if c.o.issueGiven && number != c.o.issue {
 					continue
 				}
-				i, ok := byNumber[run.Issue]
+				i, err := c.fetch(r, number)
+				if err != nil {
+					c.log("WARN: pre-claim issue read failed for %s#%d: %v; retrying next cycle", r.FullName, number, err)
+					continue
+				}
+				if i.Snapshot.State != "OPEN" {
+					continue
+				}
+				selected, ok := c.selectBase(*i, byKey[i.ref()])
 				if !ok {
-					fresh, e := c.fetch(r, run.Issue)
-					if e != nil {
-						c.log("WARN: DB-ready issue read failed for %s#%d; skipping run: %v", r.FullName, run.Issue, e)
-						continue
-					}
-					if fresh == nil || fresh.Snapshot.State != "OPEN" {
-						continue
-					}
-					i = *fresh
-				}
-				candidates = append(candidates, i)
-			}
-			for _, i := range labeled {
-				if _, exists := byKey[i.ref()]; i.ready() && !exists {
-					candidates = append(candidates, i)
-				}
-			}
-			for _, i := range candidates {
-				if c.o.issueGiven && i.Number != c.o.issue {
 					continue
 				}
-				run, exists := byKey[i.ref()]
-				i.ConsumedReadyEvent, _ = run.Metadata["ready_label_event"].(string)
-				if !(exists && run.Status == "ready") && !c.authorizeReady(&i, false) {
-					continue
+				picked = append(picked, i.ref())
+				rc, err := c.dispatch(selected)
+				if err != nil {
+					c.log("ERROR: dispatch failed unexpectedly for %s: %T: %v", i.ref(), err, err)
+					rc = 2
 				}
-				plan = append(plan, i)
+				if rc != 0 {
+					result = rc
+				}
 				break
 			}
 		}
 	}
 	if c.o.dry {
-		refs := []string{}
-		for _, i := range plan {
-			refs = append(refs, i.ref())
-		}
-		text := strings.Join(refs, ", ")
+		text := strings.Join(picked, ", ")
 		if text == "" {
 			text = "(none)"
 		}
@@ -515,23 +518,8 @@ func (c cycle) once(repos []config.Repository, known []store.LauncherRun, active
 		c.log("Capacity exhausted (max_active_runs=%d, active=%d); no new claims this cycle.", cap, active)
 		return 0, nil
 	}
-	if len(plan) == 0 {
+	if len(picked) == 0 {
 		c.log("No status:ready issue found.")
-		return 0, nil
-	}
-	result := 0
-	for _, i := range plan {
-		run, exists := byKey[i.ref()]
-		i.ConsumedReadyEvent, _ = run.Metadata["ready_label_event"].(string)
-		rc, e := c.dispatch(i, exists && run.Status == "ready")
-		if e != nil {
-			c.log("ERROR: dispatch failed unexpectedly for %s: %T: %v", i.ref(), e, e)
-			result = 2
-			continue
-		}
-		if rc != 0 {
-			result = rc
-		}
 	}
 	return result, nil
 }
@@ -570,14 +558,17 @@ func decodeIssue(r config.Repository, data map[string]any) (issue, error) {
 			if !ok {
 				return i, errors.New("invalid issue label")
 			}
-			name, _ := label["name"].(string)
+			name, ok := label["name"].(string)
+			if !ok || name == "" {
+				return i, errors.New("invalid issue label name")
+			}
 			i.Labels = append(i.Labels, name)
 		}
 	}
 	return i, nil
 }
-func (c cycle) list(r config.Repository) ([]issue, error) {
-	result := c.gh.Run([]string{"issue", "list", "--repo", r.FullName, "--label", "status:ready", "--state", "open", "--json", "number,title,url,labels,body", "--limit", "50"})
+func (c cycle) list(r config.Repository) ([]int, error) {
+	result := c.gh.Run([]string{"issue", "list", "--repo", r.FullName, "--label", "status:ready", "--state", "open", "--json", "number", "--limit", "50"})
 	if result.Code != 0 {
 		c.log("WARN: gh issue list failed for %s: %s", r.FullName, strings.TrimSpace(result.Err))
 		return nil, nil
@@ -585,26 +576,17 @@ func (c cycle) list(r config.Repository) ([]issue, error) {
 	if strings.TrimSpace(result.Out) == "" {
 		return nil, nil
 	}
-	var raw any
-	if e := json.Unmarshal([]byte(result.Out), &raw); e != nil {
+	var rows []struct{ Number int }
+	if e := json.Unmarshal([]byte(result.Out), &rows); e != nil {
 		c.log("WARN: gh issue list returned malformed JSON for %s: %v", r.FullName, e)
 		return nil, nil
 	}
-	rows, ok := raw.([]any)
-	if !ok {
-		return nil, errors.New("gh issue list returned invalid payload")
-	}
-	out := []issue{}
+	out := make([]int, 0, len(rows))
 	for _, row := range rows {
-		data, ok := row.(map[string]any)
-		if !ok {
-			return nil, errors.New("invalid issue")
+		if row.Number <= 0 {
+			return nil, errors.New("gh issue list returned an invalid issue number")
 		}
-		i, e := decodeIssue(r, data)
-		if e != nil {
-			return nil, e
-		}
-		out = append(out, i)
+		out = append(out, row.Number)
 	}
 	return out, nil
 }
@@ -684,9 +666,7 @@ func (c cycle) authorizeReady(i *issue, dbReady bool) bool {
 		return true
 	}
 	signal, ok := c.readyEvent(*i)
-	current, _ := strconv.ParseUint(signal, 10, 64)
-	consumed, _ := strconv.ParseUint(i.ConsumedReadyEvent, 10, 64)
-	if !dbReady && (!ok || current <= consumed) {
+	if !dbReady && !ok {
 		c.log("SKIP: %s has no fresh status:ready label event", i.ref())
 		return false
 	}
@@ -706,13 +686,10 @@ func (c cycle) cancel(r store.LauncherRun, reason string) error {
 	}
 	return c.db.CancelClaim(c.ctx, r, reason)
 }
-func (c cycle) dispatch(i issue, dbReady bool) (int, error) {
-	payload, e := store.NewClaim(i.Repo.FullName, i.Number, i.Repo.DefaultBranch, i.Repo.ShortName(), c.id, time.Now())
+func (c cycle) dispatch(i launchPlan) (int, error) {
+	payload, e := store.NewClaim(i.Repo.FullName, i.Number, i.parent, i.Repo.ShortName(), c.id, time.Now())
 	if e != nil {
 		return 0, e
-	}
-	if i.ReadyEvent == "" && !c.authorizeReady(&i, dbReady) {
-		return 0, nil
 	}
 	payload.ReadyEvent = i.ReadyEvent
 	c.log("Claiming %s \"%s\"", i.ref(), i.Title)
@@ -726,43 +703,34 @@ func (c cycle) dispatch(i issue, dbReady bool) (int, error) {
 			return 2, nil
 		}
 	}
-	current := &i
 	if !c.o.dry {
-		current, e = c.fetch(i.Repo, i.Number)
-		if e != nil {
-			c.log("WARN: issue snapshot read failed for %s: %v", i.ref(), e)
-			return 0, c.cancel(run, "issue_snapshot_read_failed")
-		}
-		if e := c.db.RecordIssueSnapshot(c.ctx, run, current.Snapshot); e != nil {
+		if e := c.db.RecordIssueSnapshot(c.ctx, run, i.Snapshot); e != nil {
 			c.log("WARN: issue snapshot write failed for %s: %v", i.ref(), e)
 			return 0, c.cancel(run, "issue_snapshot_write_failed")
 		}
-		if current.Snapshot.State != "OPEN" {
-			c.log("SKIP: %s is %s; refusing to dispatch", i.ref(), current.Snapshot.State)
-			return 0, c.cancel(run, "github_reverification_failed")
-		}
-		if !dbReady && !current.ready() {
-			c.log("SKIP: %s is no longer status:ready; aborting after DB claim and before label mutation", i.ref())
-			return 0, c.cancel(run, "github_reverification_failed")
-		}
 	}
-	tree, e := worktree.PrepareContext(c.commandContext(), i.Repo, i.Number, c.o.dry, c.w, c.environment)
+	tree, e := worktree.PrepareContext(c.commandContext(), i.Repo, i.Number, run.Parent, i.reuse, c.o.dry, c.w, c.environment)
 	if e != nil {
 		c.log("ERROR: workspace preparation failed for %s: %T: %v\n       Aborting dispatch before GitHub label mutation and terminal work.", i.ref(), e, e)
 		return 2, c.cancel(run, "workspace_preparation_failed")
 	}
 	if run.Mode() != "finite_steps" {
-		c.legacy(i)
+		c.legacy(i.issue)
 		return 2, nil
-	}
-	if !c.o.dry && run.PR == nil {
-		c.warnTmpIgnore(run, tree)
 	}
 	if run.PR != nil {
 		c.log("OK: resumed PR #%d for %s; the PR watcher owns review/CI recovery", *run.PR, i.ref())
 		return 0, nil
 	}
-	head := worktree.RunGitContext(c.commandContext(), c.environment, tree, "merge-base", "origin/"+run.Parent, "HEAD")
+	if !c.o.dry {
+		if !i.reuse {
+			if err := c.db.RecordLauncherWorktree(c.ctx, run); err != nil {
+				return 2, fmt.Errorf("recording prepared worktree for %s: %w", i.ref(), err)
+			}
+		}
+		c.warnTmpIgnore(run, tree)
+	}
+	head := worktree.RunGitContext(c.commandContext(), c.environment, tree, "merge-base", "refs/remotes/origin/"+run.Parent, "HEAD")
 	base := strings.TrimSpace(head.Out)
 	if head.Code != 0 || !regexp.MustCompile("^[0-9a-f]{40,64}$").MatchString(base) {
 		if e := c.cancel(run, "starting_head_unavailable"); e != nil {
@@ -771,7 +739,7 @@ func (c cycle) dispatch(i issue, dbReady bool) (int, error) {
 		c.log("ERROR: could not pin the Engineer assignment base SHA")
 		return 2, nil
 	}
-	input := map[string]any{"repository": i.Repo.FullName, "issue": i.Number, "issue_title": current.Title, "issue_url": current.URL, "issue_contract": current.Body, "worktree": tree, "branch": run.Branch, "parent_branch": run.Parent, "base_sha": base, "required_outcome": requiredOutcome}
+	input := map[string]any{"repository": i.Repo.FullName, "issue": i.Number, "issue_title": i.Title, "issue_url": i.URL, "issue_contract": i.Body, "worktree": tree, "branch": run.Branch, "parent_branch": run.Parent, "base_sha": base, "required_outcome": requiredOutcome}
 	if c.o.dry {
 		c.log("DRY: would enqueue finite planning step for %s; no PM pane would be created", i.ref())
 		return 0, nil
