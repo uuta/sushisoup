@@ -84,6 +84,16 @@ func parseEnqueue(args []string) (enqueueOptions, error) {
 }
 
 func RunCommand(args []string, dir string, load runtimeenv.Loader, out, errout io.Writer) int {
+	return runEnqueue(args, dir, func() (Dependencies, error) {
+		env, err := load()
+		if err != nil {
+			return Dependencies{}, err
+		}
+		return commandDependencies(env, errout), nil
+	}, out, errout)
+}
+
+func runEnqueue(args []string, dir string, load func() (Dependencies, error), out, errout io.Writer) int {
 	refuse := func(err error) int {
 		fmt.Fprintf(errout, "run: %v\n", err)
 		return 2
@@ -96,11 +106,11 @@ func RunCommand(args []string, dir string, load runtimeenv.Loader, out, errout i
 	if err != nil {
 		return refuse(err)
 	}
-	env, err := load()
+	d, err := load()
 	if err != nil {
 		return refuse(err)
 	}
-	id, err := enqueueCommand(o, dir, commandDependencies(env, errout))
+	id, err := enqueueCommand(o, dir, d)
 	if err != nil {
 		return refuse(err)
 	}
@@ -153,7 +163,7 @@ func (c cycle) enqueue(repo config.Repository, number int, base *string) (string
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return "", fmt.Errorf("could not check for an existing run: %w", err)
 	}
-	i, err := c.fetch(repo, number, gh.ResidualHost)
+	i, err := c.fetch(repo, number)
 	if err != nil {
 		return "", err
 	}
@@ -168,7 +178,7 @@ func (c cycle) enqueue(repo config.Repository, number int, base *string) (string
 	if err != nil {
 		return "", err
 	}
-	run, err = c.db.EnqueueRun(c.ctx, run, parent != repo.DefaultBranch)
+	run, err = c.db.EnqueueRun(c.ctx, run)
 	var conflict *store.ExistingRunError
 	if errors.As(err, &conflict) {
 		return "", c.existingRun(conflict, i)
@@ -186,7 +196,7 @@ func (c cycle) existingRun(conflict *store.ExistingRunError, i *issue) error {
 	}
 	if i == nil {
 		var err error
-		i, err = c.fetch(config.Repository{FullName: r.Repo}, r.Issue, gh.ResidualHost)
+		i, err = c.fetch(config.Repository{FullName: r.Repo}, r.Issue)
 		if err != nil {
 			return conflict
 		}

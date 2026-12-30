@@ -30,14 +30,10 @@ func TestExitedProgramWithChildPipeKeepsExitStatus(t *testing.T) {
 }
 
 func TestLauncherFallback(t *testing.T) {
-	for _, shape := range []string{"list", "enterprise", "view", "timeout"} {
+	for _, shape := range []string{"list", "view", "timeout"} {
 		t.Run(shape, func(t *testing.T) {
 			args := []string{"issue", "list", "--repo", "o/r", "--label", "status:ready", "--state", "open", "--json", "number,title,url,labels,body", "--limit", "50"}
 			want := []string{"api", "--method", "GET", "repos/o/r/issues", "--paginate", "--slurp", "-f", "per_page=100", "-f", "state=open", "-f", "labels=status:ready"}
-			if shape == "enterprise" {
-				args[3] = "enterprise.example/o/r"
-				want = append([]string{"api", "--hostname", "enterprise.example"}, want[1:]...)
-			}
 			if shape == "view" {
 				args = []string{"issue", "view", "1", "--repo", "o/r", "--json", "number,title,url,labels,state,body"}
 				want = []string{"api", "--method", "GET", "repos/o/r/issues/1"}

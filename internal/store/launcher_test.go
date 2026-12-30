@@ -379,7 +379,7 @@ func TestCommandAndLabelCompeteForInitialInsert(t *testing.T) {
 			var winner LauncherRun
 			var err error
 			if commandFirst {
-				winner, err = s.EnqueueRun(ctx, command, true)
+				winner, err = s.EnqueueRun(ctx, command)
 				require.NoError(t, err)
 				require.Equal(t, "ready", winner.Status)
 				require.Nil(t, winner.Lease)
@@ -394,7 +394,7 @@ func TestCommandAndLabelCompeteForInitialInsert(t *testing.T) {
 				require.Equal(t, "claimed", winner.Status)
 				require.NotNil(t, winner.Lease)
 				require.Equal(t, "101", winner.Metadata["ready_label_event"])
-				_, err = s.EnqueueRun(ctx, command, true)
+				_, err = s.EnqueueRun(ctx, command)
 			}
 			var conflict *ExistingRunError
 			require.ErrorAs(t, err, &conflict)
@@ -403,9 +403,11 @@ func TestCommandAndLabelCompeteForInitialInsert(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, winner, current)
 			var count int
-			require.NoError(t, s.conn.QueryRow(ctx, `SELECT count(*) FROM run_events WHERE kind=$1 AND agent_run_id=$2`, RunEventEnqueued, winner.ID).Scan(&count))
+			var payload string
+			require.NoError(t, s.conn.QueryRow(ctx, `SELECT count(*),COALESCE(max(payload::text),'') FROM run_events WHERE kind=$1 AND agent_run_id=$2`, RunEventEnqueued, winner.ID).Scan(&count, &payload))
 			if commandFirst {
 				require.Equal(t, 1, count)
+				require.Equal(t, "{}", payload)
 			} else {
 				require.Zero(t, count)
 			}
@@ -413,12 +415,12 @@ func TestCommandAndLabelCompeteForInitialInsert(t *testing.T) {
 	}
 }
 
-func TestQueuedClaimHistoryAndWorkspaceGuard(t *testing.T) {
+func TestQueuedClaimHistory(t *testing.T) {
 	s, _ := testStore(t)
 	ctx := context.Background()
 	initial := launcherClaim(t, s, 1)
 	initial.Parent, initial.Branch, initial.Worktree = "release", "feature/recorded", "recorded"
-	queued, err := s.EnqueueRun(ctx, initial, true)
+	queued, err := s.EnqueueRun(ctx, initial)
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterRunTransitionAlerts(ctx, []string{queued.Repo}))
 	var notices int
@@ -431,7 +433,6 @@ func TestQueuedClaimHistoryAndWorkspaceGuard(t *testing.T) {
 	first := candidates[0]
 	require.True(t, first.CommandQueued)
 	require.False(t, first.PreviouslyClaimed)
-	require.True(t, first.GuardUnusedFeature)
 	claimed, err := s.ClaimReady(ctx, first, time.Now())
 	require.NoError(t, err)
 	require.Equal(t, queued.ID, claimed.ID)
@@ -448,7 +449,6 @@ func TestQueuedClaimHistoryAndWorkspaceGuard(t *testing.T) {
 	require.NoError(t, err)
 	ready := candidates[0]
 	require.True(t, ready.PreviouslyClaimed)
-	require.True(t, ready.GuardUnusedFeature)
 	reclaimed, err := s.ClaimReady(ctx, ready, time.Now())
 	require.NoError(t, err)
 	require.NotEqual(t, queued.Generation(), reclaimed.Generation())
@@ -456,10 +456,7 @@ func TestQueuedClaimHistoryAndWorkspaceGuard(t *testing.T) {
 	require.Equal(t, queued.Parent, reclaimed.Parent)
 	require.Equal(t, queued.Branch, reclaimed.Branch)
 	require.Equal(t, queued.Worktree, reclaimed.Worktree)
-	require.NoError(t, s.EnqueuePlanning(ctx, reclaimed, map[string]any{"issue": 1}))
-	candidates, err = s.ListClaimCandidates(ctx, []string{queued.Repo})
-	require.NoError(t, err)
-	require.False(t, candidates[0].GuardUnusedFeature)
+
 	launcherExec(t, s, `UPDATE agent_runs SET status='pr_open',pr_number=45 WHERE run_id=$1`, queued.ID)
 
 	// A historical label run only has a baseline and a newer reclaim record.

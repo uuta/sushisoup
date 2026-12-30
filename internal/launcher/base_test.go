@@ -419,7 +419,7 @@ func TestBaseRefusalNoticeAcrossCycles(t *testing.T) {
 			github.EXPECT().Run(baseRefusalCommentsArgs(repo.FullName, 1)).Return(tc.read).Once()
 			if tc.post {
 				github.EXPECT().Run(mock.MatchedBy(func(args []string) bool {
-					return len(args) == 7 && strings.Join(args[:6], " ") == "issue comment 1 --repo github.com/o/r --body" &&
+					return len(args) == 7 && strings.Join(args[:6], " ") == "issue comment 1 --repo o/r --body" &&
 						strings.Contains(args[6], reason) && strings.Contains(args[6], fix) && strings.HasSuffix(args[6], "\n"+marker)
 				})).Return(gh.Result{Code: tc.postCode, Err: "post failed"}).Once()
 			}
@@ -478,5 +478,5 @@ func TestBaseRefusalNoticeAcrossCycles(t *testing.T) {
 }
 
 func baseRefusalCommentsArgs(repo string, issue int) []string {
-	return []string{"api", fmt.Sprintf("repos/%s/issues/%d/comments", repo, issue), "--hostname", gh.ResidualHost, "--paginate", "--slurp"}
+	return []string{"api", fmt.Sprintf("repos/%s/issues/%d/comments", repo, issue), "--paginate", "--slurp"}
 }

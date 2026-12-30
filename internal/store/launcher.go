@@ -21,8 +21,8 @@ type LauncherRun struct {
 	LockedBy                             *string
 	Lease                                *time.Time
 	// ReadyEvent identifies the status:ready label-add event authorizing this claim.
-	ReadyEvent                                           string
-	CommandQueued, PreviouslyClaimed, GuardUnusedFeature bool
+	ReadyEvent                       string
+	CommandQueued, PreviouslyClaimed bool
 }
 
 func (r LauncherRun) Generation() string {
@@ -69,7 +69,7 @@ func (s *Store) ListClaimCandidates(ctx context.Context, repos []string) ([]Laun
 	out := []LauncherRun{}
 	for rows.Next() {
 		var r LauncherRun
-		if e := r.scan(rows, &r.CommandQueued, &r.PreviouslyClaimed, &r.GuardUnusedFeature); e != nil {
+		if e := r.scan(rows, &r.CommandQueued, &r.PreviouslyClaimed); e != nil {
 			return nil, e
 		}
 		out = append(out, r)
@@ -169,7 +169,7 @@ func (s *Store) AcquireClaim(ctx context.Context, r LauncherRun) (LauncherRun, e
 	return insertLauncherRun(ctx, s.conn, r)
 }
 
-func (s *Store) EnqueueRun(ctx context.Context, r LauncherRun, alternateBase bool) (LauncherRun, error) {
+func (s *Store) EnqueueRun(ctx context.Context, r LauncherRun) (LauncherRun, error) {
 	r.Status, r.LockedBy, r.Lease = "ready", nil, nil
 	tx, err := s.conn.Begin(ctx)
 	if err != nil {
@@ -180,8 +180,7 @@ func (s *Store) EnqueueRun(ctx context.Context, r LauncherRun, alternateBase boo
 	if err != nil {
 		return LauncherRun{}, err
 	}
-	err = appendTypedRunEvent(ctx, tx, run.ID, RunEventEnqueued, runEventKinds[RunEventEnqueued], run.Generation(),
-		map[string]bool{"alternate_base": alternateBase})
+	err = appendTypedRunEvent(ctx, tx, run.ID, RunEventEnqueued, runEventKinds[RunEventEnqueued], run.Generation(), struct{}{})
 	if err != nil {
 		return LauncherRun{}, err
 	}

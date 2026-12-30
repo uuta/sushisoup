@@ -107,7 +107,8 @@ func (c cycle) selectBase(i issue, run store.LauncherRun) (launchPlan, bool) {
 			c.authorizeReady(&i, true)
 			run.ReadyEvent = i.ReadyEvent
 		}
-		return launchPlan{issue: i, run: run, reuse: !run.GuardUnusedFeature}, true
+		fresh := run.CommandQueued && !run.PreviouslyClaimed && run.Parent != i.Repo.DefaultBranch
+		return launchPlan{issue: i, run: run, reuse: !fresh}, true
 	}
 	if !i.ready() {
 		c.log("SKIP: %s is no longer status:ready", i.ref())
@@ -136,7 +137,7 @@ func (c cycle) selectBase(i issue, run store.LauncherRun) (launchPlan, bool) {
 	if !c.o.dry {
 		// The timeline and origin checks may have taken time. Recheck before
 		// inserting a row, so withdrawal during validation leaves no run.
-		current, err := c.fetch(i.Repo, i.Number, i.host)
+		current, err := c.fetch(i.Repo, i.Number)
 		if err != nil || current.Snapshot.State != "OPEN" || !current.ready() || !slices.Equal(baseLabels(i.Labels), baseLabels(current.Labels)) {
 			c.log("SKIP: %s is no longer eligible before claim", i.ref())
 			return launchPlan{}, false
@@ -153,7 +154,7 @@ func (c cycle) refuseBase(i issue, reason, fix string) {
 	}
 	marker := "<!-- sushisoup:base-refused:" + i.ReadyEvent + " -->"
 	endpoint := fmt.Sprintf("repos/%s/issues/%d/comments", i.Repo.FullName, i.Number)
-	result := c.gh.Run([]string{"api", endpoint, "--hostname", i.host, "--paginate", "--slurp"})
+	result := c.gh.Run([]string{"api", endpoint, "--paginate", "--slurp"})
 	if result.Code != 0 {
 		c.log("WARN: %s refusal notice comments read failed (exit %d): %s; retrying next cycle", i.ref(), result.Code, strings.TrimSpace(result.Err))
 		return
@@ -167,7 +168,7 @@ func (c cycle) refuseBase(i issue, reason, fix string) {
 		return
 	}
 	body := fmt.Sprintf("The launcher refused to start this issue (%s).\n\n%s\n\n%s", reason, fix, marker)
-	result = c.gh.Run([]string{"issue", "comment", fmt.Sprint(i.Number), "--repo", i.host + "/" + i.Repo.FullName, "--body", body})
+	result = c.gh.Run([]string{"issue", "comment", fmt.Sprint(i.Number), "--repo", i.Repo.FullName, "--body", body})
 	if result.Code != 0 {
 		c.log("WARN: %s refusal notice post failed (exit %d): %s", i.ref(), result.Code, strings.TrimSpace(result.Err))
 	}

@@ -58,13 +58,13 @@ func issueJSON(state string, labels ...string) string {
 	return string(b)
 }
 func listArgs(repo string) []string {
-	return []string{"issue", "list", "--repo", gh.ResidualHost + "/" + repo, "--label", "status:ready", "--state", "open", "--json", "number", "--limit", "50"}
+	return []string{"issue", "list", "--repo", repo, "--label", "status:ready", "--state", "open", "--json", "number", "--limit", "50"}
 }
 func viewArgs(repo string, n int) []string {
-	return issueReadArgs(repo, n, gh.ResidualHost)
+	return issueReadArgs(repo, n)
 }
 func readyEventArgs(repo string, number int) []string {
-	return []string{"api", fmt.Sprintf("repos/%s/issues/%d/timeline?per_page=100", repo, number), "--hostname", gh.ResidualHost, "--paginate", "--jq", `.[] | select(.event == "labeled" and .label.name == "status:ready") | .id`}
+	return []string{"api", fmt.Sprintf("repos/%s/issues/%d/timeline?per_page=100", repo, number), "--paginate", "--jq", `.[] | select(.event == "labeled" and .label.name == "status:ready") | .id`}
 }
 func launcherGitHub(t *testing.T) *MockGitHub {
 	github := NewMockGitHub(t)
@@ -222,7 +222,7 @@ fi`)
 			} else {
 				edited, err := time.Parse(time.RFC3339, "2026-11-07T03:00:00Z")
 				require.NoError(t, err)
-				i := issue{Repo: r, Number: 1, Title: "Issue title", Body: "contract", host: gh.ResidualHost,
+				i := issue{Repo: r, Number: 1, Title: "Issue title", Body: "contract",
 					Snapshot: store.IssueSnapshot{Title: "Issue title", Body: "contract", State: "OPEN", LastEditedAt: &edited}}
 				candidate := payload
 				if ready {
@@ -654,7 +654,7 @@ func TestReadyEventRead(t *testing.T) {
 			github := NewMockGitHub(t)
 			github.EXPECT().Run(readyEventArgs("o/r", 1)).Return(tt.result).Once()
 			c := cycle{gh: github, w: &bytes.Buffer{}}
-			signal, ok := c.readyEvent(issue{Repo: config.Repository{FullName: "o/r"}, Number: 1, host: gh.ResidualHost})
+			signal, ok := c.readyEvent(issue{Repo: config.Repository{FullName: "o/r"}, Number: 1})
 			require.Equal(t, tt.signal, signal)
 			require.Equal(t, tt.ok, ok)
 		})
@@ -666,7 +666,7 @@ func TestLauncherReadyEventUnavailableDoesNotClaim(t *testing.T) {
 	db := NewMockStore(t)
 	github.EXPECT().Run(readyEventArgs("o/r", 1)).Return(gh.Result{Code: 1}).Once()
 	c := cycle{ctx: context.Background(), gh: github, db: db, id: store.Identity{Runner: "test-runner", Machine: "test-machine"}, w: &bytes.Buffer{}}
-	_, ok := c.selectBase(issue{Repo: config.Repository{FullName: "o/r", DefaultBranch: "main"}, Number: 1, Labels: []string{"status:ready"}, host: gh.ResidualHost}, store.LauncherRun{})
+	_, ok := c.selectBase(issue{Repo: config.Repository{FullName: "o/r", DefaultBranch: "main"}, Number: 1, Labels: []string{"status:ready"}}, store.LauncherRun{})
 	require.False(t, ok)
 }
 

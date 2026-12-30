@@ -57,12 +57,13 @@ ready-event marker in issue comments to avoid repeating the notice. Dry runs
 only log refusals. A read or remote check that cannot be confirmed is retried
 on a later cycle.
 
-An alternate-base run needs a free feature branch and worktree path before
-enqueue or a label claim, and when the launcher first prepares it. Relocate
-any existing work before retrying. The recorded base applies through resume,
-PR creation, and conflict recovery. The launcher rechecks the ready label
-after base validation and before a direct claim. It rereads the issue after
-either kind of claim to verify eligibility and capture the planning contract.
+For an alternate base, the feature branch and worktree path must be free at
+the initial start. A command-triggered run checks them at enqueue and again
+when the launcher prepares it on its first claim. Once a run has been claimed,
+resume can reuse existing work. The recorded base applies through resume, PR
+creation, and conflict recovery. The launcher rechecks the ready label after
+base validation and before a direct claim. It rereads the issue after either
+kind of claim to verify eligibility and capture the planning contract.
 `default_branch` still identifies the managed checkout. If a stale tracking
 ref such as `origin/release` prevents fetching `release/next`, inspect the
 stale ref and use `git remote prune origin` before resuming the run.

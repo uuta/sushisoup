@@ -23,14 +23,9 @@ const firstClaimSQL = `SELECT h.recorded_at FROM run_status_history h
  WHERE h.agent_run_id=agent_runs.run_id AND h.previous_status IS DISTINCT FROM h.new_status
  AND h.new_status='claimed' AND h.event_kind<>'baseline' ORDER BY h.history_id LIMIT 1`
 
-// A planning step proves that workspace preparation completed in some
-// generation. An earlier claim or snapshot alone cannot authorize reuse.
 const launcherCandidateSQL = `SELECT ` + launcherColumns + `,
  EXISTS (` + enqueueEventSQL + `),
- EXISTS (` + firstClaimSQL + `),
- EXISTS (SELECT 1 FROM run_events e WHERE e.agent_run_id=agent_runs.run_id
-   AND e.kind='` + RunEventEnqueued + `' AND e.payload->'alternate_base'='true'::jsonb)
-   AND NOT EXISTS (SELECT 1 FROM pm_step_executions p WHERE p.agent_run_id=agent_runs.run_id AND p.step_kind='planning')
+ EXISTS (` + firstClaimSQL + `)
  FROM agent_runs WHERE repository_full_name=ANY($1) ORDER BY updated_at ASC`
 
 var claimReadySQL = `

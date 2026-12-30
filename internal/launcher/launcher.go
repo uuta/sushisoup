@@ -32,7 +32,7 @@ type Store interface {
 	ListActive(context.Context) ([]store.LauncherRun, error)
 	AcquireClaim(context.Context, store.LauncherRun) (store.LauncherRun, error)
 	ClaimReady(context.Context, store.LauncherRun, time.Time) (store.LauncherRun, error)
-	EnqueueRun(context.Context, store.LauncherRun, bool) (store.LauncherRun, error)
+	EnqueueRun(context.Context, store.LauncherRun) (store.LauncherRun, error)
 	GetLauncherRun(context.Context, string, int) (store.LauncherRun, error)
 	CanResumeRun(context.Context, string) (bool, error)
 	CancelClaim(context.Context, store.LauncherRun, string) error
@@ -66,7 +66,6 @@ type issue struct {
 	Snapshot         store.IssueSnapshot
 	Labels           []string
 	ReadyEvent       string
-	host             string
 }
 
 type launchPlan struct {
@@ -425,7 +424,7 @@ func (c cycle) once(repos []config.Repository, known []store.LauncherRun, active
 			return 2, nil
 		}
 		durable, exists := byKey[fmt.Sprintf("%s#%d", selected.FullName, c.o.issue)]
-		i, e := c.fetch(*selected, c.o.issue, c.issueHost(durable))
+		i, e := c.fetch(*selected, c.o.issue)
 		if e != nil {
 			c.log("WARN: pre-claim issue read failed: %v", e)
 			return 2, nil
@@ -489,7 +488,7 @@ func (c cycle) once(repos []config.Repository, known []store.LauncherRun, active
 					continue
 				}
 				run := byKey[fmt.Sprintf("%s#%d", r.FullName, number)]
-				i, err := c.fetch(r, number, c.issueHost(run))
+				i, err := c.fetch(r, number)
 				if err != nil {
 					c.log("WARN: pre-claim issue read failed for %s#%d: %v; retrying next cycle", r.FullName, number, err)
 					continue
@@ -574,16 +573,8 @@ func decodeIssue(r config.Repository, data map[string]any) (issue, error) {
 	}
 	return i, nil
 }
-func (c cycle) issueHost(run store.LauncherRun) string {
-	host, _ := runtimeenv.EnvLookup(c.environment, "GH_HOST")
-	if run.CommandQueued || host == "" {
-		return gh.ResidualHost
-	}
-	return host
-}
-
 func (c cycle) list(r config.Repository) ([]int, error) {
-	result := c.gh.Run([]string{"issue", "list", "--repo", c.issueHost(store.LauncherRun{}) + "/" + r.FullName, "--label", "status:ready", "--state", "open", "--json", "number", "--limit", "50"})
+	result := c.gh.Run([]string{"issue", "list", "--repo", r.FullName, "--label", "status:ready", "--state", "open", "--json", "number", "--limit", "50"})
 	if result.Code != 0 {
 		c.log("WARN: gh issue list failed for %s: %s", r.FullName, strings.TrimSpace(result.Err))
 		return nil, nil
@@ -608,13 +599,13 @@ func (c cycle) list(r config.Repository) ([]int, error) {
 
 // One GraphQL response supplies both evidence and planning. Refuse truncated
 // labels rather than recording an incomplete issue snapshot.
-func issueReadArgs(repo string, n int, host string) []string {
+func issueReadArgs(repo string, n int) []string {
 	parts := strings.SplitN(repo, "/", 2)
-	return []string{"api", "graphql", "--hostname", host, "-f", `query=query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){number title url state body lastEditedAt labels(first:100){nodes{name} pageInfo{hasNextPage}}}}}`, "-f", "owner=" + parts[0], "-f", "name=" + parts[1], "-F", fmt.Sprintf("number=%d", n), "--jq", `.data.repository.issue | if .labels.pageInfo.hasNextPage then error("issue labels truncated") else .labels = .labels.nodes end`}
+	return []string{"api", "graphql", "-f", `query=query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){number title url state body lastEditedAt labels(first:100){nodes{name} pageInfo{hasNextPage}}}}}`, "-f", "owner=" + parts[0], "-f", "name=" + parts[1], "-F", fmt.Sprintf("number=%d", n), "--jq", `.data.repository.issue | if .labels.pageInfo.hasNextPage then error("issue labels truncated") else .labels = .labels.nodes end`}
 }
 
-func (c cycle) fetch(r config.Repository, n int, host string) (*issue, error) {
-	result := c.gh.Run(issueReadArgs(r.FullName, n, host))
+func (c cycle) fetch(r config.Repository, n int) (*issue, error) {
+	result := c.gh.Run(issueReadArgs(r.FullName, n))
 	if result.Code != 0 {
 		c.log("WARN: gh api graphql failed for %s#%d: %s", r.FullName, n, strings.TrimSpace(result.Err))
 		return nil, errors.New("GitHub issue read failed")
@@ -643,7 +634,6 @@ func (c cycle) fetch(r config.Repository, n int, host string) (*issue, error) {
 	if i.Number != n {
 		return nil, errors.New("GitHub issue read returned wrong number")
 	}
-	i.host = host
 	i.Snapshot = store.IssueSnapshot{Title: i.Title, Body: i.Body, Labels: i.Labels, State: stringValue(data["state"])}
 	if edited, ok := data["lastEditedAt"].(string); ok {
 		at, err := time.Parse(time.RFC3339Nano, edited)
@@ -657,7 +647,7 @@ func (c cycle) fetch(r config.Repository, n int, host string) (*issue, error) {
 
 // Paginate the timeline so an older ready event cannot hide a later relabel.
 func (c cycle) readyEvent(i issue) (string, bool) {
-	result := c.gh.Run([]string{"api", fmt.Sprintf("repos/%s/issues/%d/timeline?per_page=100", i.Repo.FullName, i.Number), "--hostname", i.host, "--paginate", "--jq", `.[] | select(.event == "labeled" and .label.name == "status:ready") | .id`})
+	result := c.gh.Run([]string{"api", fmt.Sprintf("repos/%s/issues/%d/timeline?per_page=100", i.Repo.FullName, i.Number), "--paginate", "--jq", `.[] | select(.event == "labeled" and .label.name == "status:ready") | .id`})
 	if result.Code != 0 {
 		c.log("WARN: could not read status:ready label events for %s", i.ref())
 		return "", false
@@ -720,7 +710,7 @@ func (c cycle) dispatch(i launchPlan) (int, error) {
 			c.log("ERROR: DB claim failed for %s: %T: %v\n       Aborting dispatch before GitHub label mutation or terminal work.", i.ref(), e, e)
 			return 2, nil
 		}
-		current, e = c.fetch(i.Repo, i.Number, i.host)
+		current, e = c.fetch(i.Repo, i.Number)
 		if e != nil {
 			c.log("WARN: issue snapshot read failed for %s: %v", i.ref(), e)
 			return 0, c.cancel(run, "issue_snapshot_read_failed")
@@ -748,7 +738,7 @@ func (c cycle) dispatch(i launchPlan) (int, error) {
 		return 0, nil
 	}
 	if !c.o.dry {
-		c.warnTmpIgnore(run, *current, tree)
+		c.warnTmpIgnore(run, tree)
 	}
 	head := worktree.RunGitContext(c.commandContext(), c.environment, tree, "merge-base", "refs/remotes/origin/"+run.Parent, "HEAD")
 	base := strings.TrimSpace(head.Out)
