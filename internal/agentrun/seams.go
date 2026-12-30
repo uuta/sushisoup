@@ -30,7 +30,6 @@ type Store interface {
 	Unlock(context.Context, store.Run) error
 	ReadPMRun(string) (*store.PMRun, error)
 	CommandResume(string, bool, string, string) (*store.ResumeResult, error)
-	CommandCancel(string, string, string, func(string, int) error) error
 	CommandMarkBlocked(string, string) (*store.PMRun, error)
 	CommandMarkPROpen(string, int, *string, ...func(gh.ResidualPR) error) (*store.PMRun, error)
 	CommandCurrentResult(string) (*store.CurrentReviewResult, error)

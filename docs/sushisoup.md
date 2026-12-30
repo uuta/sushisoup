@@ -292,25 +292,6 @@ For a new Issue, `sushisoup run` queues the first claim and `status:ready`
 authorizes the launcher to claim it directly. Once an issue has a run, the
 label never creates another one. Use `sushisoup run` to queue another base.
 
-## Cancel a run started from another repository's issue
-
-```sh
-sushisoup cancel --run <id> --reason 'Work is no longer needed'
-```
-
-The run must be `blocked`, with any recorded PR confirmed closed and any PR
-preparation writer settled. Close the task issue for a run that has one. Run
-`cancel` from any machine with database access and an authenticated GitHub CLI.
-The command records the actor and reason. The finished-run sweep closes any
-bound workspace. The worktree and branch stay on disk, and the command leaves
-the worktree path unchecked.
-
-The PR check covers the recorded PR at the time of the read. PRs missing from
-the run record and a concurrent reopen are outside that check. To continue a
-run with a recorded PR, reopen the PR and run `sushisoup resume --run <id>` while
-the run is still blocked. A cancelled run can resume only without a recorded PR
-and after any bound workspace is confirmed closed or absent.
-
 ## Blocked and done
 
 A blocked transition commits its reason first. A best-effort issue comment tells
