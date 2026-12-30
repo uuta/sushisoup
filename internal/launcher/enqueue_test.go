@@ -567,6 +567,39 @@ func TestExternalApproval(t *testing.T) {
 	require.NotEqual(t, replaced, approval(out))
 	require.Zero(t, opened, "preview and stale approvals must not open the database")
 
+	var queued store.LauncherRun
+	db.EXPECT().EnqueueRun(mock.Anything, mock.MatchedBy(func(r store.LauncherRun) bool {
+		return r.Repo == "o/r" && r.Parent == "release" && r.SourceRepository == "upstream/tool" &&
+			r.Issue == 1 && r.ApprovedTask.Title == title && r.ApprovedTask.Body == body &&
+			r.ApprovedTask.OriginalBody == nil
+	}), mock.Anything).RunAndReturn(func(_ context.Context, r store.LauncherRun, _ ...func(store.LauncherRun, []store.LauncherRun) error) (store.LauncherRun, error) {
+		queued = r
+		queued.ID, queued.Status = "approved-original", "ready"
+		return queued, nil
+	}).Once()
+	db.EXPECT().Close().Once()
+	exit, out, stderr = call(body, "--approve", before)
+	require.Zero(t, exit, stderr)
+	require.Equal(t, "approved-original\n", out)
+	require.Equal(t, 1, opened)
+
+	var logs bytes.Buffer
+	c := baseCycle(t, repo, db, github, &logs)
+	c.o.repo, c.o.issue, c.o.repoGiven, c.o.issueGiven, c.o.runID = repo.FullName, 1, true, true, queued.ID
+	claimed := queued
+	claimed.Status = "claimed"
+	db.EXPECT().ClaimReady(mock.Anything, queued, mock.Anything).Return(claimed, nil).Once()
+	db.EXPECT().RecordIssueSnapshot(mock.Anything, claimed, store.IssueSnapshot{Title: title, Body: body, State: "OPEN"}).Return(nil).Once()
+	db.EXPECT().EnqueuePlanning(mock.Anything, claimed, mock.MatchedBy(func(input map[string]any) bool {
+		return input["run_id"] == queued.ID && input["repository"] == "o/r" && input["parent_branch"] == "release" &&
+			input["issue_contract"] == body && input["issue"] == nil && input["issue_url"] == nil
+	})).Return(nil).Once()
+	beforeClaim := len(github.Calls)
+	code, err := c.once([]config.Repository{repo}, []store.LauncherRun{queued}, 0)
+	require.NoError(t, err)
+	require.Zero(t, code, logs.String())
+	require.Len(t, github.Calls, beforeClaim, "claim uses approved text and settings without another GitHub read")
+
 	db.EXPECT().EnqueueRun(mock.Anything, mock.MatchedBy(func(r store.LauncherRun) bool {
 		return r.Repo == "o/r" && r.Parent == "release" && r.SourceRepository == "upstream/tool" &&
 			r.Issue == 1 && r.ApprovedTask.Title == title && r.ApprovedTask.Body == replacement &&
@@ -576,7 +609,7 @@ func TestExternalApproval(t *testing.T) {
 	exit, out, stderr = call(changed, "--task-file", file, "--approve", replaced)
 	require.Zero(t, exit, stderr)
 	require.Equal(t, "approved-run\n", out)
-	require.Equal(t, 1, opened)
+	require.Equal(t, 2, opened)
 }
 
 func TestExternalClaimAndReclaimUseApprovedTask(t *testing.T) {

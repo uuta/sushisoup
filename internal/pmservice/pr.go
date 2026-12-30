@@ -82,7 +82,29 @@ func getDefault(o *pyjson.Object, key string) any {
 	}
 	return v
 }
-func (w *worker) matchingPR(run *store.PMRun, head string, hostArgs ...string) (*int, error) {
+
+type matchedPR struct {
+	number      int
+	title, body string
+}
+
+func (pr *matchedPR) validateText(run *store.PMRun, residualSection string) error {
+	body := pr.body
+	if !run.HasWritableIssue() && residualSection != "" {
+		body = strings.TrimSuffix(body, "\n\n"+residualSection)
+	}
+	for _, value := range []string{pr.title, body} {
+		if err := runPublication(run).ValidatePublication(value); err != nil {
+			return prePR(prCoordinatesMismatch, err.Error())
+		}
+		if run.HasWritableIssue() && basesync.NonClosingIssueReferences(value, run.Repository, run.Issue) != value {
+			return prePR(prCoordinatesMismatch, "the existing PR contains a closing reference to the shared issue; replace it with a non-closing reference before resuming")
+		}
+	}
+	return nil
+}
+
+func (w *worker) matchingPR(run *store.PMRun, head string, hostArgs ...string) (*matchedPR, error) {
 	repo, branch := run.Repository, run.Branch
 	owner := strings.SplitN(repo, "/", 2)[0]
 	r := w.d.GH.Run(append([]string{"api", "-X", "GET", "repos/" + repo + "/pulls", "-f", "state=open", "-f", "head=" + owner + ":" + branch, "-f", "per_page=100"}, hostArgs...))
@@ -169,15 +191,6 @@ func (w *worker) matchingPR(run *store.PMRun, head string, hostArgs ...string) (
 	if mismatch {
 		return nil, prePR(prCoordinatesMismatch, "existing PR does not match reviewed head/base/repository coordinates")
 	}
-	for _, key := range []string{"title", "body"} {
-		original := text(row, key)
-		if err := runPublication(run).ValidatePublication(original); err != nil {
-			return nil, prePR(prCoordinatesMismatch, err.Error())
-		}
-		if run.HasWritableIssue() && basesync.NonClosingIssueReferences(original, repo, run.Issue) != original {
-			return nil, prePR(prCoordinatesMismatch, "the existing PR contains a closing reference to the shared issue; replace it with a non-closing reference before resuming")
-		}
-	}
 
 	value, exists := row.Lookup("number")
 	if !exists {
@@ -202,7 +215,7 @@ func (w *worker) matchingPR(run *store.PMRun, head string, hostArgs ...string) (
 	if err != nil {
 		return nil, err
 	}
-	return &number, nil
+	return &matchedPR{number: number, title: text(row, "title"), body: text(row, "body")}, nil
 }
 
 var reviewedSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -260,7 +273,8 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 	}
 	wt := worktree(cfg, run)
 	stage := prLocalHeadVerificationFailed
-	var existing *int
+	var existing *matchedPR
+	externalResidual := !run.HasWritableIssue() && text(input, "review_status") == "residual"
 	err = guarded(func() error {
 		actual, e := gittext.CheckedHeadContext(w.d.cliContext(), w.d.Git, w.d.Environment, wt)
 		if e != nil {
@@ -273,6 +287,11 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 		existing, e = w.matchingPR(run, head, hostArgs...)
 		if e != nil {
 			return e
+		}
+		if existing != nil && !externalResidual {
+			if e := existing.validateText(run, ""); e != nil {
+				return e
+			}
 		}
 		stage = prBranchPublicationFailed
 		if existing == nil {
@@ -313,15 +332,18 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 	if err != nil {
 		return 0, err
 	}
+	// The numeric links come from verified filings. The finding titles are still task text.
+	for _, link := range links {
+		if err := runPublication(run).ValidatePublication(strings.Join(strings.Fields(link.Title), " ")); err != nil {
+			return 0, prePR("external_task_publication_rejected", err.Error())
+		}
+	}
 	section := pmprotocol.ResidualIssueSection(links)
 	proof := gh.ResidualPR{Repository: repo, HeadSHA: head,
 		HeadBranch: run.Branch, BaseBranch: run.ParentBranch, Section: section}
 	if section != "" {
 		if existing == nil {
 			body += "\n\n" + section
-			if err := runPublication(run).ValidatePublication(body); err != nil {
-				return 0, prePR("external_task_publication_rejected", err.Error())
-			}
 			if err := proof.VerifyMarkdown(w.d.GH.Run, body); err != nil {
 				return 0, prePR(store.ResidualPreviewUnverified, err.Error())
 			}
@@ -352,7 +374,12 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 		return w.db.PMRecordResidualPR(run, job, number, section)
 	}
 	if existing != nil {
-		return *existing, recordResidualPR(*existing)
+		if externalResidual {
+			if err := existing.validateText(run, section); err != nil {
+				return 0, err
+			}
+		}
+		return existing.number, recordResidualPR(existing.number)
 	}
 	if section != "" {
 		if err := w.db.PMRecordResidualPR(run, job, 0, ""); err != nil {
@@ -436,10 +463,13 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 		if verified == nil {
 			return uncertainPR(prCreatedIdentityUnverified)
 		}
-		if err := recordResidualPR(*verified); err != nil {
+		if err := verified.validateText(run, section); err != nil {
 			return err
 		}
-		number = *verified
+		if err := recordResidualPR(verified.number); err != nil {
+			return err
+		}
+		number = verified.number
 		return nil
 	})
 	return

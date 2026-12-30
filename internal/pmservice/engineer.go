@@ -52,12 +52,15 @@ func completion(run *store.PMRun, wt, id string, base any, binary string) (strin
 	}
 	prefix := pyshlex.Join([]string{binary, "engineer-result", "--run", run.RunID, "--step", id, "--generation", generation, "--base-sha", baseSHA}) + " --head-sha " + store.CurrentEngineerHead
 	evidence := ` --verification-evidence '<JSON object with commands, outcomes, and evidence paths>'`
-	template := completionTemplate
-	if !run.HasWritableIssue() {
-		// A same-number issue is never a valid observation target.
-		template = strings.Replace(template, "The runner comments only on an open Issue labeled observation.", "Never choose the same-number issue as the observation target. The runner can file observations only in the work repository.", 1)
+	observationTarget := "Submit the observation without looking up issues or supplying existing_issue."
+	if run.HasWritableIssue() {
+		observationTarget = "First list every open candidate (this paginates; do not cap the count) with " +
+			"`gh api --paginate 'repos/" + run.Repository + "/issues?labels=observation&state=open&per_page=100' --jq " +
+			`'.[] | select(.pull_request == null) | "\(.number) \(.title)"'` + "`; " +
+			`when one already covers the same point, add "existing_issue": <its number> to the JSON.` +
+			" The runner comments only on an open Issue labeled observation."
 	}
-	return strings.NewReplacer("{{command}}", prefix+" --result-kind candidate"+evidence, "{{blocked_command}}", prefix+" --result-kind blocked"+evidence, "{{worktree}}", wt, "{{branch}}", run.Branch, "{{step}}", id, "{{generation}}", generation, "{{base}}", baseSHA, "{{default_contract}}", pmprotocol.DefaultContract(), "{{repo}}", run.Repository).Replace(template), nil
+	return strings.NewReplacer("{{command}}", prefix+" --result-kind candidate"+evidence, "{{blocked_command}}", prefix+" --result-kind blocked"+evidence, "{{worktree}}", wt, "{{branch}}", run.Branch, "{{step}}", id, "{{generation}}", generation, "{{base}}", baseSHA, "{{default_contract}}", pmprotocol.DefaultContract(), "{{observation_target}}", observationTarget).Replace(completionTemplate), nil
 }
 func engineerArgv(policy []string, worktree string) ([]string, error) {
 	engine, model, effort := policy[0], policy[1], policy[2]

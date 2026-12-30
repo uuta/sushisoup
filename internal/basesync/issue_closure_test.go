@@ -58,6 +58,7 @@ func TestExternalPublicationGuard(t *testing.T) {
 		"Refs Upstream/Tool#145", "Refs #145", "Refs O/R#145",
 		"[original](https://github.com/upstream/tool/issues/145#details)",
 		"[source](/Upstream/Tool/issues/145)", "[fork](/o/r/issues/145)",
+		"[source](https://github.com/upstream/tool/issues/&#49;45)", "[fork](/o/r/issues/14&#x35;)",
 		"Fixes #8", "Closed: other/project#7", "Resolve https://github.com/other/project/issues/7",
 	} {
 		require.Error(t, run.ValidatePublication(text), text)

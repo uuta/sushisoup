@@ -2,6 +2,7 @@ package basesync
 
 import (
 	"fmt"
+	"html"
 	"regexp"
 	"strings"
 )
@@ -20,7 +21,7 @@ func (r RunIdentity) ValidatePublication(text string) error {
 	}
 	number := fmt.Sprint(r.Issue)
 	source, work := strings.ToLower(r.SourceRepository), strings.ToLower(r.Repo)
-	for _, match := range publicationReference.FindAllStringSubmatch(text, -1) {
+	for _, match := range publicationReference.FindAllStringSubmatch(html.UnescapeString(text), -1) {
 		ref := strings.ToLower(match[2])
 		ref = strings.TrimPrefix(strings.TrimPrefix(ref, "https://github.com"), "http://github.com")
 		switch ref {
