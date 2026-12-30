@@ -277,7 +277,7 @@ func TestAlternateBaseResume(t *testing.T) {
 	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready", "base:release")}).Times(3)
 	db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 	db.EXPECT().EnqueuePlanning(mock.Anything, mock.Anything, mock.Anything).Return(fmt.Errorf("planned enqueue failure")).Once()
-	db.EXPECT().CancelClaim(mock.Anything, mock.Anything, "finite_planning_enqueue_failed").Return(nil).Once()
+	db.EXPECT().CancelClaim(mock.Anything, mock.Anything, "finite_planning_enqueue_failed", mock.Anything).Return(nil).Once()
 	code, err := c.once([]config.Repository{repo}, nil, 0)
 	require.NoError(t, err)
 	require.Equal(t, 2, code, log.String())
@@ -341,7 +341,7 @@ fi`,
 			db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(run store.LauncherRun) bool { return run.Parent == "release" })).
 				RunAndReturn(func(_ context.Context, run store.LauncherRun) (store.LauncherRun, error) { return run, nil }).Once()
 			db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
-			db.EXPECT().CancelClaim(mock.Anything, mock.Anything, "workspace_preparation_failed").Return(nil).Once()
+			db.EXPECT().CancelClaim(mock.Anything, mock.Anything, "workspace_preparation_failed", mock.Anything).Return(nil).Once()
 
 			code, err := c.once([]config.Repository{repo}, nil, 0)
 			require.NoError(t, err)
@@ -376,7 +376,7 @@ func TestAlternateBaseFetchReportsStaleTrackingRef(t *testing.T) {
 	db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(run store.LauncherRun) bool { return run.Parent == "release/next" })).
 		RunAndReturn(func(_ context.Context, run store.LauncherRun) (store.LauncherRun, error) { return run, nil }).Once()
 	db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
-	db.EXPECT().CancelClaim(mock.Anything, mock.Anything, "workspace_preparation_failed").Return(nil).Once()
+	db.EXPECT().CancelClaim(mock.Anything, mock.Anything, "workspace_preparation_failed", mock.Anything).Return(nil).Once()
 
 	code, err := c.once([]config.Repository{repo}, nil, 0)
 	require.NoError(t, err)

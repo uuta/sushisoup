@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
@@ -52,8 +53,10 @@ func TestConcurrentBasesReserveBeforeWorktree(t *testing.T) {
 	for _, row := range []LauncherRun{a.run, b.run} {
 		request := launcherClaim(t, first, 1)
 		request.Parent = row.Parent
-		_, err := first.EnqueueRun(ctx, request, func(LauncherRun) error {
-			t.Fatal("existing run must keep its reservation")
+		_, err := first.EnqueueRun(ctx, request, func(reserved LauncherRun, exists bool) error {
+			require.True(t, exists)
+			require.Equal(t, row.ID, reserved.ID)
+			require.Equal(t, row.Branch, reserved.Branch)
 			return nil
 		})
 		var existing *ExistingRunError
@@ -234,6 +237,45 @@ func TestCloseMergedIssueWaitsForSiblings(t *testing.T) {
 	}
 }
 
+func TestCancelLastUnfinishedRunClosesMergedIssue(t *testing.T) {
+	db, _ := testStore(t)
+	ctx := t.Context()
+	first, err := db.AcquireClaim(ctx, launcherClaim(t, db, 1))
+	require.NoError(t, err)
+	request := launcherClaim(t, db, 1)
+	request.Parent = "develop"
+	queued, err := db.EnqueueRun(ctx, request, nil)
+	require.NoError(t, err)
+	merged, err := db.MarkDone(first.ID, nil, []string{"claimed"})
+	require.NoError(t, err)
+	var closed bool
+	closeIssue := func() (bool, error) {
+		closed = true
+		return true, nil
+	}
+	_, err = db.CloseMergedIssue(merged, closeIssue)
+	require.NoError(t, err)
+	require.False(t, closed)
+
+	claimed, err := db.ClaimReady(ctx, queued, time.Now())
+	require.NoError(t, err)
+	stale := claimed
+	stale.Status = "ready"
+	require.NoError(t, db.CancelClaim(ctx, stale, "workspace_preparation_failed", closeIssue))
+	require.False(t, closed)
+	require.NoError(t, db.CancelClaim(ctx, claimed, "workspace_preparation_failed", closeIssue))
+	require.True(t, closed)
+	cancelled, err := db.WatcherRun(claimed.ID)
+	require.NoError(t, err)
+	require.Equal(t, "cancelled", cancelled.Status)
+
+	unmerged, err := db.AcquireClaim(ctx, launcherClaim(t, db, 2))
+	require.NoError(t, err)
+	closed = false
+	require.NoError(t, db.CancelClaim(ctx, unmerged, "workspace_preparation_failed", closeIssue))
+	require.False(t, closed)
+}
+
 func TestRunsPerBaseMigration(t *testing.T) {
 	db, _ := testStore(t)
 	ctx := t.Context()
@@ -339,7 +381,7 @@ func TestMergeCloseSerializesWithAdmission(t *testing.T) {
 	}()
 	admitted := make(chan error, 1)
 	go func() {
-		_, err := peer.EnqueueRun(ctx, request, func(LauncherRun) error {
+		_, err := peer.EnqueueRun(ctx, request, func(LauncherRun, bool) error {
 			close(reserved)
 			select {
 			case <-release:

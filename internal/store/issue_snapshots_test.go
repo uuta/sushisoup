@@ -204,7 +204,7 @@ func TestResumedSnapshotAfterWatcherProgress(t *testing.T) {
 			// Failed reads/writes (and later workspace failures) may still try
 			// to cancel using the acquired claim. They cannot undo the watcher.
 			for _, reason := range []string{"issue_snapshot_read_failed", "issue_snapshot_write_failed", "workspace_preparation_failed"} {
-				require.NoError(t, s.CancelClaim(ctx, resumed, reason))
+				require.NoError(t, s.CancelClaim(ctx, resumed, reason, nil))
 				after, err := s.ResolveRun(ctx, "", resumed.Repo, resumed.Issue)
 				require.NoError(t, err)
 				require.Equal(t, progressed, after)

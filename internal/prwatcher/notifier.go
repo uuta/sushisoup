@@ -2,7 +2,6 @@ package prwatcher
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"strconv"
 
@@ -83,18 +82,7 @@ func (n *LiveNotifier) closeIssue(row *store.WatcherRun) (bool, error) {
 	if closed {
 		return true, nil
 	}
-	return closeDoneIssue(shared.GH, shared.Err, repo, issue)
-}
-func closeDoneIssue(run func([]string) gh.Result, stderr io.Writer, repo, issue string) (bool, error) {
-	r := run([]string{"issue", "close", issue, "--repo", repo})
-	if e := runnotify.DecodeGH(r); e != nil {
-		return false, e
-	}
-	if r.Code != 0 {
-		fmt.Fprintf(stderr, "WARN: done issue close failed for %s#%s: %s\n", repo, issue, pytext.Strip(r.Err))
-		return false, nil
-	}
-	return true, nil
+	return shared.CloseIssue(repo, row.Issue)
 }
 
 func (n *LiveNotifier) ContractReset(row *store.WatcherRun, message string) error {

@@ -160,12 +160,12 @@ func (s *Store) AcquireClaim(ctx context.Context, r LauncherRun) (LauncherRun, e
 	return s.admitRun(ctx, r, nil)
 }
 
-func (s *Store) EnqueueRun(ctx context.Context, r LauncherRun, validate func(LauncherRun) error) (LauncherRun, error) {
+func (s *Store) EnqueueRun(ctx context.Context, r LauncherRun, validate func(LauncherRun, bool) error) (LauncherRun, error) {
 	r.Status, r.LockedBy, r.Lease = "ready", nil, nil
 	return s.admitRun(ctx, r, validate)
 }
 
-func (s *Store) admitRun(ctx context.Context, r LauncherRun, validate func(LauncherRun) error) (LauncherRun, error) {
+func (s *Store) admitRun(ctx context.Context, r LauncherRun, validate func(LauncherRun, bool) error) (LauncherRun, error) {
 	tx, err := s.conn.Begin(ctx)
 	if err != nil {
 		return LauncherRun{}, err
@@ -178,27 +178,35 @@ func (s *Store) admitRun(ctx context.Context, r LauncherRun, validate func(Launc
 	if err != nil {
 		return LauncherRun{}, err
 	}
+	var existing *ExistingRunError
 	for _, sibling := range siblings {
 		if r.Status == "claimed" || sibling.Parent == r.Parent {
-			return LauncherRun{}, &ExistingRunError{Run: sibling}
-		}
-	}
-	r.ID, err = UUID()
-	if err != nil {
-		return LauncherRun{}, err
-	}
-	for _, sibling := range siblings {
-		if sibling.Branch == r.Branch || sibling.Worktree == r.Worktree {
-			suffix := "-" + r.ID[:8]
-			r.Branch += suffix
-			r.Worktree += suffix
+			existing = &ExistingRunError{Run: sibling}
+			r = sibling
 			break
 		}
 	}
-	if validate != nil {
-		if err := validate(r); err != nil {
+	if existing == nil {
+		r.ID, err = UUID()
+		if err != nil {
 			return LauncherRun{}, err
 		}
+		for _, sibling := range siblings {
+			if sibling.Branch == r.Branch || sibling.Worktree == r.Worktree {
+				suffix := "-" + r.ID[:8]
+				r.Branch += suffix
+				r.Worktree += suffix
+				break
+			}
+		}
+	}
+	if validate != nil {
+		if err := validate(r, existing != nil); err != nil {
+			return LauncherRun{}, err
+		}
+	}
+	if existing != nil {
+		return LauncherRun{}, existing
 	}
 	run, err := insertLauncherRun(ctx, tx, r)
 	if err != nil {
@@ -236,11 +244,16 @@ func (s *Store) ClaimReady(ctx context.Context, r LauncherRun, now time.Time) (L
 
 // CancelClaim releases only the acquired pre-dispatch state. A resumed PR may
 // already have progressed in the watcher under the same generation.
-func (s *Store) CancelClaim(ctx context.Context, r LauncherRun, reason string) error {
+func (s *Store) CancelClaim(ctx context.Context, r LauncherRun, reason string, closeIssue func() (bool, error)) error {
 	_, e := scanLauncher(s.conn.QueryRow(ctx, "UPDATE agent_runs SET "+transitionAssignment("agent_runs.status", "'cancelled'")+",block_reason=NULL,locked_by=NULL,lease_until=NULL,metadata=metadata||$1::jsonb WHERE run_id=$2 AND metadata->>'orchestration_generation'=$3 AND status=$4 AND status IN ('claimed','pr_open') RETURNING "+launcherColumns, map[string]any{"cancel_reason": reason}, r.ID, r.Generation(), r.Status))
 	if errors.Is(e, pgx.ErrNoRows) {
 		_, e = scanLauncher(s.conn.QueryRow(ctx, "SELECT "+launcherColumns+" FROM agent_runs WHERE run_id=$1", r.ID))
+		return e
 	}
+	if e != nil || closeIssue == nil {
+		return e
+	}
+	_, e = s.closeMergedIssue(ctx, r.Repo, r.Issue, closeIssue)
 	return e
 }
 

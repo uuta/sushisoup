@@ -120,8 +120,8 @@ func TestEnqueueUsesExplicitRepositoryConfig(t *testing.T) {
 			}
 			if name != "disabled" {
 				db.EXPECT().EnqueueRun(mock.Anything, mock.Anything, mock.Anything).
-					RunAndReturn(func(_ context.Context, run store.LauncherRun, validate func(store.LauncherRun) error) (store.LauncherRun, error) {
-						if err := validate(run); err != nil {
+					RunAndReturn(func(_ context.Context, run store.LauncherRun, validate func(store.LauncherRun, bool) error) (store.LauncherRun, error) {
+						if err := validate(run, false); err != nil {
 							return store.LauncherRun{}, err
 						}
 						require.Equal(t, "main", run.Parent)
@@ -222,13 +222,25 @@ func TestExistingRunReturnsID(t *testing.T) {
 			db, github := NewMockStore(t), NewMockGitHub(t)
 			db.EXPECT().Close().Once()
 			run := store.LauncherRun{Run: store.Run{Repo: "o/r", Issue: 1, Status: tc.status}, ID: "existing-id"}
-			db.EXPECT().EnqueueRun(mock.Anything, mock.Anything, mock.Anything).Return(store.LauncherRun{}, &store.ExistingRunError{Run: run}).Once()
+			db.EXPECT().EnqueueRun(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, _ store.LauncherRun, validate func(store.LauncherRun, bool) error) (store.LauncherRun, error) {
+				if err := validate(run, true); err != nil {
+					return store.LauncherRun{}, err
+				}
+				return store.LauncherRun{}, &store.ExistingRunError{Run: run}
+			}).Once()
 			if tc.state == "OPEN" && (run.Status == "blocked" || run.Status == "cancelled") {
 				db.EXPECT().CanResumeRun(mock.Anything, run.ID).Return(tc.canResume, nil).Once()
 			}
+			github.EXPECT().Run(viewArgs(run.Repo, run.Issue)).Return(gh.Result{Out: issueJSON("OPEN")}).Once()
 			github.EXPECT().Run(viewArgs(run.Repo, run.Issue)).Return(gh.Result{Out: issueJSON(tc.state)}).Once()
 			var out, stderr bytes.Buffer
 			code := runEnqueue([]string{"o/r#1", "--config", path}, repo.WorkspaceRoot, enqueueTestDependencies(repo.WorkspaceRoot, db, github), &out, &stderr)
+			if tc.state == "CLOSED" {
+				require.Equal(t, 2, code)
+				require.Empty(t, out.String())
+				require.Contains(t, stderr.String(), "o/r#1 must be open")
+				return
+			}
 			require.Zero(t, code)
 			require.Equal(t, "existing-id\n", out.String())
 			require.Equal(t, tc.hint, strings.Contains(stderr.String(), "sushisoup resume"))
@@ -298,7 +310,7 @@ func TestQueuedAlternateBaseResumeAfterFailedSnapshot(t *testing.T) {
 	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(open).Once()
 	db.EXPECT().ClaimReady(mock.Anything, run, mock.Anything).Return(claimed, nil).Once()
 	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Code: 1}).Once()
-	db.EXPECT().CancelClaim(mock.Anything, claimed, "issue_snapshot_read_failed").Return(nil).Once()
+	db.EXPECT().CancelClaim(mock.Anything, claimed, "issue_snapshot_read_failed", mock.Anything).Return(nil).Once()
 	code, err := c.once([]config.Repository{repo}, []store.LauncherRun{run}, 0)
 	require.NoError(t, err)
 	require.Zero(t, code, log.String())
@@ -348,7 +360,13 @@ func TestQueuedFirstClaimWithExistingFeature(t *testing.T) {
 			db.EXPECT().ClaimReady(mock.Anything, run, mock.Anything).Return(claimed, nil).Once()
 			db.EXPECT().RecordIssueSnapshot(mock.Anything, claimed, mock.Anything).Return(nil).Once()
 			if base == "release" {
-				db.EXPECT().CancelClaim(mock.Anything, claimed, "workspace_preparation_failed").Return(nil).Once()
+				db.EXPECT().CancelClaim(mock.Anything, claimed, "workspace_preparation_failed", mock.Anything).
+					RunAndReturn(func(_ context.Context, _ store.LauncherRun, _ string, closeIssue func() (bool, error)) error {
+						closed, err := closeIssue()
+						require.True(t, closed)
+						return err
+					}).Once()
+				github.EXPECT().Run([]string{"issue", "close", "1", "--repo", repo.FullName}).Return(gh.Result{}).Once()
 			} else {
 				db.EXPECT().EnqueuePlanning(mock.Anything, claimed, mock.MatchedBy(func(input map[string]any) bool {
 					return input["parent_branch"] == base && input["branch"] == run.Branch && input["worktree"] == tree && input["base_sha"] == tip
@@ -490,9 +508,9 @@ func TestEnqueueSiblingWithCanonicalWorktreePresent(t *testing.T) {
 	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN")}).Times(4)
 	db.EXPECT().EnqueueRun(mock.Anything, mock.MatchedBy(func(run store.LauncherRun) bool {
 		return run.Parent == base
-	}), mock.Anything).RunAndReturn(func(_ context.Context, run store.LauncherRun, validate func(store.LauncherRun) error) (store.LauncherRun, error) {
+	}), mock.Anything).RunAndReturn(func(_ context.Context, run store.LauncherRun, validate func(store.LauncherRun, bool) error) (store.LauncherRun, error) {
 		run.ID, run.Branch, run.Worktree = id, "feat/"+basename, basename
-		return run, validate(run)
+		return run, validate(run, false)
 	}).Twice()
 
 	got, err := c.enqueue(repo, 1, &base)

@@ -48,3 +48,15 @@ func (n Notifier) CommentBlocked(repo string, issue int, runID string, reason *s
 	}
 	return nil
 }
+
+func (n Notifier) CloseIssue(repo string, issue int) (bool, error) {
+	r := n.GH([]string{"issue", "close", fmt.Sprint(issue), "--repo", repo})
+	if err := DecodeGH(r); err != nil {
+		return false, err
+	}
+	if r.Code != 0 {
+		fmt.Fprintf(n.Err, "WARN: done issue close failed for %s#%d: %s\n", repo, issue, pytext.Strip(r.Err))
+		return false, nil
+	}
+	return true, nil
+}

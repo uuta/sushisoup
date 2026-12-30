@@ -442,22 +442,26 @@ func sameWatcherReceipt(receipt, pending *WatcherDelivery) bool {
 
 // CloseMergedIssue serializes the last-run check and external close with admission and resume.
 func (s *Store) CloseMergedIssue(run *WatcherRun, closeIssue func() (bool, error)) (bool, error) {
-	ctx := context.Background()
+	return s.closeMergedIssue(context.Background(), run.Repository, run.Issue, closeIssue)
+}
+
+func (s *Store) closeMergedIssue(ctx context.Context, repo string, issue int, closeIssue func() (bool, error)) (bool, error) {
 	tx, err := s.conn.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback(ctx)
-	if err := lockIssue(ctx, tx, run.Repository, run.Issue); err != nil {
+	if err := lockIssue(ctx, tx, repo, issue); err != nil {
 		return false, err
 	}
-	var unfinished bool
+	var shouldClose bool
 	err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM agent_runs"+issueRunsPredicate+
-		" AND status NOT IN ('done','cancelled'))", run.Repository, run.Issue).Scan(&unfinished)
+		" AND status='done') AND NOT EXISTS(SELECT 1 FROM agent_runs"+issueRunsPredicate+
+		" AND status NOT IN ('done','cancelled'))", repo, issue).Scan(&shouldClose)
 	if err != nil {
 		return false, err
 	}
-	if unfinished {
+	if !shouldClose {
 		return true, nil
 	}
 	return closeIssue()

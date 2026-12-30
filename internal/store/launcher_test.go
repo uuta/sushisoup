@@ -144,11 +144,11 @@ func TestLauncherClaims(t *testing.T) {
 				require.Equal(t, "release", got.Parent)
 				require.Equal(t, "kept/pr-branch", got.Branch)
 			}
-			require.NoError(t, s.CancelClaim(ctx, r, "stale-process"))
+			require.NoError(t, s.CancelClaim(ctx, r, "stale-process", nil))
 			current, e := s.ResolveRun(ctx, "", "o/r", 1)
 			require.NoError(t, e)
 			require.Equal(t, got, current)
-			require.NoError(t, s.CancelClaim(ctx, got, "github_reverification_failed"))
+			require.NoError(t, s.CancelClaim(ctx, got, "github_reverification_failed", nil))
 			current, e = s.ResolveRun(ctx, "", "o/r", 1)
 			require.NoError(t, e)
 			require.Equal(t, "cancelled", current.Status)
@@ -249,7 +249,7 @@ func TestLauncherPlanning(t *testing.T) {
 			}
 			if name == "launcher-old-process-running" || name == "launcher-old-process-uncertain" {
 				require.EqualError(t, e, "recorded_process_ownership_unproven")
-				require.NoError(t, s.CancelClaim(ctx, r, "finite_planning_enqueue_failed"))
+				require.NoError(t, s.CancelClaim(ctx, r, "finite_planning_enqueue_failed", nil))
 				return
 			}
 			require.NoError(t, e)
@@ -307,7 +307,7 @@ func TestRecordTmpIgnoreWarning(t *testing.T) {
 			recorded, err = s.RecordTmpIgnoreWarning(ctx, run, at.Add(time.Hour))
 			require.NoError(t, err)
 			require.False(t, recorded)
-			require.NoError(t, s.CancelClaim(ctx, run, "test"))
+			require.NoError(t, s.CancelClaim(ctx, run, "test", nil))
 			launcherExec(t, s, `UPDATE agent_runs SET status='ready'`)
 			reclaimed, err := s.ClaimReady(ctx, run, time.Now())
 			require.NoError(t, err)
@@ -328,7 +328,7 @@ func TestReclaimKeepsFirstClaimBase(t *testing.T) {
 	first, err := s.AcquireClaim(ctx, payload)
 	require.NoError(t, err)
 	require.Equal(t, "release", first.Parent)
-	require.NoError(t, s.CancelClaim(ctx, first, "finite_planning_enqueue_failed"))
+	require.NoError(t, s.CancelClaim(ctx, first, "finite_planning_enqueue_failed", nil))
 	_, err = s.CommandResume(testRunID(s, "o/r", 1), false, "test-owner", "retry preparation", nil)
 	require.NoError(t, err)
 	known, err := s.ListClaimCandidates(ctx, []string{"o/r"})
@@ -349,7 +349,7 @@ func TestLauncherCancelledNeedsExplicitResume(t *testing.T) {
 			ctx := context.Background()
 			original, err := s.AcquireClaim(ctx, launcherClaim(t, s, 1))
 			require.NoError(t, err)
-			require.NoError(t, s.CancelClaim(ctx, original, reason))
+			require.NoError(t, s.CancelClaim(ctx, original, reason, nil))
 			for _, event := range []string{"", "100", "101"} {
 				payload := launcherClaim(t, s, 1)
 				payload.ReadyEvent = event
@@ -518,7 +518,7 @@ func TestQueuedClaimHistory(t *testing.T) {
 	require.Equal(t, "claimed", claimed.Status)
 	require.NotNil(t, claimed.Lease)
 	require.NotContains(t, claimed.Metadata, "reclaimed")
-	require.NoError(t, s.CancelClaim(ctx, claimed, "issue_snapshot_read_failed"))
+	require.NoError(t, s.CancelClaim(ctx, claimed, "issue_snapshot_read_failed", nil))
 	_, err = s.CommandResume(testRunID(s, queued.Repo, queued.Issue), false, "operator", "read recovered", nil)
 	require.NoError(t, err)
 	_, err = s.ClaimReady(ctx, first, time.Now())

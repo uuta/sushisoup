@@ -167,13 +167,16 @@ func (c cycle) enqueue(repo config.Repository, number int, base *string) (string
 	if err != nil {
 		return "", err
 	}
-	run, err = c.db.EnqueueRun(c.ctx, run, func(reserved store.LauncherRun) error {
+	run, err = c.db.EnqueueRun(c.ctx, run, func(reserved store.LauncherRun, existing bool) error {
 		current, err := c.fetch(repo, number)
 		if err != nil {
 			return err
 		}
 		if current.Snapshot.State != "OPEN" {
 			return fmt.Errorf("%s must be open", current.ref())
+		}
+		if existing {
+			return nil
 		}
 		if explicit {
 			if err := c.validateOriginBase(repo, parent); err != nil {
@@ -186,7 +189,7 @@ func (c cycle) enqueue(repo config.Repository, number int, base *string) (string
 	var conflict *store.ExistingRunError
 	if errors.As(err, &conflict) {
 		r := conflict.Run
-		if i.Snapshot.State == "OPEN" && (r.Status == "blocked" || r.Status == "cancelled") {
+		if r.Status == "blocked" || r.Status == "cancelled" {
 			if ok, err := c.db.CanResumeRun(c.ctx, r.ID); err == nil && ok {
 				c.log("%v. To continue, use sushisoup resume --run %s", conflict, r.ID)
 			}

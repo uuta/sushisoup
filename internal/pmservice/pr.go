@@ -28,6 +28,7 @@ import (
 const (
 	prBranchPublicationFailed      reviewprotocol.Code = "pr_branch_publication_failed"
 	prCoordinatesMismatch          reviewprotocol.Code = "pr_coordinates_mismatch"
+	prClosingReference             reviewprotocol.Code = "pr_closing_issue_reference"
 	prCreateDeadlineExceeded       reviewprotocol.Code = "pr_create_deadline_exceeded"
 	prCreateFailed                 reviewprotocol.Code = "pr_create_failed"
 	prCreatedIdentityUnverified    reviewprotocol.Code = "pr_created_identity_unverified"
@@ -168,6 +169,9 @@ func (w *worker) matchingPR(run *store.PMRun, head string, hostArgs ...string) (
 	if mismatch {
 		return nil, prePR(prCoordinatesMismatch, "existing PR does not match reviewed head/base/repository coordinates")
 	}
+	if pmprotocol.ClosesIssue(text(row, "title")+"\n\n"+text(row, "body"), repo, run.Issue) {
+		return nil, prePR(prClosingReference, "remove the issue-closing reference from the existing PR before resuming")
+	}
 	value, exists := row.Lookup("number")
 	if !exists {
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassKeyError, "'number'")
@@ -250,9 +254,17 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 		if e != nil {
 			return e
 		}
+		stage = prBranchPublicationFailed
 		if existing == nil {
-			stage = prBranchPublicationFailed
 			if e = w.push(wt, cfg.DefaultBranch, run, head); e != nil {
+				return e
+			}
+		} else {
+			defaultBranch, e := w.remoteDefaultBranch(wt)
+			if e != nil {
+				return e
+			}
+			if e := w.checkClosingCommits(wt, defaultBranch, run, head); e != nil {
 				return e
 			}
 		}
@@ -288,12 +300,16 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 	}
 	section := pmprotocol.ResidualIssueSection(links)
 	result := protocolDocument(job.Result)
-	body := nonClosingPRBody(text(result, "body"), repo, run.Issue)
+	body := text(result, "body") + fmt.Sprintf("\n\nRelated issue: %s#%d", repo, run.Issue)
+	if section != "" {
+		body += "\n\n" + section
+	}
+	body = pmprotocol.NonClosingReferences(body)
+	title := pmprotocol.NonClosingReferences(text(result, "title"))
 	proof := gh.ResidualPR{Repository: repo, HeadSHA: head,
 		HeadBranch: run.Branch, BaseBranch: run.ParentBranch, Section: section}
 	if section != "" {
 		if existing == nil {
-			body += "\n\n" + section
 			if err := proof.VerifyMarkdown(w.d.GH.Run, body); err != nil {
 				return 0, prePR(store.ResidualPreviewUnverified, err.Error())
 			}
@@ -331,7 +347,7 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 			return 0, err
 		}
 	}
-	command := runtimeenv.Command(context.Background(), w.d.Environment, "gh", "pr", "create", "--repo", writerRepo, "--base", run.ParentBranch, "--head", strings.SplitN(repo, "/", 2)[0]+":"+run.Branch, "--title", text(result, "title"), "--body", body)
+	command := runtimeenv.Command(context.Background(), w.d.Environment, "gh", "pr", "create", "--repo", writerRepo, "--base", run.ParentBranch, "--head", strings.SplitN(repo, "/", 2)[0]+":"+run.Branch, "--title", title, "--body", body)
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
@@ -411,13 +427,6 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 		return nil
 	})
 	return
-}
-
-var closingReference = regexp.MustCompile(`(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[[:space:]]*:?[[:space:]]*(\[?(?:[a-z0-9_.-]+/[a-z0-9_.-]+)?#[0-9]+|https://github\.com/[a-z0-9_.-]+/[a-z0-9_.-]+/issues/[0-9]+)`)
-
-func nonClosingPRBody(body, repo string, issue int) string {
-	body = closingReference.ReplaceAllString(body, "References ${1}")
-	return body + fmt.Sprintf("\n\nRelated issue: %s#%d", repo, issue)
 }
 
 func (w *worker) verifyResidualPR(wt string, proof gh.ResidualPR) error {

@@ -787,9 +787,10 @@ replace the index if any issue has siblings.
 The maintainer rehearses migration and rollback on a copy of the live database.
 Wait until there are no active Engineers with pre-cutover commands. Stop all
 sushisoup services, back up the database, migrate and install the matching build,
-then run `sushisoup doctor` before restarting. Check active PRs for GitHub
-closing keywords and automatic closing links before admitting a second run.
-Remove any such closing links so the watcher controls issue closure. On a
+then run `sushisoup doctor` before restarting. Inspect active PRs for automatic
+closing links and check their titles, descriptions, and commit messages for
+closing references before admitting a second run. Resolve any closing
+references so the watcher controls issue closure. On a
 sandbox repository, queue a single issue on two bases and merge both PRs.
 Verify that the issue stays open after the first merge and closes after the
 second run completes.

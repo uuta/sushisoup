@@ -20,6 +20,7 @@ import (
 	"github.com/uuta/sushisoup/internal/config"
 	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/pathutil"
+	"github.com/uuta/sushisoup/internal/runnotify"
 	"github.com/uuta/sushisoup/internal/runtimeenv"
 	"github.com/uuta/sushisoup/internal/selfupdate"
 	"github.com/uuta/sushisoup/internal/slack"
@@ -32,10 +33,10 @@ type Store interface {
 	ListActive(context.Context) ([]store.LauncherRun, error)
 	AcquireClaim(context.Context, store.LauncherRun) (store.LauncherRun, error)
 	ClaimReady(context.Context, store.LauncherRun, time.Time) (store.LauncherRun, error)
-	EnqueueRun(context.Context, store.LauncherRun, func(store.LauncherRun) error) (store.LauncherRun, error)
+	EnqueueRun(context.Context, store.LauncherRun, func(store.LauncherRun, bool) error) (store.LauncherRun, error)
 	ResolveRun(context.Context, string, string, int) (store.LauncherRun, error)
 	CanResumeRun(context.Context, string) (bool, error)
-	CancelClaim(context.Context, store.LauncherRun, string) error
+	CancelClaim(context.Context, store.LauncherRun, string, func() (bool, error)) error
 	RecordIssueSnapshot(context.Context, store.LauncherRun, store.IssueSnapshot) error
 	RecordTmpIgnoreWarning(context.Context, store.LauncherRun, time.Time) (bool, error)
 	EnqueuePlanning(context.Context, store.LauncherRun, map[string]any) error
@@ -722,7 +723,9 @@ func (c cycle) cancel(r store.LauncherRun, reason string) error {
 		c.log("DRY: would cancel agent_runs row for %s#%d generation=%s metadata={'cancel_reason': '%s'}", r.Repo, r.Issue, r.Generation(), reason)
 		return nil
 	}
-	return c.db.CancelClaim(c.ctx, r, reason)
+	return c.db.CancelClaim(c.ctx, r, reason, func() (bool, error) {
+		return (runnotify.Notifier{GH: c.gh.Run, Err: c.w}).CloseIssue(r.Repo, r.Issue)
+	})
 }
 func (c cycle) dispatch(i launchPlan) (int, error) {
 	run := i.run
