@@ -148,7 +148,7 @@ func TestCancelDispatch(t *testing.T) {
 		{[]string{"cancel", "--run", "invalid", "--reason", "stopping"}, 2},
 		{append(valid, "--repo", "o/r"), 2},
 		{append(valid, "--issue", "1"), 2},
-		{append(valid, "--config", "repos.yml"), 2},
+		{append(valid, "--config"), 2},
 		{append(valid, "o/r#1"), 2},
 	} {
 		var output bytes.Buffer
@@ -156,8 +156,17 @@ func TestCancelDispatch(t *testing.T) {
 			t.Fatal("cancel loaded the environment for help or invalid arguments")
 			return runtimeenv.Environment{}, nil
 		}, &output, &output)
-		if code != tc.code || !strings.Contains(output.String(), "sushisoup cancel --run <id> --reason <text>") {
+		if code != tc.code || !strings.Contains(output.String(), "sushisoup cancel --run <id> --reason <text> [--config <path>]") {
 			t.Errorf("%q: exit=%d output=%s", tc.args, code, output.String())
 		}
+	}
+	var diag bytes.Buffer
+	loaded := false
+	code := runWithEnvironment(append(valid, "--config", "repos.yml"), func() (runtimeenv.Environment, error) {
+		loaded = true
+		return runtimeenv.Environment{}, errors.New("fixture stopped before DB access")
+	}, &diag, &diag)
+	if code != 1 || !loaded {
+		t.Fatalf("cancel with --config: exit=%d loaded=%t output=%s", code, loaded, diag.String())
 	}
 }

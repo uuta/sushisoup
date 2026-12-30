@@ -7,10 +7,23 @@ const getSQL = `
             WHERE run_id = @run_id
         `
 
+// A current owner cancellation preserves the task issue. Apply this predicate
+// again after the projector locks the issue, including for sibling candidates.
+const issueProjectionAllowed = `NOT EXISTS (
+    SELECT 1 FROM agent_runs stopped JOIN run_events event
+      ON event.agent_run_id = stopped.run_id
+      AND event.kind = '` + RunEventCancelled + `'
+      AND event.generation::text = stopped.metadata->>'orchestration_generation'
+    WHERE stopped.repository_full_name = agent_runs.repository_full_name
+      AND stopped.github_issue_number = agent_runs.github_issue_number
+      AND stopped.source_repository = '' AND stopped.status = 'cancelled'
+)`
+
 const issueProjectionSQL = `
     SELECT repository_full_name, github_issue_number, status, runner_id, machine_id, pr_number, metadata, run_id::text, source_repository
     FROM agent_runs
     WHERE repository_full_name = @repository_full_name AND github_issue_number = @github_issue_number AND source_repository = ''
+      AND ` + issueProjectionAllowed + `
 `
 
 // listSQL ports AgentRunsClient.list_issue_label_repair_runs; only bind syntax and selected columns differ.
@@ -18,6 +31,7 @@ const listSQL = `
             SELECT repository_full_name, github_issue_number, status, runner_id, machine_id, pr_number, metadata, run_id::text, source_repository
             FROM agent_runs
             WHERE source_repository = ''
+              AND ` + issueProjectionAllowed + `
               AND repository_full_name = ANY(@repository_full_names)
               AND (@github_issue_number::int IS NULL OR github_issue_number = @github_issue_number)
               AND (status NOT IN ('done', 'cancelled') OR

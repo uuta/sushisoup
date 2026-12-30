@@ -233,6 +233,7 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 		optional = []string{"reset-fix-rounds", "reason"}
 	case "cancel":
 		required = []string{"run", "reason"}
+		optional = []string{"config"}
 	case "mark-blocked":
 		required = []string{"reason"}
 	case "record-ci-failure-classification":
@@ -255,7 +256,7 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 	case "resume":
 		synopsis += " <owner/repo>#<issue> [--reset-fix-rounds] [--reason <text>]"
 	case "cancel":
-		synopsis += " --run <id> --reason <text>"
+		synopsis += " --run <id> --reason <text> [--config <path>]"
 	}
 	usage := func(e error) int {
 		fmt.Fprintf(errout, "usage: sushisoup %s\nsushisoup %s: error: %s\n", synopsis, name, e)
@@ -406,7 +407,7 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 	case "resume":
 		return resume(db, o, issue, d, out, errout, fail)
 	case "cancel":
-		return cancelRun(db, o, issue, d, out, errout, fail)
+		return cancelRun(db, o, issue, dir, d, out, errout, fail)
 	case "engineer-result":
 		return engineer(db, report, dir, d, n, out, errout)
 	case "mark-blocked":

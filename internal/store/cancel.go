@@ -43,7 +43,20 @@ func (s *Store) CommandCancel(checked *PMRun, actor, reason string) error {
 			run.Branch != checked.Branch || run.WorktreeBasename != checked.WorktreeBasename || !equalPRNumber(run.PRNumber, checked.PRNumber) {
 			return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "run changed while checking cancellation; retry cancel")
 		}
-		_, err := tx.tx.Exec(reviewContext, "UPDATE agent_runs SET "+cancelAssignments+`,
+		// Starting a PR effect also locks the run and requires reviewing.
+		// An applying intent can have started its writer before recording a PID.
+		var unresolved bool
+		err := tx.tx.QueryRow(reviewContext, `SELECT EXISTS (
+ SELECT 1 FROM pm_step_executions
+ WHERE agent_run_id=$1 AND run_generation=$2 AND step_kind='pr_preparation'
+ AND effect_state IN ('applying','uncertain'))`, run.RunID, run.Metadata.Generation).Scan(&unresolved)
+		if err != nil {
+			return err
+		}
+		if unresolved {
+			return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "PR preparation is applying or uncertain; inspect and resolve its writer before cancelling")
+		}
+		_, err = tx.tx.Exec(reviewContext, "UPDATE agent_runs SET "+cancelAssignments+`,
  metadata=metadata || jsonb_build_object('cancel_reason',$2::text) WHERE run_id=$1`, run.RunID, reason)
 		if err != nil {
 			return err

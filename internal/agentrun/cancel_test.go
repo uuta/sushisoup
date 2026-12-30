@@ -133,7 +133,7 @@ func TestCancelStatusAndPRRefusals(t *testing.T) {
 }
 
 func TestCancelConfirmationAndRetention(t *testing.T) {
-	for _, name := range []string{"external/no PR", "external/closed PR", "task issue", "missing config", "concurrent status change"} {
+	for _, name := range []string{"external/no PR", "external/closed PR", "task issue", "source checkout config", "missing config", "wrong config root", "unregistered", "wrong branch", "wrong repository", "wrong assigned path", "concurrent status change"} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			checkout := filepath.Join(root, "main")
@@ -147,6 +147,7 @@ func TestCancelConfirmationAndRetention(t *testing.T) {
 				return string(output)
 			}
 			git("init", "-q")
+			git("remote", "add", "origin", "https://github.com/o/work.git")
 			git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.org", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "base")
 			git("worktree", "add", "-qb", "feat/1", tree)
 			before := git("rev-parse", "refs/heads/feat/1")
@@ -165,34 +166,80 @@ func TestCancelConfirmationAndRetention(t *testing.T) {
 				github.EXPECT().Run(cancelPR7).Return(gh.Result{Out: `{"number":7,"state":"closed"}`}).Once()
 			}
 			head := github.EXPECT().Run(cancelHead).Return(gh.Result{Out: "[]"}).Once()
+			d.Git = "git"
 			d.Home = func() (string, error) { return root, nil }
 			d.Get = func(key string) string {
 				require.Equal(t, "SUSHISOUP_SOURCE_CHECKOUT", key)
-				if closed {
+				if name == "source checkout config" {
 					return checkout
 				}
 				return ""
 			}
 			want := 0
 			var errMessage string
-			if name == "missing config" {
-				want, errMessage = 1, "No config found"
-			} else {
-				path := filepath.Join(root, ".config/sushisoup/repositories.yml")
-				if closed {
-					path = filepath.Join(checkout, "app/config/repositories.yml")
-				}
+			path := filepath.Join(root, ".config/sushisoup/repositories.yml")
+			configure := func(path, workspace string) {
+				t.Helper()
 				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
-				require.NoError(t, os.WriteFile(path, []byte(fmt.Sprintf("repositories:\n  - full_name: o/work\n    workspace_root: %q\n    default_branch: main\n", root)), 0600))
-				var commitErr error
-				if name == "concurrent status change" {
-					commitErr = &store.CancelStatusError{Status: "ready"}
-					want, errMessage = 2, commitErr.Error()
+				require.NoError(t, os.WriteFile(path, []byte(fmt.Sprintf("repositories:\n  - full_name: o/work\n    workspace_root: %q\n    default_branch: main\n", workspace)), 0600))
+			}
+			args, dir := append([]string(nil), cancelArgs...), t.TempDir()
+			var commitErr error
+			switch name {
+			case "missing config":
+				want, errMessage = 1, "No config found"
+			case "external/no PR", "external/closed PR":
+				// Neither invocation may resolve its worktree through the default.
+				if closed {
+					configure(path, t.TempDir())
 				}
-				db.EXPECT().CommandCancel(run, "operator", cancelArgs[3]).Return(commitErr).Once().NotBefore(head)
+				path = filepath.Join(root, "supervising config.yml")
+				configure(path, root)
+				args = append(args, "--config", path)
+			case "task issue":
+				dir = checkout
+				require.NoError(t, os.WriteFile(filepath.Join(checkout, "go.mod"), []byte("module github.com/uuta/sushisoup\n"), 0600))
+				configure(path, t.TempDir())
+				configure(filepath.Join(checkout, "app/config/repositories.yml"), root)
+			case "source checkout config":
+				configure(filepath.Join(checkout, "app/config/repositories.yml"), root)
+			case "wrong config root":
+				configure(path, t.TempDir())
+				want, errMessage = 1, "could not verify"
+			case "unregistered":
+				configure(path, root)
+				run.WorktreeBasename = "unregistered"
+				require.NoError(t, os.Mkdir(filepath.Join(root, ".worktrees", run.WorktreeBasename), 0700))
+				want, errMessage = 1, "could not verify"
+			case "wrong branch":
+				configure(path, root)
+				run.WorktreeBasename = "other"
+				git("worktree", "add", "-qb", "feat/other", filepath.Join(root, ".worktrees", run.WorktreeBasename))
+				want, errMessage = 1, "could not verify"
+			case "wrong repository":
+				configure(path, root)
+				git("remote", "set-url", "origin", "https://github.com/o/other.git")
+				want, errMessage = 1, "could not verify"
+			case "wrong assigned path":
+				configure(path, root)
+				db.EXPECT().EngineerPlanning(run.RunID, run.Metadata.Generation, false).Return(
+					&store.EngineerPlan{Input: store.EngineerPlanInput{Worktree: new(t.TempDir())}}, nil).Once().NotBefore(head)
+				want, errMessage = 1, "differs from the recorded planning worktree"
+			case "concurrent status change":
+				configure(path, root)
+				commitErr = &store.CancelStatusError{Status: "ready"}
+				want, errMessage = 2, commitErr.Error()
+			}
+			if want == 0 || commitErr != nil {
+				var plan *store.EngineerPlan
+				if closed {
+					plan = &store.EngineerPlan{Input: store.EngineerPlanInput{Worktree: &tree}}
+				}
+				pathChecked := db.EXPECT().EngineerPlanning(run.RunID, run.Metadata.Generation, false).Return(plan, nil).Once().NotBefore(head)
+				db.EXPECT().CommandCancel(run, "operator", cancelArgs[3]).Return(commitErr).Once().NotBefore(pathChecked)
 			}
 			var out, diag bytes.Buffer
-			code := Run("cancel", cancelArgs, t.TempDir(), d, &out, &diag)
+			code := Run("cancel", args, dir, d, &out, &diag)
 			require.Equal(t, want, code, diag.String())
 			if want == 0 {
 				require.Empty(t, diag.String())

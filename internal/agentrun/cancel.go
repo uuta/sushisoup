@@ -7,15 +7,18 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/uuta/sushisoup/internal/gh"
+	"github.com/uuta/sushisoup/internal/gittext"
+	"github.com/uuta/sushisoup/internal/launcher"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
 	"github.com/uuta/sushisoup/internal/store"
 )
 
-func cancelRun(db Store, o options, issue int, d Dependencies, out, errout io.Writer, fail func(error) int) int {
+func cancelRun(db Store, o options, issue int, dir string, d Dependencies, out, errout io.Writer, fail func(error) int) int {
 	login, err := ownerLogin(d.GH, "cancelled")
 	if err != nil {
 		return fail(err)
@@ -53,9 +56,21 @@ func cancelRun(db Store, o options, issue int, d Dependencies, out, errout io.Wr
 		fmt.Fprintf(errout, "cancel refused: %s PR #%d is open\n", run.Repository, pr)
 		return 2
 	}
-	tree, err := cancelWorktree(d, run)
+	tree, err := cancelWorktree(d, o, dir, run)
 	if err != nil {
 		return fail(err)
+	}
+	plan, err := db.EngineerPlanning(run.RunID, run.Metadata.Generation, false)
+	if err != nil {
+		return fail(err)
+	}
+	if plan != nil && plan.Input.Worktree != nil {
+		assigned, assignedErr := filepath.EvalSymlinks(*plan.Input.Worktree)
+		actual, treeErr := filepath.EvalSymlinks(tree)
+		if assignedErr != nil || treeErr != nil || assigned != actual {
+			return fail(reviewprotocol.NewError(reviewprotocol.ClassRuntimeError,
+				"the configured worktree differs from the recorded planning worktree; check the supervising --config"))
+		}
 	}
 	if err = db.CommandCancel(run, login, o.values["reason"]); err != nil {
 		return refuse(err)
@@ -103,15 +118,23 @@ func openCancelPR(github GitHub, run *store.PMRun) (int, error) {
 	return 0, nil
 }
 
-func cancelWorktree(d Dependencies, run *store.PMRun) (string, error) {
-	checkout := d.Get("SUSHISOUP_SOURCE_CHECKOUT")
-	if checkout != "" && !filepath.IsAbs(checkout) {
-		return "", reviewprotocol.NewError(reviewprotocol.ClassConfigError, "SUSHISOUP_SOURCE_CHECKOUT must be an absolute path")
+func cancelWorktree(d Dependencies, o options, dir string, run *store.PMRun) (string, error) {
+	explicit, given := o.values["config"]
+	var checkout string
+	if !given {
+		local, err := launcher.OptionalCheckout(dir, d.Environment)
+		if err != nil {
+			return "", reviewprotocol.NewError(reviewprotocol.ClassConfigError, err.Error())
+		}
+		checkout = local
+		if checkout == "" {
+			checkout = d.Get("SUSHISOUP_SOURCE_CHECKOUT")
+			if checkout != "" && !filepath.IsAbs(checkout) {
+				return "", reviewprotocol.NewError(reviewprotocol.ClassConfigError, "SUSHISOUP_SOURCE_CHECKOUT must be an absolute path")
+			}
+		}
 	}
-	repos, err := loadOwnerRepositories(d, checkout, "", false)
-	if reviewprotocol.IsClass(err, reviewprotocol.ClassFileNotFoundError) {
-		return "", reviewprotocol.NewError(reviewprotocol.ClassFileNotFoundError, "No config found. Configure repositories under SUSHISOUP_SOURCE_CHECKOUT or ~/.config/sushisoup.")
-	}
+	repos, err := loadOwnerRepositories(d, checkout, explicit, given)
 	if err != nil {
 		return "", err
 	}
@@ -121,8 +144,49 @@ func cancelWorktree(d Dependencies, run *store.PMRun) (string, error) {
 	}
 	for _, repo := range repos {
 		if gh.SameRepository(repo.FullName, run.Repository) && filepath.IsAbs(repo.WorkspaceRoot) {
-			return filepath.Join(repo.WorkspaceRoot, ".worktrees", name), nil
+			return verifyCancelWorktree(d, repo.MainCheckout(), filepath.Join(repo.WorkspaceRoot, ".worktrees"), run)
 		}
 	}
 	return "", reviewprotocol.NewError(reviewprotocol.ClassConfigError, "no absolute workspace root configured for "+run.Repository)
+}
+
+// Verify the linked checkout on disk as well as its registration in the
+// configured clone. All Git reads are local and allow uncommitted work.
+func verifyCancelWorktree(d Dependencies, main, root string, run *store.PMRun) (string, error) {
+	tree := filepath.Join(root, run.WorktreeBasename)
+	invalid := reviewprotocol.NewError(reviewprotocol.ClassRuntimeError,
+		fmt.Sprintf("could not verify %q as the worktree for %s branch %s; check the supervising --config", tree, run.Repository, run.Branch))
+	realRoot, rootErr := filepath.EvalSymlinks(root)
+	realTree, treeErr := filepath.EvalSymlinks(tree)
+	if rootErr != nil || treeErr != nil || realTree != filepath.Join(realRoot, run.WorktreeBasename) {
+		return "", invalid
+	}
+	git := func(dir string, args ...string) (string, error) {
+		return gittext.Text(d.Git, d.Environment, dir, args...)
+	}
+	remote, err := git(main, "remote", "get-url", "--push", "origin")
+	if err != nil || !gh.SameRepository(gh.RemoteRepository(strip(remote)), run.Repository) {
+		return "", invalid
+	}
+	registered, err := git(main, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return "", invalid
+	}
+	branch := "refs/heads/" + run.Branch
+	entries := strings.Split(registered, "\x00\x00")
+	for _, entry := range entries[1:] {
+		path, fields, _ := strings.Cut(entry, "\x00")
+		if path != "worktree "+realTree || !slices.Contains(strings.Split(fields, "\x00"), "branch "+branch) {
+			continue
+		}
+		// A stale registration can survive replacement of the directory.
+		mainGit, mainErr := git(main, "rev-parse", "--path-format=absolute", "--git-common-dir")
+		treeGit, treeErr := git(tree, "rev-parse", "--path-format=absolute", "--git-common-dir")
+		actual, branchErr := git(tree, "symbolic-ref", "--quiet", "HEAD")
+		if mainErr == nil && treeErr == nil && branchErr == nil && mainGit == treeGit && strip(actual) == branch {
+			return tree, nil
+		}
+		break
+	}
+	return "", invalid
 }

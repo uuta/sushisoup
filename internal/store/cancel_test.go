@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
@@ -154,4 +155,57 @@ func TestCommandCancelConcurrent(t *testing.T) {
 	require.ErrorAs(t, first, &refusal)
 	require.Equal(t, "cancelled", refusal.Status)
 	require.Len(t, cancelEvents(t, s), 1)
+}
+
+func TestCommandCancelPRWriterFence(t *testing.T) {
+	for _, name := range []string{"pending", "applying before PID", "applying with PID", "uncertain", "proved pre-start failure"} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := testStore(t)
+			var step *pyjson.Object
+			if name == "pending" {
+				step = seedPRPreparation(t, s)
+			} else {
+				step = seedPREffect(t, s)
+			}
+			id := pyjson.Str(step.Get("step_execution_id"))
+			runID := pyjson.Str(step.Get("agent_run_id"))
+			switch name {
+			case "proved pre-start failure":
+				blocked, err := s.PMBlock(id, "Writer failed before start", "pr_writer_not_started", false, nil)
+				require.NoError(t, err)
+				require.True(t, blocked)
+			case "applying before PID", "applying with PID", "uncertain":
+				// The lifecycle trigger already prevents mark-blocked from
+				// interrupting an applying effect in the normal workflow.
+				_, err := s.CommandMarkBlocked(runID, "owner requested a stop")
+				require.ErrorContains(t, err, "lifecycle is fenced by an applying finite effect")
+				if name != "applying before PID" {
+					require.NoError(t, s.PMRecordEffectProcess(id, 123, 123, time.Now().Add(time.Minute)))
+				}
+				blocked, err := s.PMBlock(id, "PR writer outcome unknown", "effect_pr_create_failed", true, nil)
+				require.NoError(t, err)
+				require.True(t, blocked)
+			}
+			run, err := s.CommandMarkBlocked(runID, "owner requested a stop")
+			require.NoError(t, err)
+			require.Nil(t, run.PRNumber)
+			if name == "applying before PID" || name == "applying with PID" {
+				// Inject a stale applying marker after the command's run read
+				// to verify the transactional recheck even in an inconsistent row.
+				watcherExec(t, s, "UPDATE pm_step_executions SET effect_state='applying' WHERE step_execution_id=$1", id)
+			}
+			before := watcherRun(t, s)
+			err = s.CommandCancel(run, "operator", ownerCancelReason)
+			switch name {
+			case "pending", "proved pre-start failure":
+				require.NoError(t, err)
+				require.Equal(t, "cancelled", watcherRun(t, s).Get("status"))
+				require.Len(t, cancelEvents(t, s), 1)
+			default:
+				require.ErrorContains(t, err, "inspect and resolve its writer")
+				require.True(t, pyjson.Equal(before, watcherRun(t, s)))
+				require.Empty(t, cancelEvents(t, s))
+			}
+		})
+	}
 }

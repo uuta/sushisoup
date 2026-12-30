@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"io"
+	"slices"
 	"testing"
 	"time"
 
@@ -15,6 +16,52 @@ import (
 type projectionGitHub func([]string) gh.Result
 
 func (run projectionGitHub) Run(args []string) gh.Result { return run(args) }
+
+type staleProjectionList struct {
+	*store.Store
+	rows []store.Run
+}
+
+func (s staleProjectionList) List(context.Context, []string, *int, int) ([]store.Run, error) {
+	return s.rows, nil
+}
+
+func TestOwnerCancelSuppressesIssueProjection(t *testing.T) {
+	for _, sibling := range []string{"", "done", "reviewing"} {
+		t.Run("sibling="+sibling, func(t *testing.T) {
+			ctx := context.Background()
+			repos := []string{"o/r"}
+			s, run := store.NewCancelProjectionTestStore(t, sibling)
+			queued, err := s.List(ctx, repos, nil, 10)
+			require.NoError(t, err)
+			require.NotEmpty(t, queued)
+			require.NoError(t, s.CommandCancel(run, "owner", "Work abandoned"))
+			noWrites := projectionGitHub(func(args []string) gh.Result {
+				t.Fatalf("projector attempted GitHub access: %q", args)
+				return gh.Result{}
+			})
+			for _, db := range []projector.Store{s, staleProjectionList{s, queued}} {
+				ok, failed, err := projector.Once(ctx, db, s.Identity, noWrites, time.Now, repos, nil, 10, io.Discard)
+				require.NoError(t, err)
+				require.Zero(t, ok)
+				require.Zero(t, failed)
+			}
+			require.NotNil(t, run.WorkspaceID)
+			finished, err := s.ListFinishedWorkspaceRuns()
+			require.NoError(t, err)
+			require.Len(t, finished, 1)
+			_, err = s.RecordWorkspaceClose(finished[0], store.WorkspaceClose{State: "closed", WorkspaceID: *run.WorkspaceID})
+			require.NoError(t, err)
+			_, err = s.CommandResume(run.RunID, false, "owner", "Work can continue")
+			require.NoError(t, err)
+			rows, err := s.List(ctx, repos, nil, 10)
+			require.NoError(t, err)
+			require.True(t, slices.ContainsFunc(rows, func(row store.Run) bool {
+				return row.RunID == run.RunID && row.Status == "ready"
+			}))
+		})
+	}
+}
 
 func TestWatcherProjectionCompatibility(t *testing.T) {
 	ctx := context.Background()

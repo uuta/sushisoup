@@ -296,20 +296,28 @@ label never creates another one. Use `sushisoup run` to queue another base.
 
 ```sh
 sushisoup cancel --run <id> --reason 'Work is no longer needed'
+sushisoup cancel --run <id> --reason 'Work is no longer needed' --config /path/to/repositories.yml
 ```
 
 Cancel works for runs from external issues and runs with a task issue. It
 requires the same owner database access and authenticated GitHub identity as
 resume. Use `mark-blocked` first if the run is still active. An open PR recorded
 on the run or found on its work branch prevents cancellation. Failed GitHub
-reads leave the run unchanged. Cancel leaves issues and PRs untouched.
+reads leave the run unchanged. If PR preparation is applying or its writer is
+uncertain, inspect and resolve the effect before cancelling.
 
 The command records the actor, reason, and database timestamp in `run_events`
-and prints one confirmation line with the worktree path. The path comes from
-the work repository's `workspace_root` in the repository config under
-`SUSHISOUP_SOURCE_CHECKOUT` or `~/.config/sushisoup`. The finished-run sweep
-closes the bound Herdr workspace. The worktree and local branch stay on disk
-for manual removal.
+and prints one confirmation line with the verified Git worktree path. Pass
+the same `--config` used by the supervising runner when it uses a custom file.
+Otherwise cancel looks in the current sushisoup checkout, or the configured
+`SUSHISOUP_SOURCE_CHECKOUT` when invoked elsewhere, then under
+`~/.config/sushisoup`. It checks the local worktree and recorded branch in the
+configured Git clone and matches the planning worktree when one is recorded.
+The finished-run sweep closes the bound Herdr workspace.
+The worktree and local branch stay on disk for manual removal.
+
+GitHub access during cancellation is read-only. For task issues, the projector
+leaves the issue and its labels alone while it has an explicitly cancelled run.
 
 With no recorded PR, use `sushisoup resume --run <id>` after workspace cleanup.
 A recorded closed PR stays attached to the cancelled run and prevents resume.
@@ -334,7 +342,8 @@ preview returns to `reviewing` and continues the original preparation.
 The label projector reflects DB status independently.
 
 After a merged PR, the watcher commits `done` for that run. The projector
-closes the issue when it has a merged run and every run is done or cancelled.
+closes the issue when it has a merged run and every run is done or cancelled,
+unless an explicit cancellation has paused projection for that issue.
 A blocked sibling keeps the issue open. PR preparation uses non-closing issue
 references. Preparation and Engineer follow-up pushes check incoming commits
 for closing references to the shared issue. GitHub projection failures leave
