@@ -68,32 +68,35 @@ func showModel(result *store.ModelSettingsSnapshot, out io.Writer) {
 		fmt.Fprintf(out, "%s: default=%s override=%s effective=%s\n", role.Role, policy(&role.Default), policy(role.Override), policy(&role.Effective))
 	}
 }
+func ownerRepositories(o options, dir string, d Dependencies) ([]config.Repository, error) {
+	explicit, given := o.values["config"]
+	checkout, home := "", ""
+	if !given {
+		var err error
+		checkout, err = launcher.OptionalCheckout(dir, d.Environment)
+		if err != nil {
+			return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, err.Error())
+		}
+		home, err = d.Home()
+		if err != nil {
+			return nil, err
+		}
+	}
+	path, err := launcher.FindConfig(checkout, home, explicit, given)
+	if err != nil {
+		return nil, reviewprotocol.NewError(reviewprotocol.ClassFileNotFoundError, err.Error())
+	}
+	repos, err := config.LoadRepositories(path, d.Environment)
+	if err != nil {
+		return nil, reviewprotocol.NewError(reviewprotocol.ClassConfigError, err.Error())
+	}
+	return repos, nil
+}
+
 func provision(o options, dir string, d Dependencies, errout io.Writer, fail func(error) int) int {
-	checkout := ""
-	_, given := o.values["config"]
-	if !given {
-		var e error
-		checkout, e = launcher.OptionalCheckout(dir, d.Environment)
-		if e != nil {
-			fmt.Fprintln(errout, e)
-			return 1
-		}
-	}
-	home := ""
-	if !given {
-		var e error
-		home, e = d.Home()
-		if e != nil {
-			return fail(e)
-		}
-	}
-	path, e := launcher.FindConfig(checkout, home, o.values["config"], given)
+	repos, e := ownerRepositories(o, dir, d)
 	if e != nil {
-		return fail(reviewprotocol.NewError(reviewprotocol.ClassFileNotFoundError, e.Error()))
-	}
-	repos, e := config.LoadRepositories(path, d.Environment)
-	if e != nil {
-		return fail(reviewprotocol.NewError(reviewprotocol.ClassConfigError, e.Error()))
+		return fail(e)
 	}
 	labels := [][3]string{{"status:ready", "1f883d", "Ready for the sushisoup launcher to claim"}, {"status:in-progress", "fbca04", "Sushisoup run is active before PR opening"}, {"status:pr-open", "0969da", "Sushisoup is watching an open PR"}, {"status:ready-to-merge", "0e8a16", "Verified PR is ready to merge"}, {"status:blocked", "d93f0b", "Sushisoup run needs human/external action"}, {"attention:ci-failed", "b60205", "Current PR head has failed required CI"}, {"attention:conflict", "b60205", "Current PR conflicts with its base"}, {"attention:review", "d876e3", "Current PR has review attention"}, {"observation", "c5def5", "Engineer observation candidate; not queued for sushisoup"}, {"release-blocker", "d97706", "Residual review finding to triage before release; not queued for sushisoup"}}
 	failed := []string{}

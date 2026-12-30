@@ -229,6 +229,9 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 	case "mark-pr-open":
 		required = []string{"pr"}
 		optional = []string{"worktree"}
+	case "cancel":
+		required = []string{"run", "reason"}
+		optional = []string{"config"}
 	case "resume":
 		optional = []string{"reset-fix-rounds", "reason"}
 	case "mark-blocked":
@@ -244,13 +247,16 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 		return 2
 	}
 	selectsRun := name != "model-settings" && name != "provision-labels"
-	if selectsRun {
+	if selectsRun && name != "cancel" {
 		optional = append(optional, "run", "repo", "issue")
 	}
 	o, err := parse(args, required, optional, name == "model-settings" || name == "resume")
 	synopsis := name
-	if name == "resume" {
+	switch name {
+	case "resume":
 		synopsis += " <owner/repo>#<issue> [--reset-fix-rounds] [--reason <text>]"
+	case "cancel":
+		synopsis += " --run <id> --reason <text> [--config <path>]"
 	}
 	usage := func(e error) int {
 		fmt.Fprintf(errout, "usage: sushisoup %s\nsushisoup %s: error: %s\n", synopsis, name, e)
@@ -302,9 +308,14 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 			return usage(err)
 		}
 	}
-	if name == "mark-blocked" && strip(v["reason"]) == "" {
-		fmt.Fprintln(errout, "ERROR: --reason must be a non-empty, specific blocker")
-		return 2
+	if strip(v["reason"]) == "" {
+		switch name {
+		case "mark-blocked":
+			fmt.Fprintln(errout, "ERROR: --reason must be a non-empty, specific blocker")
+			return 2
+		case "cancel":
+			return usage(fmt.Errorf("--reason must be non-empty"))
+		}
 	}
 	fail := func(e error) int {
 		if name == "engineer-result" {
@@ -368,7 +379,7 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 			return fail(err)
 		}
 	}
-	db, err := d.Open(name == "model-settings" || name == "resume")
+	db, err := d.Open(includes(name, "model-settings", "resume", "cancel"))
 	if err != nil {
 		return fail(err)
 	}
@@ -390,6 +401,8 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 	}
 	n := runnotify.Notifier{GH: github, Err: errout}
 	switch name {
+	case "cancel":
+		return cancelRun(db, o, issue, dir, d, out, errout, fail)
 	case "resume":
 		return resume(db, o, issue, d, out, errout, fail)
 	case "engineer-result":

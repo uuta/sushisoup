@@ -19,6 +19,7 @@ import (
 
 	"github.com/uuta/sushisoup/internal/config"
 	"github.com/uuta/sushisoup/internal/gh"
+	"github.com/uuta/sushisoup/internal/gittext"
 	"github.com/uuta/sushisoup/internal/pathutil"
 	"github.com/uuta/sushisoup/internal/runtimeenv"
 	"github.com/uuta/sushisoup/internal/selfupdate"
@@ -118,7 +119,7 @@ func CheckoutPathsContext(ctx context.Context, dir string, environment []string)
 	if _, err := os.Stat(filepath.Join(cwd, ".git")); err != nil {
 		return cwd, "", nil
 	}
-	cmd := runtimeenv.Command(ctx, checkoutGitEnvironment(environment), "git", "-C", cwd, "rev-parse", "--is-inside-work-tree", "--show-prefix")
+	cmd := runtimeenv.Command(ctx, gittext.CheckoutEnvironment(environment), "git", "-C", cwd, "rev-parse", "--is-inside-work-tree", "--show-prefix")
 	cmd.WaitDelay = time.Second
 	if output, err := cmd.Output(); err != nil || string(output) != "true\n\n" {
 		return cwd, "", nil
@@ -133,26 +134,6 @@ func OptionalCheckout(dir string, environment ...[]string) (string, error) {
 	}
 	_, checkout, err := CheckoutPaths(dir, child)
 	return checkout, err
-}
-
-// Clear repository-local Git settings for both the probe and self-update, so
-// invocation from a Git hook still uses the repository selected by -C.
-func checkoutGitEnvironment(environment []string) []string {
-	if environment == nil {
-		environment = os.Environ()
-	}
-	return slices.DeleteFunc(slices.Clone(environment), func(entry string) bool {
-		key, _, _ := strings.Cut(entry, "=")
-		switch key {
-		case "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_IMPLICIT_WORK_TREE",
-			"GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-			"GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
-			"GIT_GRAFT_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE",
-			"GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_NAMESPACE", "GIT_QUARANTINE_PATH":
-			return true
-		}
-		return false
-	})
 }
 
 func warnDifferentBinary(installPath string, stderr io.Writer) {
@@ -198,7 +179,7 @@ func commandDependencies(env runtimeenv.Environment, errout io.Writer) Dependenc
 	}
 	d.update = func(checkout, installDir string, dry bool) {
 		temp, _ := env.ChildLookup("TMPDIR")
-		selfupdate.Update(selfupdate.Options{Context: env.CommandContext(), Checkout: checkout, InstallDir: installDir, TempDir: temp, DryRun: dry, Lookup: env.Get, Environment: checkoutGitEnvironment(child), Post: slack.Post, Programs: selfupdate.Programs{Git: "git", Tar: "tar", Go: "go"}, Stderr: errout})
+		selfupdate.Update(selfupdate.Options{Context: env.CommandContext(), Checkout: checkout, InstallDir: installDir, TempDir: temp, DryRun: dry, Lookup: env.Get, Environment: gittext.CheckoutEnvironment(child), Post: slack.Post, Programs: selfupdate.Programs{Git: "git", Tar: "tar", Go: "go"}, Stderr: errout})
 	}
 	return d
 }

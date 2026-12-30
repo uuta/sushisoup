@@ -96,7 +96,7 @@ func TestOnce(t *testing.T) {
 	now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 	ctx := context.Background()
 	id := store.Identity{Runner: "runner-test", Machine: "machine-test"}
-	for _, name := range []string{"success", "read-failure", "list-error", "lock-error", "get-error", "unlock-error", "fence-status-during-gh", "fence-generation-during-gh", "retry-write-error", "locked-reread-runner_id", "locked-reread-machine_id", "locked-reread-terminal-cleanup", "locked-reread-repair-not-due", "repair-thirty-minute-window-29", "repair-thirty-minute-window-30", "config-scope"} {
+	for _, name := range []string{"success", "read-failure", "list-error", "lock-error", "get-error", "unlock-error", "fence-status-during-gh", "fence-generation-during-gh", "retry-write-error", "locked-reread-runner_id", "locked-reread-machine_id", "locked-reread-terminal-cleanup", "locked-reread-manual-cancellation", "locked-reread-repair-not-due", "repair-thirty-minute-window-29", "repair-thirty-minute-window-30", "config-scope"} {
 		t.Run(name, func(t *testing.T) {
 			s := NewMockStore(t)
 			g := NewMockGitHub(t)
@@ -125,6 +125,9 @@ func TestOnce(t *testing.T) {
 				skip = true
 			case "config-scope":
 				current.Repo = "o/outside"
+				skip = true
+			case "locked-reread-manual-cancellation":
+				current.ProjectionHeld = true
 				skip = true
 			case "locked-reread-terminal-cleanup":
 				current.Status = "done"

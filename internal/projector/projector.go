@@ -192,7 +192,7 @@ func Once(ctx context.Context, s Store, id store.Identity, GH GitHub, now func()
 				return nil
 			}
 			current = siblings[index]
-			if current.Runner != id.Runner || current.Machine != id.Machine || !slices.Contains(repos, current.Repo) {
+			if current.ProjectionHeld || current.Runner != id.Runner || current.Machine != id.Machine || !slices.Contains(repos, current.Repo) {
 				skipped = true
 				return
 			}

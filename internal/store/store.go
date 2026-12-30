@@ -60,6 +60,7 @@ type Run struct {
 	Status, Runner, Machine string
 	PR                      *int
 	Metadata                map[string]any
+	ProjectionHeld          bool
 }
 type Store struct {
 	conn     *pgx.Conn
@@ -135,9 +136,13 @@ func (s *Store) Schema(ctx context.Context) (int, bool, error) {
 	e := s.conn.QueryRow(ctx, "SELECT version, dirty FROM schema_migrations").Scan(&v, &d)
 	return v, d, e
 }
-func scan(row pgx.Row) (r Run, e error) {
+func scan(row pgx.Row, projection ...bool) (r Run, e error) {
 	var metadata []byte
-	e = row.Scan(&r.Repo, &r.Issue, &r.Status, &r.Runner, &r.Machine, &r.PR, &metadata, &r.RunID, &r.SourceRepository)
+	fields := []any{&r.Repo, &r.Issue, &r.Status, &r.Runner, &r.Machine, &r.PR, &metadata, &r.RunID, &r.SourceRepository}
+	if len(projection) > 0 && projection[0] {
+		fields = append(fields, &r.ProjectionHeld)
+	}
+	e = row.Scan(fields...)
 	if e == nil {
 		decoder := json.NewDecoder(bytes.NewReader(metadata))
 		decoder.UseNumber()
@@ -173,7 +178,7 @@ func (s *Store) queryProjectionRuns(ctx context.Context, query string, args pgx.
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Run, error) { return scan(row) })
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Run, error) { return scan(row, true) })
 }
 func (s *Store) Get(ctx context.Context, r Run) (Run, error) {
 	return scan(s.conn.QueryRow(ctx, getSQL, pgx.NamedArgs{"run_id": r.RunID}))

@@ -7,19 +7,47 @@ const getSQL = `
             WHERE run_id = @run_id
         `
 
-const issueProjectionSQL = `
-    SELECT repository_full_name, github_issue_number, status, runner_id, machine_id, pr_number, metadata, run_id::text, source_repository
-    FROM agent_runs
-    WHERE repository_full_name = @repository_full_name AND github_issue_number = @github_issue_number AND source_repository = ''
+// A manual cancellation holds projection for the cancelled run and for
+// siblings still at their cancellation-time state. A sibling's independent
+// change can project immediately and re-enable its normal periodic repair.
+const projectionStateSQL = `jsonb_build_array(r.status, r.pr_number, r.metadata->>'orchestration_generation',
+    r.metadata #> ARRAY['` + ProjectionKey + `','attention'])`
+
+const manualCancellationJoin = `
+    LEFT JOIN LATERAL (
+      SELECT event.agent_run_id, event.payload->'projection_siblings' AS siblings, event.recorded_at
+      FROM agent_runs cancelled JOIN run_events event ON event.agent_run_id=cancelled.run_id
+        AND event.kind='` + RunEventCancelled + `'
+        AND event.generation::text=cancelled.metadata->>'orchestration_generation'
+      WHERE cancelled.repository_full_name=r.repository_full_name AND cancelled.github_issue_number=r.github_issue_number
+        AND cancelled.source_repository='' AND cancelled.status='cancelled'
+      ORDER BY event.event_id DESC LIMIT 1
+    ) cancellation ON true
 `
 
-// listSQL ports AgentRunsClient.list_issue_label_repair_runs; only bind syntax and selected columns differ.
+const projectionHeldSQL = `COALESCE(cancellation.agent_run_id=r.run_id OR (
+    cancellation.siblings->(r.run_id::text) = ` + projectionStateSQL + `
+    AND CASE WHEN pg_input_is_valid(r.metadata #>> ARRAY['` + ProjectionKey + `','last_reconciled_at'], 'timestamptz')
+        THEN (r.metadata #>> ARRAY['` + ProjectionKey + `','last_reconciled_at'])::timestamptz <= cancellation.recorded_at
+        ELSE true END
+    ), false)`
+
+const projectionColumns = `r.repository_full_name, r.github_issue_number, r.status, r.runner_id, r.machine_id,
+    r.pr_number, r.metadata, r.run_id::text, r.source_repository, ` + projectionHeldSQL
+
+const issueProjectionSQL = `
+    SELECT ` + projectionColumns + `
+    FROM agent_runs r ` + manualCancellationJoin + `
+    WHERE r.repository_full_name = @repository_full_name AND r.github_issue_number = @github_issue_number AND r.source_repository = ''
+`
+
 const listSQL = `
-            SELECT repository_full_name, github_issue_number, status, runner_id, machine_id, pr_number, metadata, run_id::text, source_repository
-            FROM agent_runs
+            SELECT ` + projectionColumns + `
+            FROM agent_runs r ` + manualCancellationJoin + `
             WHERE source_repository = ''
               AND repository_full_name = ANY(@repository_full_names)
               AND (@github_issue_number::int IS NULL OR github_issue_number = @github_issue_number)
+              AND NOT ` + projectionHeldSQL + `
               AND (status NOT IN ('done', 'cancelled') OR
                 metadata #> ARRAY[@projection_key, 'terminal_cleanup']::text[]
                 IS DISTINCT FROM jsonb_build_object(

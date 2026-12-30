@@ -25,37 +25,17 @@ func Prepare(repo config.Repository, number int, dry bool, w io.Writer, environm
 type gitCommand func(string, ...string) gh.Result
 
 func registeredWorktrees(git gitCommand, main string) (map[string]string, error) {
-	listed := git(main, "worktree", "list", "--porcelain")
-	if listed.Code != 0 {
-		return nil, fmt.Errorf("git worktree list failed in %s: %s", main, strings.TrimSpace(listed.Err))
+	listed, err := listWorktrees(git, main)
+	if err != nil {
+		return nil, err
 	}
 	registered := map[string]string{}
-	path, registeredBranch := "", ""
-	save := func() error {
-		if path != "" {
-			resolved, e := pathutil.RealPath(path)
-			if e != nil {
-				return e
-			}
-			registered[resolved] = registeredBranch
+	for _, entry := range listed {
+		resolved, err := pathutil.RealPath(entry.path)
+		if err != nil {
+			return nil, err
 		}
-		return nil
-	}
-	for _, line := range strings.Split(listed.Out, "\n") {
-		if strings.HasPrefix(line, "worktree ") {
-			path = strings.TrimPrefix(line, "worktree ")
-			registeredBranch = ""
-		} else if strings.HasPrefix(line, "branch ") {
-			registeredBranch = strings.TrimPrefix(line, "branch ")
-		} else if line == "" {
-			if e := save(); e != nil {
-				return nil, e
-			}
-			path = ""
-		}
-	}
-	if e := save(); e != nil {
-		return nil, e
+		registered[resolved] = entry.branch
 	}
 	return registered, nil
 }

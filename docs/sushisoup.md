@@ -292,6 +292,34 @@ For a new Issue, `sushisoup run` queues the first claim and `status:ready`
 authorizes the launcher to claim it directly. Once an issue has a run, the
 label never creates another one. Use `sushisoup run` to queue another base.
 
+## Cancel a blocked run
+
+Use the run ID to cancel work from an external issue or a task issue in the
+work repository.
+
+```sh
+sushisoup cancel --run RUN_ID --reason 'Owner stopped this work'
+```
+
+If the run is managed with a custom repositories file, pass the same
+`--config /path/to/repositories.yml` used with `sushisoup run` and
+`sushisoup up`. The command verifies the checkout against the run's Git
+worktree and branch before printing its path. If the checkout is absent,
+the confirmation says so.
+
+Cancellation requires a blocked run. Use `mark-blocked` to stop an active
+run first. Close any open work PR before cancelling, and resolve any
+in-flight or uncertain PR preparation. Failed GitHub reads leave the run
+blocked. The command records the authenticated GitHub user and reason in
+the run history. Cancellation and its ensuing projector pass leave issues
+and PRs untouched. Later changes to sibling runs still project normally.
+
+The finished-run sweep closes the Herdr workspace. The worktree and local
+branch stay on disk for manual cleanup. A cancelled run with no PR can be
+resumed after workspace cleanup under the usual resume rules. A recorded
+closed PR prevents resume after cancellation. To continue that work, reopen
+the PR and resume while the run is still blocked.
+
 ## Blocked and done
 
 A blocked transition commits its reason first. A best-effort issue comment tells

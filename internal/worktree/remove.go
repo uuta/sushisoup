@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/uuta/sushisoup/internal/config"
+	"github.com/uuta/sushisoup/internal/gh"
 )
 
 type Removal struct {
@@ -71,32 +72,25 @@ func remove(ctx context.Context, repo config.Repository, recordedPath, branch, m
 		return strings.TrimSpace(r.Out), nil
 	}
 	validate := func() error {
-		// -z avoids quoted/escaped paths. The first entry is Git's primary checkout.
-		listed, err := run(main, "worktree", "list", "--porcelain", "-z")
+		listed, err := listWorktrees(func(dir string, args ...string) gh.Result {
+			return RunGitContext(ctx, environment, dir, args...)
+		}, main)
 		if err != nil {
 			return err
 		}
 		registered := false
-		for i, entry := range strings.Split(listed, "\x00\x00") {
-			fields := strings.Split(entry, "\x00")
-			if len(fields) == 0 || !strings.HasPrefix(fields[0], "worktree ") {
-				continue
-			}
-			path, e := filepath.EvalSymlinks(strings.TrimPrefix(fields[0], "worktree "))
+		for i, entry := range listed {
+			path, e := filepath.EvalSymlinks(entry.path)
 			if e != nil || path != target {
 				continue
 			}
 			if i == 0 {
 				return fmt.Errorf("refusing primary checkout")
 			}
-			for _, field := range fields {
-				if field == "locked" || strings.HasPrefix(field, "locked ") {
-					return fmt.Errorf("worktree is locked")
-				}
-				if field == "branch refs/heads/"+branch {
-					registered = true
-				}
+			if entry.locked {
+				return fmt.Errorf("worktree is locked")
 			}
+			registered = registered || entry.branch == "refs/heads/"+branch
 		}
 		if !registered {
 			return fmt.Errorf("recorded path is not registered on the run branch")

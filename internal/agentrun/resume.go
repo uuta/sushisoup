@@ -32,10 +32,18 @@ func validateResume(o *options) error {
 	return nil
 }
 
-func resume(db Store, o options, issue int, d Dependencies, out, errout io.Writer, fail func(error) int) int {
-	actor := d.GH.Run([]string{"api", "user", "--hostname", gh.ResidualHost, "--jq", ".login"})
+func authenticatedOwner(github GitHub) string {
+	actor := github.Run([]string{"api", "user", "--hostname", gh.ResidualHost, "--jq", ".login"})
 	login := strings.TrimSpace(actor.Out)
 	if actor.Code != 0 || !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$`).MatchString(login) {
+		return ""
+	}
+	return login
+}
+
+func resume(db Store, o options, issue int, d Dependencies, out, errout io.Writer, fail func(error) int) int {
+	login := authenticatedOwner(d.GH)
+	if login == "" {
 		return fail(reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "could not identify the authenticated GitHub user; nothing was resumed"))
 	}
 	reason := o.values["reason"]
