@@ -136,7 +136,7 @@ fi`)
 				cancel = "issue_snapshot_read_failed"
 			case "launcher-direct-snapshot-write-failed":
 				cancel = "issue_snapshot_write_failed"
-			case "launcher-base-unavailable", "launcher-dry-fresh":
+			case "launcher-base-unavailable":
 				cancel = "starting_head_unavailable"
 				want = 2
 			case "workspace-failed":
@@ -240,11 +240,23 @@ fi`)
 			case "github_reverification_failed", "issue_snapshot_read_failed", "issue_snapshot_write_failed":
 				require.NoDirExists(t, r.Worktree(1))
 			}
-			if dry && name != "launcher-dry-ready-pr" {
-				github.AssertNotCalled(t, "Run", viewArgs("o/r", 1))
-			}
-			if name == "launcher-reclaim-pr" {
-				require.Contains(t, log.String(), "resumed PR #23")
+			const planningPreview = "DRY: would enqueue finite planning step for o/r#1; no PM pane would be created"
+			switch name {
+			case "launcher-dry-fresh", "launcher-dry-reused":
+				require.Empty(t, github.Calls)
+				output := log.String()
+				require.Contains(t, output, planningPreview)
+				require.NotContains(t, output, "could not pin the Engineer assignment base SHA")
+				if name == "launcher-dry-fresh" {
+					preview := fmt.Sprintf("DRY: would prepare worktree %s on branch feat/1 for o/r#1 (base origin/main)", r.Worktree(1))
+					require.Contains(t, output, preview)
+					require.Less(t, strings.Index(output, preview), strings.Index(output, planningPreview))
+					_, err := os.Lstat(r.Worktree(1))
+					require.ErrorIs(t, err, os.ErrNotExist)
+				}
+			case "launcher-dry-ready-pr", "launcher-reclaim-pr":
+				require.Contains(t, log.String(), "resumed PR #23 for o/r#1; the PR watcher owns review/CI recovery")
+				require.NotContains(t, log.String(), planningPreview)
 			}
 		})
 	}
