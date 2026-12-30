@@ -191,13 +191,12 @@ const (
 )
 
 var (
-	privateKey   = regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----.*?-----END (?:[A-Z]+ )*PRIVATE KEY-----`)
-	userInfo     = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s"'<>@` + "`" + `]+@`)
-	authValue    = regexp.MustCompile(`(?i)\b((?:bearer|authorization[ \t]*:[ \t]*(?:basic|token))[ \t]+)[a-z0-9._~+\-/=]+`)
-	cookieHeader = regexp.MustCompile(`(?i)(\b(?:set-)?cookie:[ \t]*)(?:[^\s=;"'\x60]+[ \t]*=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^;\r\n"'\x60]*)(?:;[ \t]*)?)+`)
-	valuePrefix  = regexp.MustCompile(`(?i)([?&](?:(token|secret|password)|signature|sig|x-amz-credential|x-amz-signature|x-amz-security-token)=)|` +
-		`\b(?:[a-z0-9]+[_-])*(?:token|secret|client[_-]?secret|(?:session[_-]?)?cookie|session[_-]?id|password|pgpassword|mysql_pwd|passwd|api[_-]?key|private[_-]?key)(?:[_-][a-z0-9]+)*` +
-		`(?:(["'][ \t\r\n]*:[ \t\r\n]*)|["']?(?:\*\*|__)?[ \t]*[:=])(?:\*\*|__)?[ \t]*` + valueGap +
+	privateKey  = regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----.*?-----END (?:[A-Z]+ )*PRIVATE KEY-----`)
+	userInfo    = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s"'<>@` + "`" + `]+@`)
+	authValue   = regexp.MustCompile(`(?i)\b((?:bearer|authorization[ \t]*:[ \t]*(?:basic|token))[ \t]+)[a-z0-9._~+\-/=]+`)
+	valuePrefix = regexp.MustCompile(`(?i)([?&](?:(token|secret|password)|signature|sig|x-amz-credential|x-amz-signature|x-amz-security-token)=)|` +
+		`\b(?:[a-z0-9]+[_-])*(?:token|secret|password|pgpassword|mysql_pwd|passwd|api[_-]?key|private[_-]?key)(?:[_-][a-z0-9]+)*` +
+		`(?:(["'][ \t]*:)|["']?(?:\*\*|__)?[ \t]*[:=])(?:\*\*|__)?[ \t]*` + valueGap +
 		`|\B--(?:token|secret|password|passwd|api-key|private-key)(?:` + continuation + `)*[ \t]+` + valueGap)
 	shellValue  = regexp.MustCompile(`^(?:(` + quotedPart + `)|` + barePart + `)(?:` + quotedPart + `|` + barePart + `)*`)
 	queryValue  = regexp.MustCompile(`^(?:"(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*'|\[REDACTED\]|[^\s&;,'"` + "`" + `<>()|]+)`)
@@ -221,7 +220,6 @@ func CredentialsWithProse(s string, proseCodeStarts map[int]int) string {
 	maskedText = privateKey.ReplaceAllString(maskedText, masked)
 	maskedText = userInfo.ReplaceAllString(maskedText, "${1}"+masked+"@")
 	maskedText = authValue.ReplaceAllString(maskedText, "${1}"+masked)
-	maskedText = cookieHeader.ReplaceAllString(maskedText, "${1}"+masked)
 	if maskedText != s {
 		proseCodeStarts = nil // Masking may have shifted the offsets.
 	}

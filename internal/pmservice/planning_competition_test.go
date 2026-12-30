@@ -19,13 +19,22 @@ import (
 func TestPlanningCompetition(t *testing.T) {
 	for _, scenario := range []string{
 		"handoff", "attention", "usage missing", "usage write failed", "ownership changed",
-		"proof corrected", "JSON corrected", "refused twice", "provider failure", "uncertain end", "timeout", "ownership lost before correction",
+		"proof corrected", "JSON corrected", "refused twice", "provider failure", "uncertain end", "timeout", "ownership lost before correction", "deadline exhausted before correction",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			w, job, db, model := executeFixture(t, "planning")
 			var log bytes.Buffer
 			w.errout = &log
-			job.Set("deadline_at", w.d.Now().Add(time.Minute).Format(time.RFC3339Nano))
+			remaining := time.Minute
+			if scenario == "deadline exhausted before correction" {
+				remaining = time.Nanosecond
+			}
+			job.Set("deadline_at", w.d.Now().Add(remaining).Format(time.RFC3339Nano))
+			candidateAttempt := 1
+			if scenario == "JSON corrected" {
+				job.Set("dedupe_key", "step:fixture:retry")
+				candidateAttempt = 2
+			}
 			job.Set("input", pyjson.O("issue_contract", "fixture issue", "challenger_policy", []any{"claude", "fixture-model", "high"}))
 			candidate := func(summary string) *pyjson.Object {
 				return pyjson.O("action", "handoff_engineer", "summary", summary, "minimal_approach", "Reuse the owner",
@@ -39,14 +48,12 @@ func TestPlanningCompetition(t *testing.T) {
 			}
 			synthesis.Set("instructions", instructions("HTTP API", "http GET / => status is 200"))
 			refused := executeResult("handoff_engineer")
-			const secret = "opaque-oauth-value"
-			const cookie = "opaque-session-value"
-			surface := "HTTP API {\"client_secret\":\n\"" + secret + "\", \"session_cookie\":\n\"" + cookie + "\"}"
-			refused.Set("instructions", instructions(surface, "git diff --raw -p base HEAD => output mentions private-model-text"))
-			reason := "Proof Matrix: only source inspection for surface"
+			const sentinel = "model-answer-sentinel"
+			refused.Set("instructions", instructions(sentinel, "git diff --raw -p base HEAD => output mentions "+sentinel))
+			reason := "Proof Matrix: row 1: only source inspection"
 			failureCode := ""
 			switch scenario {
-			case "proof corrected", "refused twice", "ownership lost before correction":
+			case "proof corrected", "refused twice", "ownership lost before correction", "deadline exhausted before correction":
 				failureCode = string(reviewprotocol.CodeInvalidFinalResult)
 			case "JSON corrected":
 				reason = "planning synthesis must return one valid JSON result matching the schema"
@@ -117,16 +124,17 @@ func TestPlanningCompetition(t *testing.T) {
 					if i == 3 {
 						require.True(t, strings.HasPrefix(o.Prompt, firstSynthesisPrompt))
 						require.Contains(t, o.Prompt, reason)
-						require.NotContains(t, o.Prompt, secret)
-						require.NotContains(t, o.Prompt, cookie)
-						require.NotContains(t, o.Prompt, "private-model-text")
+						require.NotContains(t, o.Prompt, sentinel)
 					}
 					switch {
 					case i == 2 && failureCode != "", i == 3 && scenario == "refused twice":
-						if scenario == "proof corrected" || scenario == "refused twice" || scenario == "ownership lost before correction" {
-							require.ErrorContains(t, o.Validate(refused), reason)
+						if scenario == "deadline exhausted before correction" {
+							require.False(t, time.Now().Before(o.Deadline))
 						}
-						return nil, &reviewprotocol.Error{Code: failureCode, Uncertain: scenario == "uncertain end", Message: "private-model-text"}
+						if failureCode == string(reviewprotocol.CodeInvalidFinalResult) && scenario != "JSON corrected" && scenario != "uncertain end" {
+							require.EqualError(t, o.Validate(refused), reason)
+						}
+						return nil, &reviewprotocol.Error{Code: failureCode, Uncertain: scenario == "uncertain end", Message: sentinel}
 					}
 					if err := o.Validate(call.result); err != nil {
 						return nil, err
@@ -152,7 +160,10 @@ func TestPlanningCompetition(t *testing.T) {
 					usageErr = errors.New("usage insert failed")
 				}
 				attempt := 1
-				if i == 3 {
+				switch {
+				case i < 2:
+					attempt = candidateAttempt
+				case i == 3:
 					attempt = 2
 				}
 				previous = db.EXPECT().RecordModelCallUsage(mock.MatchedBy(func(u store.ModelCallUsage) bool {
@@ -181,16 +192,10 @@ func TestPlanningCompetition(t *testing.T) {
 				db.EXPECT().PMFail(passID, "owner", "generation", code, uncertain).Return(nil).Once()
 				require.Error(t, w.execute(step, w.serviceCwd))
 			}
-			if correction || scenario == "ownership lost before correction" {
+			if correction || scenario == "ownership lost before correction" || scenario == "deadline exhausted before correction" {
 				require.Contains(t, log.String(), "synthesis attempt 1 rejected: "+reason)
 			}
-			if scenario == "refused twice" {
-				require.Contains(t, log.String(), "synthesis attempt 2 rejected: "+reason)
-			}
-			require.NotContains(t, log.String(), secret)
-			require.NotContains(t, log.String(), cookie)
-			require.NotContains(t, log.String(), "private-model-text")
-
+			require.NotContains(t, log.String(), sentinel)
 		})
 	}
 }

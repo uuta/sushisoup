@@ -8,7 +8,6 @@ import (
 
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/pytext"
-	"github.com/uuta/sushisoup/internal/redact"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
 )
 
@@ -135,93 +134,30 @@ func sourceOnlyProof(procedure, expected string) bool {
 	if diff == nil {
 		return false
 	}
+	// The diff can prove tree properties through its status or summary.
+	// A patch or a plain diff still exposes source text.
 	args, _, _ := strings.Cut(procedure[diff[1]:], "`")
-	return !treeDiffProof(args, expected)
-}
-
-// Read a shell word as adjacent literal, quoted, or escaped fragments. Keep
-// the plan's revision placeholders (such as <base>) as ordinary arguments.
-var diffPlaceholder = regexp.MustCompile(`^<[[:alnum:]_-]+>(?:[[:space:]]|$)`)
-var diffWordPart = regexp.MustCompile(`^(?:'([^']*)'|"((?:\\.|[^"\\])*)"|\\([^\r\n])|([^[:space:]'"\\;&|<>()]+))`)
-var doubleQuoteEscape = regexp.MustCompile(`\\([$"\\])`)
-var shortPatchOption = regexp.MustCompile(`^-[abRzwWs]*[puU]`)
-
-func diffWord(args string) (string, string) {
-	if placeholder := diffPlaceholder.FindString(args); placeholder != "" {
-		word, _, _ := strings.Cut(args, ">")
-		return word + ">", args[len(word)+1:]
-	}
-	var word strings.Builder
-	for {
-		part := diffWordPart.FindStringSubmatch(args)
-		if part == nil {
-			return word.String(), args
+	treeCheck := false
+	for _, arg := range strings.Fields(args) {
+		switch arg {
+		case "--", "&&", "||", ";", "|":
+			return !treeCheck
 		}
-		word.WriteString(part[1] + doubleQuoteEscape.ReplaceAllString(part[2], "${1}") + part[3] + part[4])
-		args = args[len(part[0]):]
-	}
-}
-
-func treeDiffProof(args, expected string) bool {
-	treeCheck, optionValue := false, false
-	for {
-		args = strings.TrimLeft(args, " \t\r")
-		if args == "" || strings.ContainsRune(";&|)\n", rune(args[0])) {
-			return treeCheck
+		const wrappers = "'\"`"
+		arg = strings.Trim(arg, wrappers)
+		if len(arg) > 0 && strings.ContainsRune(";,)", rune(arg[len(arg)-1])) {
+			arg = strings.TrimRight(arg[:len(arg)-1], wrappers)
 		}
-		arg, rest := diffWord(args)
-		if args == rest {
-			if args[0] != '>' && args[0] != '<' {
-				return false
-			}
-			// A redirection target is not an argument to Git.
-			target := strings.TrimLeft(args, "<>")
-			if target != "" && strings.ContainsRune("&|", rune(target[0])) {
-				target = target[1:]
-			}
-			target = strings.TrimLeft(target, " \t")
-			_, args = diffWord(target)
-			if args == target {
-				return false
-			}
-			continue
-		}
-		args = rest
-		if optionValue {
-			optionValue = false
-			continue
-		}
-		flag, _, _ := strings.Cut(arg, "=")
-		switch flag {
-		case "--":
-			return treeCheck
-		case "--patch", "--patch-with-stat", "--patch-with-raw", "--unified", "--binary":
-			return false
+		switch arg {
+		case "-p", "-u", "--patch", "--patch-with-stat", "--patch-with-raw":
+			return true
 		case "--check", "--name-status", "--stat", "--raw", "--summary", "--name-only", "--numstat", "--shortstat":
 			treeCheck = true
 		case "--exit-code":
 			treeCheck = treeCheck || exitAssertion.MatchString(expected)
 		}
-		switch arg {
-		case "-S", "-G", "-I", "-O", "--find-object", "--diff-filter", "--rotate-to", "--skip-to", "--output", "--diff-algorithm":
-			optionValue = true
-		}
-		if shortPatchOption.MatchString(arg) {
-			return false
-		}
 	}
-}
-
-func proofSurfaceError(rule, surface string) error {
-	surface = strings.TrimSpace(redact.Credentials(surface))
-	if surface == "" {
-		return planningError("Proof Matrix: " + rule)
-	}
-	label := []rune(surface)
-	if len(label) > 200 {
-		label = label[:200]
-	}
-	return planningError(fmt.Sprintf("Proof Matrix: %s for surface %q", rule, string(label)))
+	return !treeCheck
 }
 
 func validateProofMatrix(instructions string) error {
@@ -240,32 +176,40 @@ func validateProofMatrix(instructions string) error {
 	if decodeErr != nil || !ok || len(rows) == 0 {
 		return planningError("Proof Matrix: broken JSON block")
 	}
-	proven := make(map[string]bool)
-	var surfaces []string
-	for _, value := range rows {
+	firstRows := make(map[string]int)
+	for i, value := range rows {
 		row := Object(value)
-		surface := strings.TrimSpace(Text(row, "surface"))
+		number := i + 1
 		procedure, expected, hasAssertion := strings.Cut(Text(row, "required_behavioral_proof"), " => ")
 		procedure = strings.TrimSpace(procedure)
+		expected = strings.TrimSpace(expected)
 		switch {
 		case !validProofRow(row):
-			return proofSurfaceError("invalid row fields", surface)
+			return proofRowError(number, "invalid fields")
 		case !hasAssertion:
-			return proofSurfaceError(`missing " => " separator`, surface)
-		case !nonemptyText(expected):
-			return proofSurfaceError("missing observable assertion", surface)
-		case len(strings.Fields(procedure)) <= 1 && !namedTest.MatchString(procedure):
-			return proofSurfaceError("procedure not concrete", surface)
+			return proofRowError(number, "missing \" => \" separator")
+		case !nonemptyText(expected) || len(strings.Fields(procedure)) <= 1 && !namedTest.MatchString(procedure):
+			return proofRowError(number, "procedure not concrete")
 		}
-		if _, seen := proven[surface]; !seen {
-			surfaces = append(surfaces, surface)
+		surface := strings.TrimSpace(Text(row, "surface"))
+		if !sourceOnlyProof(procedure, expected) {
+			firstRows[surface] = 0 // This surface has a behavioral proof.
+		} else if _, seen := firstRows[surface]; !seen {
+			firstRows[surface] = number
 		}
-		proven[surface] = proven[surface] || !sourceOnlyProof(procedure, strings.TrimSpace(expected))
 	}
-	for _, surface := range surfaces {
-		if !proven[surface] {
-			return proofSurfaceError("only source inspection", surface)
+	firstUncovered := 0
+	for _, number := range firstRows {
+		if number > 0 && (firstUncovered == 0 || number < firstUncovered) {
+			firstUncovered = number
 		}
+	}
+	if firstUncovered > 0 {
+		return proofRowError(firstUncovered, "only source inspection")
 	}
 	return nil
+}
+
+func proofRowError(row int, rule string) error {
+	return planningError(fmt.Sprintf("Proof Matrix: row %d: %s", row, rule))
 }

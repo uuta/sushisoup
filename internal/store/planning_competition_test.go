@@ -153,6 +153,16 @@ func TestEnqueuePlanningChallengerSnapshot(t *testing.T) {
 }
 
 func TestCompletePlanningCompetitionEvidence(t *testing.T) {
+	t.Run("first synthesis completes", func(t *testing.T) {
+		testCompletePlanningCompetitionEvidence(t, 1)
+	})
+	t.Run("correction completes", func(t *testing.T) {
+		testCompletePlanningCompetitionEvidence(t, 2)
+	})
+}
+
+func testCompletePlanningCompetitionEvidence(t *testing.T, synthesisAttempt int) {
+	t.Helper()
 	s, _ := testStore(t)
 	ctx := t.Context()
 	_, err := s.ModelSettings(ctx, "set", []string{"pm.challenger", "claude", "claude-opus-5-5", "high"})
@@ -190,31 +200,50 @@ func TestCompletePlanningCompetitionEvidence(t *testing.T) {
 		return raw
 	}
 	_, err = s.PMCompletePlanning(step.ID, selectionOwner, step.Generation, encode(), candidates)
-	require.ErrorContains(t, err, `only source inspection for surface "root route"`)
+	require.ErrorContains(t, err, "Proof Matrix: row 1: only source inspection")
 	result.Set("instructions", "Proof Matrix:\n```json\n"+`[{"surface":"root route","required_behavioral_proof":"http GET / => status is 200","regression_anchor":"base vs worktree"}]`+"\n```")
-	_, err = s.PMCompletePlanning(step.ID, selectionOwner, step.Generation, encode(), candidates)
-	require.ErrorContains(t, err, "all three usage records")
-	require.Empty(t, readEvidence(t, s, "o/r", 1)[0]["planning_events"])
-	for _, call := range []string{pmprotocol.PlanningPrimary, pmprotocol.PlanningChallenger, pmprotocol.PlanningSynthesis} {
-		usage := ModelCallUsage{
-			Source: "pm", ExecutionID: step.ID, CallName: call, Attempt: 1,
-			Engine: "codex", Model: DefaultPMModel, Effort: DefaultPMEffort, Outcome: "completed", ObservedAt: time.Now(),
+	checkIncomplete := func() {
+		t.Helper()
+		_, err := s.PMCompletePlanning(step.ID, selectionOwner, step.Generation, encode(), candidates)
+		require.ErrorContains(t, err, "all three usage records")
+		require.Empty(t, readEvidence(t, s, "o/r", 1)[0]["planning_events"])
+	}
+	recordUsage := func(call string, attempt int, outcome string) {
+		t.Helper()
+		engine, model, effort := "codex", DefaultPMModel, DefaultPMEffort
+		if call == pmprotocol.PlanningChallenger {
+			engine, model, effort = "claude", "claude-opus-5-5", "high"
 		}
-		switch call {
-		case pmprotocol.PlanningChallenger:
-			usage.Engine, usage.Model, usage.Effort = "claude", "claude-opus-5-5", "high"
-		case pmprotocol.PlanningSynthesis:
-			usage.Outcome = "failed"
-			require.NoError(t, s.RecordModelCallUsage(usage))
-			_, err = s.PMCompletePlanning(step.ID, selectionOwner, step.Generation, encode(), candidates)
-			require.ErrorContains(t, err, "all three usage records")
-			usage.Attempt, usage.Outcome = 2, "completed"
-		}
-		require.NoError(t, s.RecordModelCallUsage(usage))
+		require.NoError(t, s.RecordModelCallUsage(ModelCallUsage{
+			Source: "pm", ExecutionID: step.ID, CallName: call, Attempt: attempt,
+			Engine: engine, Model: model, Effort: effort, Outcome: outcome, ObservedAt: time.Now(),
+		}))
+	}
+	recordUsage(pmprotocol.PlanningPrimary, 1, "completed")
+	if synthesisAttempt == 2 {
+		recordUsage(pmprotocol.PlanningSynthesis, 1, "failed")
+	}
+	if synthesisAttempt == 1 {
+		recordUsage(pmprotocol.PlanningSynthesis, synthesisAttempt, "completed")
+	}
+	checkIncomplete()
+	recordUsage(pmprotocol.PlanningChallenger, 1, "completed")
+	if synthesisAttempt == 2 {
+		checkIncomplete() // Both candidates completed, but synthesis has only a failed attempt.
+		recordUsage(pmprotocol.PlanningSynthesis, synthesisAttempt, "completed")
 	}
 	completed, err := s.PMCompletePlanning(step.ID, selectionOwner, step.Generation, encode(), candidates)
 	require.NoError(t, err)
 	require.Equal(t, "completed", completed.State)
+	var attempts []string
+	require.NoError(t, s.conn.QueryRow(ctx, `SELECT array_agg(call_name || ':' || attempt || ':' || outcome ORDER BY call_name, attempt)
+		FROM model_call_usage WHERE source='pm' AND source_execution_id=$1 AND run_generation=$2`,
+		step.ID, step.Generation).Scan(&attempts))
+	if synthesisAttempt == 1 {
+		require.Equal(t, []string{"planning_challenger:1:completed", "planning_primary:1:completed", "planning_synthesis:1:completed"}, attempts)
+	} else {
+		require.Equal(t, []string{"planning_challenger:1:completed", "planning_primary:1:completed", "planning_synthesis:1:failed", "planning_synthesis:2:completed"}, attempts)
+	}
 	_, err = s.PMCompletePlanning(step.ID, selectionOwner, step.Generation, encode(), candidates)
 	require.Error(t, err)
 	g := readEvidence(t, s, "o/r", 1)
