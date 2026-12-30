@@ -132,3 +132,32 @@ func TestResumeHelp(t *testing.T) {
 		t.Fatalf("exit=%d: %s", code, b.String())
 	}
 }
+
+func TestCancelDispatch(t *testing.T) {
+	id := "00000000-0000-4000-8000-000000000001"
+	valid := []string{"cancel", "--run", id, "--reason", "stopping"}
+	for _, tc := range []struct {
+		args []string
+		code int
+	}{
+		{[]string{"cancel", "--help"}, 0},
+		{[]string{"cancel", "--run", id}, 2},
+		{[]string{"cancel", "--run", id, "--reason", " \n\u3000"}, 2},
+		{[]string{"cancel", "--reason", "stopping"}, 2},
+		{[]string{"cancel", "--run=", "--reason", "stopping"}, 2},
+		{[]string{"cancel", "--run", "invalid", "--reason", "stopping"}, 2},
+		{append(valid, "--repo", "o/r"), 2},
+		{append(valid, "--issue", "1"), 2},
+		{append(valid, "--config", "repos.yml"), 2},
+		{append(valid, "o/r#1"), 2},
+	} {
+		var output bytes.Buffer
+		code := runWithEnvironment(tc.args, func() (runtimeenv.Environment, error) {
+			t.Fatal("cancel loaded the environment for help or invalid arguments")
+			return runtimeenv.Environment{}, nil
+		}, &output, &output)
+		if code != tc.code || !strings.Contains(output.String(), "sushisoup cancel --run <id> --reason <text>") {
+			t.Errorf("%q: exit=%d output=%s", tc.args, code, output.String())
+		}
+	}
+}

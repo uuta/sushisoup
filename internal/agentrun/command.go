@@ -231,6 +231,8 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 		optional = []string{"worktree"}
 	case "resume":
 		optional = []string{"reset-fix-rounds", "reason"}
+	case "cancel":
+		required = []string{"run", "reason"}
 	case "mark-blocked":
 		required = []string{"reason"}
 	case "record-ci-failure-classification":
@@ -244,13 +246,16 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 		return 2
 	}
 	selectsRun := name != "model-settings" && name != "provision-labels"
-	if selectsRun {
+	if selectsRun && name != "cancel" {
 		optional = append(optional, "run", "repo", "issue")
 	}
 	o, err := parse(args, required, optional, name == "model-settings" || name == "resume")
 	synopsis := name
-	if name == "resume" {
+	switch name {
+	case "resume":
 		synopsis += " <owner/repo>#<issue> [--reset-fix-rounds] [--reason <text>]"
+	case "cancel":
+		synopsis += " --run <id> --reason <text>"
 	}
 	usage := func(e error) int {
 		fmt.Fprintf(errout, "usage: sushisoup %s\nsushisoup %s: error: %s\n", synopsis, name, e)
@@ -267,6 +272,14 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 		return 0
 	}
 	v := o.values
+	if name == "cancel" {
+		switch {
+		case v["run"] == "":
+			return usage(fmt.Errorf("--run must be a UUID"))
+		case strip(v["reason"]) == "":
+			return usage(fmt.Errorf("--reason must be non-empty"))
+		}
+	}
 	issue, pr := 0, 0
 	for _, key := range []string{"issue", "pr"} {
 		if s, ok := v[key]; ok {
@@ -368,7 +381,7 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 			return fail(err)
 		}
 	}
-	db, err := d.Open(name == "model-settings" || name == "resume")
+	db, err := d.Open(includes(name, "model-settings", "resume", "cancel"))
 	if err != nil {
 		return fail(err)
 	}
@@ -392,6 +405,8 @@ func Run(name string, args []string, dir string, d Dependencies, out, errout io.
 	switch name {
 	case "resume":
 		return resume(db, o, issue, d, out, errout, fail)
+	case "cancel":
+		return cancelRun(db, o, issue, d, out, errout, fail)
 	case "engineer-result":
 		return engineer(db, report, dir, d, n, out, errout)
 	case "mark-blocked":

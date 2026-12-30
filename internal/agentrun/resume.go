@@ -33,10 +33,9 @@ func validateResume(o *options) error {
 }
 
 func resume(db Store, o options, issue int, d Dependencies, out, errout io.Writer, fail func(error) int) int {
-	actor := d.GH.Run([]string{"api", "user", "--hostname", gh.ResidualHost, "--jq", ".login"})
-	login := strings.TrimSpace(actor.Out)
-	if actor.Code != 0 || !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$`).MatchString(login) {
-		return fail(reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "could not identify the authenticated GitHub user; nothing was resumed"))
+	login, err := ownerLogin(d.GH, "resumed")
+	if err != nil {
+		return fail(err)
 	}
 	reason := o.values["reason"]
 	if reason == "" {
@@ -74,6 +73,17 @@ func resume(db Store, o options, issue int, d Dependencies, out, errout io.Write
 	}
 	fmt.Fprintf(out, "%s#%d: status=%s; resumed by %s at %s; audit saved and Issue comment posted\n", repo, issue, event.Status, login, event.ResumedAt)
 	return 0
+}
+
+var githubLogin = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$`)
+
+func ownerLogin(github GitHub, action string) (string, error) {
+	actor := github.Run([]string{"api", "user", "--hostname", gh.ResidualHost, "--jq", ".login"})
+	login := strings.TrimSpace(actor.Out)
+	if actor.Code != 0 || !githubLogin.MatchString(login) {
+		return "", reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "could not identify the authenticated GitHub user; nothing was "+action)
+	}
+	return login, nil
 }
 
 // Failed or malformed external reads grant no permission to change the run.

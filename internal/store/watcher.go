@@ -370,13 +370,14 @@ func (s *Store) RecordWorkspaceClose(run *WatcherRun, marker WorkspaceClose) (*W
  AND metadata->>'orchestration_mode'='finite_steps' AND (NOT (metadata ? 'herdr_workspace_close') OR metadata->'herdr_workspace_close'->>'state'='mismatch') RETURNING *`,
 		raw, run.RunID, s.Identity.Runner, s.Identity.Machine, run.WorkspaceID)
 }
+
 func (s *Store) CancelClosedIssue(run *WatcherRun) (*WatcherRun, error) {
 	generation := run.Metadata.Generation
 	if generation == "" {
 		return nil, nil
 	}
-	return reviewTyped[WatcherRun](s.conn, "UPDATE agent_runs SET "+transitionAssignment("agent_runs.status", "'cancelled'")+`, block_reason=NULL,
- locked_by=NULL, lease_until=NULL, metadata=metadata || '{"cancel_reason":"issue closed while blocked"}'::jsonb
+	return reviewTyped[WatcherRun](s.conn, "UPDATE agent_runs SET "+cancelAssignments+`,
+ metadata=metadata || '{"cancel_reason":"issue closed while blocked"}'::jsonb
  WHERE run_id=$1 AND runner_id=$2 AND machine_id=$3
  AND status='blocked' AND metadata->>'orchestration_generation'=$4
  AND metadata->>'orchestration_mode'='finite_steps' AND metadata->>'review_backend'='noninteractive'

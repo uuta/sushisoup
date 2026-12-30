@@ -690,6 +690,69 @@ func (_c *MockStore_Close_Call) RunAndReturn(run func()) *MockStore_Close_Call {
 	return _c
 }
 
+// CommandCancel provides a mock function for the type MockStore
+func (_mock *MockStore) CommandCancel(pMRun *store.PMRun, s string, s1 string) error {
+	ret := _mock.Called(pMRun, s, s1)
+
+	if len(ret) == 0 {
+		panic("no return value specified for CommandCancel")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(*store.PMRun, string, string) error); ok {
+		r0 = returnFunc(pMRun, s, s1)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockStore_CommandCancel_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CommandCancel'
+type MockStore_CommandCancel_Call struct {
+	*mock.Call
+}
+
+// CommandCancel is a helper method to define mock.On call
+//   - pMRun *store.PMRun
+//   - s string
+//   - s1 string
+func (_e *MockStore_Expecter) CommandCancel(pMRun any, s any, s1 any) *MockStore_CommandCancel_Call {
+	return &MockStore_CommandCancel_Call{Call: _e.mock.On("CommandCancel", pMRun, s, s1)}
+}
+
+func (_c *MockStore_CommandCancel_Call) Run(run func(pMRun *store.PMRun, s string, s1 string)) *MockStore_CommandCancel_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 *store.PMRun
+		if args[0] != nil {
+			arg0 = args[0].(*store.PMRun)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockStore_CommandCancel_Call) Return(err error) *MockStore_CommandCancel_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockStore_CommandCancel_Call) RunAndReturn(run func(pMRun *store.PMRun, s string, s1 string) error) *MockStore_CommandCancel_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // CommandClassifyCI provides a mock function for the type MockStore
 func (_mock *MockStore) CommandClassifyCI(s string, s1 string, s2 string, s3 string, strings []string, s4 string) (*store.CIFailure, error) {
 	ret := _mock.Called(s, s1, s2, s3, strings, s4)
