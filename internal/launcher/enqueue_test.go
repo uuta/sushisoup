@@ -140,38 +140,56 @@ func TestEnqueueUsesExplicitRepositoryConfig(t *testing.T) {
 	}
 }
 
-func TestEnqueueUsesConfiguredSourceCheckout(t *testing.T) {
+func TestEnqueueRepositoryConfigDiscovery(t *testing.T) {
 	repo := launcherRepo(t)
-	source, home, cwd := t.TempDir(), t.TempDir(), t.TempDir()
-	launcherGit(t, source, "init", "-q")
-	launcherFile(t, filepath.Join(source, "go.mod"), "module github.com/uuta/sushisoup\n")
-	enqueueConfig(t, filepath.Join(source, "app/config/repositories.yml"), repo, true, "main")
-	enqueueConfig(t, filepath.Join(home, ".config/sushisoup/repositories.yml"), repo, true, "wrong-base")
-	explicit := filepath.Join(repo.WorkspaceRoot, "runner.yml")
+	source, checkout, emptyCheckout := t.TempDir(), t.TempDir(), t.TempDir()
+	home, outside := t.TempDir(), t.TempDir()
+	for _, dir := range []string{source, checkout, emptyCheckout} {
+		launcherGit(t, dir, "init", "-q")
+		launcherFile(t, filepath.Join(dir, "go.mod"), "module github.com/uuta/sushisoup\n")
+	}
+	t.Setenv("SUSHISOUP_SOURCE_CHECKOUT", source)
+	enqueueConfig(t, filepath.Join(source, "app/config/repositories.yml"), repo, true, "source-base")
+	enqueueConfig(t, filepath.Join(checkout, "app/config/repositories.yml"), repo, true, "checkout-base")
+	enqueueConfig(t, filepath.Join(home, ".config/sushisoup/repositories.yml"), repo, true, "home-base")
+	explicit := filepath.Join(outside, "runner.yml")
 	enqueueConfig(t, explicit, repo, true, "explicit-base")
+	missing := filepath.Join(outside, "missing.yml")
 	for _, tc := range []struct {
-		name, source, base string
-		flags              []string
+		name, dir, path, base string
 	}{
-		{name: "implicit", source: source, base: "main"},
-		{name: "explicit overrides configured checkout", source: filepath.Join(cwd, "missing"), base: "explicit-base", flags: []string{"--config", explicit}},
+		{name: "explicit over checkout", dir: checkout, path: explicit, base: "explicit-base"},
+		{name: "missing explicit file", dir: checkout, path: missing},
+		{name: "invocation checkout", dir: checkout, base: "checkout-base"},
+		{name: "home outside checkout", dir: outside, base: "home-base"},
+		{name: "home when checkout has no config", dir: emptyCheckout, base: "home-base"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, github := NewMockStore(t), NewMockGitHub(t)
-			db.EXPECT().Close().Once()
-			db.EXPECT().GetLauncherRun(mock.Anything, repo.FullName, 1).Return(store.LauncherRun{}, pgx.ErrNoRows).Once()
-			github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN")}).Once()
-			db.EXPECT().EnqueueRun(mock.Anything, mock.MatchedBy(func(run store.LauncherRun) bool {
-				return run.Parent == tc.base
-			})).Return(store.LauncherRun{ID: "queued"}, nil).Once()
-			d, err := enqueueTestDependencies(home, db, github)()
+			args := []string{"o/r#1"}
+			if tc.path != "" {
+				args = append(args, "--config", tc.path)
+			}
+			load := enqueueTestDependencies(home, db, github)
+			d, err := load()
 			require.NoError(t, err)
-			d.Lookup = func(key string) string {
-				require.Equal(t, "SUSHISOUP_SOURCE_CHECKOUT", key)
-				return tc.source
+			d.Lookup, d.Environment = os.Getenv, os.Environ()
+			if tc.base != "" {
+				db.EXPECT().Close().Once()
+				db.EXPECT().GetLauncherRun(mock.Anything, repo.FullName, 1).Return(store.LauncherRun{}, pgx.ErrNoRows).Once()
+				github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN")}).Once()
+				db.EXPECT().EnqueueRun(mock.Anything, mock.MatchedBy(func(run store.LauncherRun) bool {
+					return run.Parent == tc.base
+				})).Return(store.LauncherRun{ID: "queued"}, nil).Once()
 			}
 			var out, stderr bytes.Buffer
-			code := runEnqueue(append([]string{"o/r#1"}, tc.flags...), cwd, func() (Dependencies, error) { return d, nil }, &out, &stderr)
+			code := runEnqueue(args, tc.dir, func() (Dependencies, error) { return d, nil }, &out, &stderr)
+			if tc.base == "" {
+				require.Equal(t, 2, code)
+				require.Equal(t, "run: Config not found: "+missing+"\n", stderr.String())
+				require.Empty(t, out.String())
+				return
+			}
 			require.Zero(t, code, stderr.String())
 			require.Equal(t, "queued\n", out.String())
 			require.Empty(t, stderr.String())

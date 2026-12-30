@@ -33,11 +33,11 @@ sushisoup run 'owner/repo#123' --base release
 sushisoup run https://github.com/owner/repo/issues/123 --config /path/to/repositories.yml
 ```
 
-Use the same repositories file as the launcher. If you started it with
-`sushisoup up --config PATH`, pass that path to `sushisoup run --config PATH`.
-Without an explicit path, the command looks in `SUSHISOUP_SOURCE_CHECKOUT`
-when set, or in the current sushisoup checkout otherwise. If that checkout
-has no repositories file, the command checks the runner's home directory.
+Like `sushisoup up`, `sushisoup run` uses an explicit `--config PATH` first.
+Otherwise it looks in the sushisoup checkout you invoke it from, then under
+`~/.config/sushisoup/`. If you started `sushisoup up` with a custom config
+or started the launcher by hand with a different file, pass that same path
+to `sushisoup run --config PATH`.
 
 The issue must be open on github.com and its repository must be enabled.
 Success prints the run ID and exits 0. The launcher picks up the queued row
