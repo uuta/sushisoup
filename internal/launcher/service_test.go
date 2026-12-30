@@ -162,9 +162,14 @@ fi`)
 						return p.Repo == "o/r" && p.Issue == 1 && p.Parent == "main" && p.Mode() == "finite_steps" && p.Generation() != ""
 					})).Return(payload, nil).Once()
 				}
+				initial := gh.Result{Out: issueJSON("OPEN", "status:ready")}
 				if strings.HasPrefix(name, "launcher-direct-") {
-					firstRead := github.EXPECT().Run(viewArgs("o/r", 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready")}).Once()
+					firstRead := github.EXPECT().Run(viewArgs("o/r", 1)).Return(initial).Once()
 					claim.NotBefore(firstRead)
+				}
+				if name != "launcher-direct-ready-no-labels" && name != "launcher-reclaim-pr" {
+					preClaim := github.EXPECT().Run(viewArgs("o/r", 1)).Return(initial).Once()
+					claim.NotBefore(preClaim)
 				}
 				response := readFailure
 				if cancel != "issue_snapshot_read_failed" {
@@ -373,7 +378,7 @@ func TestLauncherPlanning(t *testing.T) {
 					n := 23
 					p.PR = &n
 					calls = append(calls, db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(r store.LauncherRun) bool { return r.Repo == repo })).Return(p, nil).Once())
-					github.EXPECT().Run(viewArgs(repo, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready")}).Once()
+					github.EXPECT().Run(viewArgs(repo, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready")}).Twice()
 					db.EXPECT().RecordIssueSnapshot(mock.Anything, p, mock.Anything).Return(nil).Once()
 					continue
 				}
@@ -381,6 +386,7 @@ func TestLauncherPlanning(t *testing.T) {
 					calls = append(calls, db.EXPECT().ClaimReady(mock.Anything, finite, "", c.id, mock.Anything).Return(store.LauncherRun{}, errors.New("claim refused")).Once())
 					continue
 				}
+				github.EXPECT().Run(viewArgs(repo, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready")}).Once()
 				call := db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(r store.LauncherRun) bool { return r.Repo == repo && r.Issue == 1 })).Return(store.LauncherRun{}, errors.New("claim refused")).Once()
 				calls = append(calls, call)
 			}
@@ -688,7 +694,7 @@ func TestLauncherSkipsCancelledBeforeSelectingNewIssue(t *testing.T) {
 	github.EXPECT().Run(listArgs("o/r")).Return(gh.Result{Out: "[" + issueJSON("OPEN", "status:ready") + "," + second + "]"}).Once()
 	github.EXPECT().Run(readyEventArgs("o/r", 2)).Return(gh.Result{Out: "201\n"}).Once()
 	db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(p store.LauncherRun) bool { return p.Issue == 2 && p.ReadyEvent == "201" })).RunAndReturn(func(_ context.Context, p store.LauncherRun) (store.LauncherRun, error) { return p, nil }).Once()
-	github.EXPECT().Run(viewArgs("o/r", 2)).Return(gh.Result{Out: second}).Twice()
+	github.EXPECT().Run(viewArgs("o/r", 2)).Return(gh.Result{Out: second}).Times(3)
 	db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 	db.EXPECT().EnqueuePlanning(mock.Anything, mock.MatchedBy(func(p store.LauncherRun) bool { return p.Issue == 2 }), mock.MatchedBy(func(input map[string]any) bool { return input["issue"] == 2 })).Return(nil).Once()
 	code, err := c.once([]config.Repository{r}, []store.LauncherRun{old}, 0)
@@ -722,7 +728,7 @@ func TestLauncherSkipsUnreadableDBReadyRun(t *testing.T) {
 		db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(p store.LauncherRun) bool {
 			return p.Repo == payload.Repo && p.Issue == payload.Issue
 		})).Return(payload, nil).Once()
-		github.EXPECT().Run(viewArgs(payload.Repo, payload.Issue)).Return(gh.Result{Out: response}).Twice()
+		github.EXPECT().Run(viewArgs(payload.Repo, payload.Issue)).Return(gh.Result{Out: response}).Times(3)
 		db.EXPECT().RecordIssueSnapshot(mock.Anything, payload, mock.Anything).Return(nil).Once()
 		db.EXPECT().EnqueuePlanning(mock.Anything, payload, mock.Anything).Return(nil).Once()
 	}

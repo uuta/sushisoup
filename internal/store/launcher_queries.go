@@ -30,6 +30,33 @@ const firstClaimTimeSQL = `(SELECT min(h.recorded_at) FROM run_status_history h
     WHERE h.agent_run_id=agent_runs.run_id AND h.new_status='claimed'
       AND h.event_kind IN ('transition','reclaim') AND h.previous_status IS DISTINCT FROM h.new_status)`
 
+const (
+	LauncherStartingHeadUnavailable = "starting_head_unavailable"
+	LauncherPlanningEnqueueFailed   = "finite_planning_enqueue_failed"
+)
+
+// Planning is only enqueued after workspace preparation. The existing resume
+// audit preserves the two launcher cancellation reasons recorded after a
+// successful preparation even when no planning row was committed.
+const workspacePreparedSQL = `(pr_number IS NOT NULL OR EXISTS (
+    SELECT 1 FROM pm_step_executions s
+    WHERE s.agent_run_id=agent_runs.run_id AND s.step_kind='planning'
+) OR EXISTS (
+    SELECT 1 FROM run_events e
+    WHERE e.agent_run_id=agent_runs.run_id AND e.kind='` + RunEventResumed + `'
+      AND e.payload->>'previous_cancel_reason' IN ('` + LauncherStartingHeadUnavailable + `', '` + LauncherPlanningEnqueueFailed + `')
+))`
+
+const queuedReadySQL = `(status='ready' AND ` + runEnqueuedSQL + `)`
+
+const listClaimCandidatesSQL = `
+SELECT ` + launcherColumns + `,
+       (` + queuedReadySQL + ` AND ` + firstClaimTimeSQL + ` IS NULL),
+       (` + queuedReadySQL + ` AND NOT ` + workspacePreparedSQL + `)
+FROM agent_runs
+WHERE repository_full_name=ANY($1)
+ORDER BY updated_at ASC`
+
 var claimReadySQL = `
             WITH claimed AS (
             UPDATE agent_runs

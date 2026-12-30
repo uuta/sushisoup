@@ -10,44 +10,49 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/uuta/sushisoup/internal/config"
+	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/runtimeenv"
 	"github.com/uuta/sushisoup/internal/store"
 )
 
-const runUsage = "usage: sushisoup run OWNER/REPO#N [--base BRANCH]"
+const runUsage = "usage: sushisoup run OWNER/REPO#N [--base BRANCH] [--config PATH]"
 
 var runIssueReference = regexp.MustCompile(`^(?:https://github\.com/)?([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+)(#|/issues/)([0-9]+)$`)
 
-func parseRunArgs(args []string) (string, int, *string, error) {
+func parseRunArgs(args []string) (o options, base *string, err error) {
 	if len(args) == 0 {
-		return "", 0, nil, errors.New(runUsage)
+		return o, nil, errors.New(runUsage)
 	}
 	match := runIssueReference.FindStringSubmatch(args[0])
 	if match == nil || strings.HasPrefix(args[0], "https://") != (match[2] == "/issues/") {
-		return "", 0, nil, errors.New("expected OWNER/REPO#N or a GitHub issue URL")
+		return o, nil, errors.New("expected OWNER/REPO#N or a GitHub issue URL")
 	}
 	number, err := strconv.ParseInt(match[3], 10, 32)
 	if err != nil || number <= 0 {
-		return "", 0, nil, errors.New("issue must be a positive GitHub issue number")
+		return o, nil, errors.New("issue must be a positive GitHub issue number")
 	}
-	var base *string
+	o.repo, o.issue = match[1], int(number)
 	for remaining := args[1:]; len(remaining) > 0; {
 		name, value, equals := strings.Cut(remaining[0], "=")
 		remaining = remaining[1:]
 		switch {
-		case name != "--base":
-			return "", 0, nil, fmt.Errorf("unexpected argument %q", name)
-		case base != nil:
-			return "", 0, nil, errors.New("--base may be specified only once")
+		case name != "--base" && name != "--config":
+			return o, nil, fmt.Errorf("unexpected argument %q", name)
+		case (name == "--base" && base != nil) || (name == "--config" && o.pathGiven):
+			return o, nil, fmt.Errorf("%s may be specified only once", name)
 		case !equals:
 			if len(remaining) == 0 || strings.HasPrefix(remaining[0], "--") {
-				return "", 0, nil, errors.New("--base requires a branch")
+				return o, nil, fmt.Errorf("%s requires a value", name)
 			}
 			value, remaining = remaining[0], remaining[1:]
 		}
-		base = &value
+		if name == "--base" {
+			base = &value
+		} else {
+			o.path, o.pathGiven = value, true
+		}
 	}
-	return match[1], int(number), base, nil
+	return o, base, nil
 }
 
 func RunCommand(args []string, dir string, load runtimeenv.Loader, out, errout io.Writer) int {
@@ -63,7 +68,7 @@ func enqueueCommand(args []string, dir string, setup func() (Dependencies, bool)
 		fmt.Fprintln(errout, err)
 		return 2
 	}
-	name, number, flagBase, err := parseRunArgs(args)
+	o, flagBase, err := parseRunArgs(args)
 	if err != nil {
 		return fail(err)
 	}
@@ -72,24 +77,28 @@ func enqueueCommand(args []string, dir string, setup func() (Dependencies, bool)
 		return 2
 	}
 	d.update = nil
-	repos, path, err := discoverRepositories(dir, d, options{}, false, errout)
+	repos, path, err := discoverRepositories(dir, d, o, false, errout)
 	if err != nil {
 		return fail(err)
 	}
 	var repo config.Repository
 	for _, candidate := range repos {
-		if candidate.Enabled && strings.EqualFold(candidate.FullName, name) {
+		if candidate.Enabled && strings.EqualFold(candidate.FullName, o.repo) {
 			repo = candidate
 			break
 		}
 	}
 	if repo.FullName == "" {
-		return fail(fmt.Errorf("enabled repository %s is not in %s", name, path))
+		return fail(fmt.Errorf("enabled repository %s is not in %s", o.repo, path))
 	}
 	c := cycle{cli: d.commandContext, gh: d.GH, w: io.Discard, environment: d.Environment}
-	i, err := c.fetch(repo, number)
+	i, err := c.fetch(repo, o.issue)
 	if err != nil {
-		return fail(fmt.Errorf("%s#%d: %w", repo.FullName, number, err))
+		return fail(fmt.Errorf("%s#%d: %w", repo.FullName, o.issue, err))
+	}
+	expectedURL := fmt.Sprintf("https://%s/%s/issues/%d", gh.ResidualHost, repo.FullName, o.issue)
+	if !strings.EqualFold(i.URL, expectedURL) {
+		return fail(fmt.Errorf("%s: GitHub returned an issue outside the requested coordinates", i.ref()))
 	}
 	c.ctx = c.commandContext()
 	c.db, c.id, err = d.Open(c.ctx)

@@ -603,7 +603,7 @@ func (c cycle) list(r config.Repository) ([]int, error) {
 // labels rather than recording an incomplete issue snapshot.
 func issueReadArgs(repo string, n int) []string {
 	parts := strings.SplitN(repo, "/", 2)
-	return []string{"api", "graphql", "-f", `query=query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){number title url state body lastEditedAt labels(first:100){nodes{name} pageInfo{hasNextPage}}}}}`, "-f", "owner=" + parts[0], "-f", "name=" + parts[1], "-F", fmt.Sprintf("number=%d", n), "--jq", `.data.repository.issue | if .labels.pageInfo.hasNextPage then error("issue labels truncated") else .labels = .labels.nodes end`}
+	return []string{"api", "graphql", "--hostname", gh.ResidualHost, "-f", `query=query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){number title url state body lastEditedAt labels(first:100){nodes{name} pageInfo{hasNextPage}}}}}`, "-f", "owner=" + parts[0], "-f", "name=" + parts[1], "-F", fmt.Sprintf("number=%d", n), "--jq", `.data.repository.issue | if .labels.pageInfo.hasNextPage then error("issue labels truncated") else .labels = .labels.nodes end`}
 }
 
 func (c cycle) fetch(r config.Repository, n int) (*issue, error) {
@@ -712,6 +712,20 @@ func (c cycle) dispatch(i launchPlan) (int, error) {
 	case dbReady:
 		run, e = c.db.ClaimReady(c.ctx, run, i.ReadyEvent, c.id, now)
 	default:
+		// Base validation can take a remote round trip. Read the issue again
+		// before the insert so withdrawing the label during that check leaves no row.
+		latest, err := c.fetch(i.Repo, i.Number)
+		switch {
+		case err != nil:
+			c.log("WARN: pre-claim issue read failed for %s: %v; retrying next cycle", i.ref(), err)
+			return 2, nil
+		case latest.Snapshot.State != "OPEN" || !latest.ready():
+			c.log("SKIP: %s is closed or no longer status:ready before claim", i.ref())
+			return 0, nil
+		case !slices.Equal(baseLabels(i.Labels), baseLabels(latest.Labels)):
+			c.log("SKIP: %s base labels changed before claim; retrying next cycle", i.ref())
+			return 0, nil
+		}
 		run, e = c.db.AcquireClaim(c.ctx, run)
 	}
 	if errors.Is(e, pgx.ErrNoRows) {
@@ -755,7 +769,7 @@ func (c cycle) dispatch(i launchPlan) (int, error) {
 	head := worktree.RunGitContext(c.commandContext(), c.environment, tree, "merge-base", "refs/remotes/origin/"+run.Parent, "HEAD")
 	base := strings.TrimSpace(head.Out)
 	if head.Code != 0 || !regexp.MustCompile("^[0-9a-f]{40,64}$").MatchString(base) {
-		if e := c.cancel(run, "starting_head_unavailable"); e != nil {
+		if e := c.cancel(run, store.LauncherStartingHeadUnavailable); e != nil {
 			return 0, e
 		}
 		c.log("ERROR: could not pin the Engineer assignment base SHA")
@@ -767,7 +781,7 @@ func (c cycle) dispatch(i launchPlan) (int, error) {
 		return 0, nil
 	}
 	if e := c.db.EnqueuePlanning(c.ctx, run, input); e != nil {
-		if err := c.cancel(run, "finite_planning_enqueue_failed"); err != nil {
+		if err := c.cancel(run, store.LauncherPlanningEnqueueFailed); err != nil {
 			return 0, err
 		}
 		code := fmt.Sprintf("%T", e)

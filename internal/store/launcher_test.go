@@ -537,6 +537,7 @@ func TestQueuedFirstClaimTimeAndReclaim(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, listed, 1)
 	require.True(t, listed[0].FirstQueuedStart)
+	require.True(t, listed[0].QueuedWorkspacePending)
 	cutoff, err := s.QueuedFirstClaimTime(queued.ID)
 	require.NoError(t, err)
 	require.Nil(t, cutoff, "an enqueue with no recorded claim has no cutoff override")
@@ -563,6 +564,7 @@ WHERE agent_run_id=$1 AND new_status='claimed' AND new_orchestration_generation=
 	require.NoError(t, err)
 	require.Len(t, listed, 1)
 	require.False(t, listed[0].FirstQueuedStart)
+	require.False(t, listed[0].QueuedWorkspacePending, "planning enqueue failure occurred after workspace preparation")
 	require.Equal(t, "ready", listed[0].Status)
 	require.Equal(t, first.Generation(), listed[0].Generation())
 	reclaimed, err := s.ClaimReady(ctx, listed[0], "", s.Identity, time.Now())
@@ -591,4 +593,38 @@ WHERE agent_run_id=$1 AND new_status='claimed' AND new_orchestration_generation=
 	cutoff, err = s.QueuedFirstClaimTime(legacy.ID)
 	require.NoError(t, err)
 	require.Nil(t, cutoff, "a historical row keeps created_at even after a recorded reclaim")
+}
+
+func TestQueuedWorkspaceGuardSurvivesResumeUntilPrepared(t *testing.T) {
+	for _, prepare := range []bool{false, true} {
+		t.Run(map[bool]string{false: "issue read failed before preparation", true: "planning recorded after preparation"}[prepare], func(t *testing.T) {
+			s, _ := testStore(t)
+			ctx := t.Context()
+			req, err := NewQueuedRun("o/r", 1, "release", "r", s.Identity)
+			require.NoError(t, err)
+			queued, err := s.EnqueueRun(ctx, req)
+			require.NoError(t, err)
+			rows, err := s.ListClaimCandidates(ctx, []string{"o/r"})
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			require.True(t, rows[0].QueuedWorkspacePending)
+			first, err := s.ClaimReady(ctx, rows[0], "", s.Identity, time.Now())
+			require.NoError(t, err)
+			if prepare {
+				require.NoError(t, s.EnqueuePlanning(ctx, first, map[string]any{"issue": 1}))
+			}
+			// After a successful preparation, a later pre-preparation failure
+			// must not erase the earlier evidence.
+			require.NoError(t, s.CancelClaim(ctx, first, "issue_snapshot_read_failed"))
+			_, err = s.CommandResume("o/r", 1, false, "owner", "retry after inspection")
+			require.NoError(t, err)
+			rows, err = s.ListClaimCandidates(ctx, []string{"o/r"})
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			require.Equal(t, queued.ID, rows[0].ID)
+			require.False(t, rows[0].FirstQueuedStart)
+			require.Equal(t, !prepare, rows[0].QueuedWorkspacePending)
+			require.Equal(t, queued.Parent, rows[0].Parent)
+		})
+	}
 }

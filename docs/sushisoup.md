@@ -32,9 +32,10 @@ sushisoup run 'owner/repo#123'
 sushisoup run 'https://github.com/owner/repo/issues/123' --base release
 ```
 
-Use the runner's configuration and an open issue from an enabled repository in
-`repositories.yml`. The command returns exit code 0 and prints the run ID after
-committing a `ready` row with a `run_enqueued` event. The running launcher
+Use an open issue from an enabled repository in the runner's repositories
+configuration. If you selected that file with `sushisoup up --config PATH`,
+pass the same `--config PATH` after the issue reference in `sushisoup run`.
+The command returns exit code 0 and prints the run ID after committing a `ready` row with a `run_enqueued` event. The running launcher
 claims the row when it has capacity, regardless of the issue's status labels.
 The label projector can show the queued status on GitHub.
 
@@ -64,7 +65,8 @@ refusals on stderr.
 
 An alternate-base run needs a free feature branch and worktree path. The
 command checks this before enqueue, and the launcher checks again at first
-preparation. Relocate any existing work before retrying. The recorded base
+preparation, including after a resume if the launcher stopped before preparing
+the workspace. Relocate any conflicting work before retrying. The recorded base
 applies through the first claim, resume, PR creation, and conflict recovery.
 After claiming, the launcher rereads the issue to verify eligibility and use
 the latest issue content for planning.

@@ -24,23 +24,31 @@ const (
 	fixBaseLeftover = "Relocate the existing work before retrying, or remove the `base:` label to use the configured default."
 )
 
+func baseLabels(labels []string) []string {
+	var bases []string
+	for _, label := range labels {
+		if value, ok := strings.CutPrefix(label, baseLabel); ok {
+			bases = append(bases, value)
+		}
+	}
+	return bases
+}
+
 // chooseBase uses the complete issue labels and an input-only Git ref check;
 // remote existence and worktree eligibility are separate decisions.
 func chooseBase(defaultBranch string, labels []string, flagBase *string, number int, checkRef func(string) (bool, error)) (branch string, explicit bool, err error) {
-	branch = defaultBranch
-	if flagBase != nil {
+	bases := baseLabels(labels)
+	switch {
+	case flagBase != nil && len(bases) > 0:
+		return "", true, baseRefusal("--base cannot be combined with a `base:` label")
+	case len(bases) > 1:
+		return "", true, baseRefusal("more than one `base:` label")
+	case len(bases) == 1:
+		branch, explicit = bases[0], true
+	case flagBase != nil:
 		branch, explicit = *flagBase, true
-	}
-	for _, label := range labels {
-		if value, ok := strings.CutPrefix(label, baseLabel); ok {
-			if flagBase != nil {
-				return "", true, baseRefusal("--base cannot be combined with a `base:` label")
-			}
-			if explicit {
-				return "", true, baseRefusal("more than one `base:` label")
-			}
-			branch, explicit = value, true
-		}
+	default:
+		branch = defaultBranch
 	}
 	if strings.ContainsFunc(branch, unicode.IsSpace) {
 		return "", explicit, baseRefusal(fmt.Sprintf("branch %q contains whitespace", branch))
@@ -115,7 +123,7 @@ func (c cycle) selectBase(i issue, run store.LauncherRun) (launchPlan, bool) {
 	if !dbReady {
 		parent, fix, err = c.validateBase(i, nil)
 	}
-	if err == nil && (!dbReady || run.FirstQueuedStart) {
+	if err == nil && (!dbReady || run.QueuedWorkspacePending) {
 		fix = fixBaseLeftover
 		reuse, err = c.firstStartReuse(i, parent)
 	}

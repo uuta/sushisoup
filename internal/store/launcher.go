@@ -24,6 +24,8 @@ type LauncherRun struct {
 	ReadyEvent string
 	// FirstQueuedStart identifies a command-queued ready row with no prior claim.
 	FirstQueuedStart bool
+	// QueuedWorkspacePending remains true across reclaims until preparation is evidenced.
+	QueuedWorkspacePending bool
 }
 
 func (r LauncherRun) Generation() string {
@@ -62,7 +64,7 @@ func (s *Store) ListClaimCandidates(ctx context.Context, repos []string) ([]Laun
 			return nil, e
 		}
 	}
-	rows, e := s.conn.Query(ctx, "SELECT "+launcherColumns+", (status='ready' AND "+runEnqueuedSQL+" AND "+firstClaimTimeSQL+" IS NULL) FROM agent_runs WHERE repository_full_name=ANY($1) ORDER BY updated_at ASC", repos)
+	rows, e := s.conn.Query(ctx, listClaimCandidatesSQL, repos)
 	if e != nil {
 		return nil, e
 	}
@@ -70,7 +72,7 @@ func (s *Store) ListClaimCandidates(ctx context.Context, repos []string) ([]Laun
 	out := []LauncherRun{}
 	for rows.Next() {
 		var r LauncherRun
-		e := rows.Scan(append(launcherFields(&r), &r.FirstQueuedStart)...)
+		e := rows.Scan(append(launcherFields(&r), &r.FirstQueuedStart, &r.QueuedWorkspacePending)...)
 		if e != nil {
 			return nil, e
 		}

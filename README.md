@@ -126,8 +126,9 @@ sushisoup run 'owner/repo#123'
 sushisoup run 'https://github.com/owner/repo/issues/124' --base release
 ```
 
-The command prints the run ID and the launcher picks up the queued run. You can
-also start a new run by adding `status:ready`. Select a non-default branch on
+The command prints the run ID and the launcher picks up the queued run. If the
+runner uses `sushisoup up --config PATH`, pass that same `--config PATH` after the
+issue reference. You can also start a new run by adding `status:ready`. Select a non-default branch on
 origin with one `base:<branch>` label or one `--base` flag. [Choosing a run base](docs/sushisoup.md#choosing-a-run-base).
 
 The issue body is the work contract. Issue comments are not included in that contract. Edit the body to change requirements; do not rely on a comment to update an assignment already in progress.

@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,7 +19,18 @@ import (
 	"github.com/uuta/sushisoup/internal/store"
 )
 
+func publicIssueJSON(state string, labels ...string) string {
+	return strings.Replace(issueJSON(state, labels...), "https://example.invalid/issue", "https://github.com/o/r/issues/1", 1)
+}
+
 func enqueueFixture(t *testing.T, repo config.Repository) (*MockStore, *MockGitHub, func(...string) (int, string, string)) {
+	t.Helper()
+	github := NewMockGitHub(t)
+	db, run := enqueueFixtureWithGitHub(t, repo, github)
+	return db, github, run
+}
+
+func enqueueFixtureWithGitHub(t *testing.T, repo config.Repository, github GitHub) (*MockStore, func(...string) (int, string, string)) {
 	t.Helper()
 	home := t.TempDir()
 	launcherFile(t, filepath.Join(home, ".config/sushisoup/repositories.yml"), fmt.Sprintf(`repositories:
@@ -26,7 +39,7 @@ func enqueueFixture(t *testing.T, repo config.Repository) (*MockStore, *MockGitH
     default_branch: %s
     enabled: %t
 `, repo.FullName, repo.WorkspaceRoot, repo.DefaultBranch, repo.Enabled))
-	db, github := NewMockStore(t), NewMockGitHub(t)
+	db := NewMockStore(t)
 	d := Dependencies{
 		Lookup: func(key string) string {
 			if key == "HOME" {
@@ -45,7 +58,7 @@ func enqueueFixture(t *testing.T, repo config.Repository) (*MockStore, *MockGitH
 		code := enqueueCommand(args, home, func() (Dependencies, bool) { return d, true }, &out, &stderr)
 		return code, out.String(), stderr.String()
 	}
-	return db, github, run
+	return db, run
 }
 
 func TestRunCommandBaseSelection(t *testing.T) {
@@ -79,7 +92,7 @@ func TestRunCommandBaseSelection(t *testing.T) {
 			}
 			db, github, run := enqueueFixture(t, repo)
 			if tc.diagnostic != "only once" {
-				github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", tc.labels...)}).Once()
+				github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: publicIssueJSON("OPEN", tc.labels...)}).Once()
 				db.EXPECT().GetLauncherRun(mock.Anything, repo.FullName, 1).Return(store.LauncherRun{}, pgx.ErrNoRows).Once()
 			}
 			if tc.parent != "" {
@@ -120,7 +133,7 @@ func TestRunCommandIssueEligibility(t *testing.T) {
 			repo := config.Repository{FullName: "o/r", WorkspaceRoot: t.TempDir(), DefaultBranch: "main", Enabled: !tc.disabled}
 			db, github, run := enqueueFixture(t, repo)
 			if tc.state != "" {
-				github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON(tc.state)}).Once()
+				github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: publicIssueJSON(tc.state)}).Once()
 				db.EXPECT().GetLauncherRun(mock.Anything, repo.FullName, 1).Return(store.LauncherRun{}, pgx.ErrNoRows).Once()
 			}
 			code, out, stderr := run(tc.ref)
@@ -167,7 +180,7 @@ func TestRunCommandReportsExistingRun(t *testing.T) {
 			if tc.conflict {
 				labels = nil
 			}
-			github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON(state, labels...)}).Once()
+			github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: publicIssueJSON(state, labels...)}).Once()
 			existing := store.LauncherRun{ID: "existing-id", Run: store.Run{Status: tc.status}}
 			if tc.conflict {
 				read := db.EXPECT().GetLauncherRun(mock.Anything, repo.FullName, 1).Return(store.LauncherRun{}, pgx.ErrNoRows).Once()
@@ -197,7 +210,7 @@ func TestRunCommandReportsExistingRun(t *testing.T) {
 }
 
 func TestQueuedDispatch(t *testing.T) {
-	for _, scenario := range []string{"label-withdrawn", "work-before-claim", "work-during-fetch", "stale-selection"} {
+	for _, scenario := range []string{"label-withdrawn", "work-before-claim", "work-before-resumed-claim", "work-during-fetch", "stale-selection", "prepared-resume-reuses"} {
 		t.Run(scenario, func(t *testing.T) {
 			repo := launcherRepo(t)
 			tip := publishAlternate(t, repo, "release")
@@ -208,15 +221,23 @@ func TestQueuedDispatch(t *testing.T) {
 			c := baseCycle(t, repo, db, github, &log)
 			queued, err := store.NewQueuedRun(repo.FullName, 1, "release", repo.ShortName(), c.id)
 			require.NoError(t, err)
-			queued.ID, queued.FirstQueuedStart = "queued-id", true
+			queued.ID, queued.FirstQueuedStart, queued.QueuedWorkspacePending = "queued-id", true, true
 			// Label discovery began before the withdrawal. The durable row
 			// still authorizes the dispatch and its recorded base.
 			github.EXPECT().Run(listArgs(repo.FullName)).Return(gh.Result{Out: `[{"number":1}]`}).Once()
 			github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "base:main")}).Once()
 
-			if scenario == "work-before-claim" {
+			switch scenario {
+			case "work-before-claim", "work-before-resumed-claim":
+				queued.FirstQueuedStart = scenario == "work-before-claim"
 				launcherGit(t, main, "branch", "feat/1", "main")
-			} else {
+			default:
+				if scenario == "prepared-resume-reuses" {
+					queued.FirstQueuedStart, queued.QueuedWorkspacePending = false, false
+					launcherGit(t, main, "fetch", "origin", "+refs/heads/release:refs/remotes/origin/release")
+					launcherGit(t, main, "worktree", "add", "-b", queued.Branch, repo.Worktree(1), tip)
+					launcherGit(t, repo.Worktree(1), "commit", "--allow-empty", "-m", "preserve prepared workspace")
+				}
 				claimed, err := store.NewClaim(repo.FullName, 1, "release", repo.ShortName(), c.id, time.Now())
 				require.NoError(t, err)
 				claimed.ID = queued.ID
@@ -236,7 +257,7 @@ if [ "$3" = fetch ]; then
 fi`)
 					db.EXPECT().CancelClaim(mock.Anything, claimed, "workspace_preparation_failed").Return(nil).Once()
 				}
-				if scenario == "label-withdrawn" {
+				if scenario == "label-withdrawn" || scenario == "prepared-resume-reuses" {
 					db.EXPECT().EnqueuePlanning(mock.Anything, claimed, mock.MatchedBy(func(input map[string]any) bool {
 						return input["parent_branch"] == "release" && input["base_sha"] == tip &&
 							input["branch"] == queued.Branch && input["worktree"] == repo.Worktree(1)
@@ -249,10 +270,13 @@ fi`)
 			case "label-withdrawn":
 				require.Zero(t, code, log.String())
 				require.Equal(t, tip, launcherGit(t, repo.Worktree(1), "rev-parse", "HEAD"))
-			case "work-before-claim":
+			case "work-before-claim", "work-before-resumed-claim":
 				require.Zero(t, code, log.String())
 				require.Contains(t, log.String(), "already exists")
 				require.Equal(t, mainTip, launcherGit(t, main, "rev-parse", "feat/1"))
+			case "prepared-resume-reuses":
+				require.Zero(t, code, log.String())
+				require.Equal(t, "preserve prepared workspace", launcherGit(t, repo.Worktree(1), "log", "-1", "--format=%s"))
 			case "work-during-fetch":
 				require.Equal(t, 2, code, log.String())
 				require.Contains(t, log.String(), "appeared during fetch")
@@ -271,7 +295,7 @@ func TestLabelInsertLosesToQueuedRun(t *testing.T) {
 	var log bytes.Buffer
 	c := baseCycle(t, repo, db, github, &log)
 	github.EXPECT().Run(listArgs(repo.FullName)).Return(gh.Result{Out: `[{"number":1}]`}).Once()
-	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready")}).Once()
+	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready")}).Twice()
 	github.EXPECT().Run(readyEventArgs(repo.FullName, 1)).Return(gh.Result{Out: "101\n"}).Once()
 	// The ready row was inserted after this launcher read its candidates.
 	db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(run store.LauncherRun) bool {
@@ -281,4 +305,62 @@ func TestLabelInsertLosesToQueuedRun(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, code, log.String())
 	require.NoDirExists(t, repo.Worktree(1))
+}
+
+func TestRunCommandUsesSelectedRunnerConfig(t *testing.T) {
+	repo := launcherRepo(t)
+	db, github, run := enqueueFixture(t, repo)
+	path := filepath.Join(t.TempDir(), "runner-repositories.yml")
+	launcherFile(t, path, fmt.Sprintf(`repositories:
+  - full_name: o/r
+    workspace_root: %q
+    default_branch: runner-base
+`, repo.WorkspaceRoot))
+	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: publicIssueJSON("OPEN")}).Once()
+	db.EXPECT().GetLauncherRun(mock.Anything, repo.FullName, 1).Return(store.LauncherRun{}, pgx.ErrNoRows).Once()
+	db.EXPECT().EnqueueRun(mock.Anything, mock.MatchedBy(func(r store.LauncherRun) bool {
+		return r.Parent == "runner-base"
+	})).Return(store.LauncherRun{ID: "from-runner-config"}, nil).Once()
+
+	code, out, stderr := run("o/r#1", "--config", path)
+	require.Zero(t, code, stderr)
+	require.Equal(t, "from-runner-config\n", out)
+	require.Empty(t, stderr)
+}
+
+func TestRunCommandPinsIssueURLHost(t *testing.T) {
+	repo := launcherRepo(t)
+	bin := t.TempDir()
+	fakeGH := filepath.Join(bin, "gh")
+	launcherFile(t, fakeGH, `#!/bin/sh
+if [ "$GH_HOST" != enterprise.example ] || [ "$1 $2 $3 $4" != "api graphql --hostname github.com" ]; then
+  echo 'unexpected issue host' >&2
+  exit 1
+fi
+printf '%s\n' '{"number":1,"title":"Public issue","url":"https://github.com/o/r/issues/1","body":"Public contract","state":"OPEN","labels":[]}'
+`)
+	require.NoError(t, os.Chmod(fakeGH, 0700))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GH_HOST", "enterprise.example")
+	db, run := enqueueFixtureWithGitHub(t, repo, gh.WithEnvironment(os.Environ()))
+	db.EXPECT().GetLauncherRun(mock.Anything, repo.FullName, 1).Return(store.LauncherRun{}, pgx.ErrNoRows).Once()
+	db.EXPECT().EnqueueRun(mock.Anything, mock.Anything).Return(store.LauncherRun{ID: "public-issue-run"}, nil).Once()
+
+	code, out, stderr := run("https://github.com/o/r/issues/1")
+	require.Zero(t, code, stderr)
+	require.Equal(t, "public-issue-run\n", out)
+	require.Empty(t, stderr)
+}
+
+func TestRunCommandRefusesIssueURLMismatch(t *testing.T) {
+	repo := launcherRepo(t)
+	_, github, run := enqueueFixture(t, repo)
+	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{
+		Out: strings.Replace(publicIssueJSON("OPEN", "base:enterprise"), "github.com", "enterprise.example", 1),
+	}).Once()
+
+	code, out, stderr := run("https://github.com/o/r/issues/1")
+	require.Equal(t, 2, code)
+	require.Empty(t, out)
+	require.Contains(t, stderr, "outside the requested coordinates")
 }
