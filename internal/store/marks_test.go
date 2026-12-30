@@ -128,6 +128,11 @@ func seedCommandResult(t *testing.T, s *Store, status, blocker string) {
 
 func publishCommandResult(t *testing.T, s *Store, execution, status, blocker string) {
 	t.Helper()
+	publishCommandResultForRun(t, s, testRunID(t, s, "o/r", 1), execution, status, blocker)
+}
+
+func publishCommandResultForRun(t *testing.T, s *Store, runID, execution, status, blocker string) {
+	t.Helper()
 	var kind any
 	if blocker != "" {
 		kind = blocker
@@ -142,7 +147,7 @@ func publishCommandResult(t *testing.T, s *Store, execution, status, blocker str
 		doc.Set("dispositions", []any{pyjson.O("candidate_id", id, "source_lenses", []any{"requirements"}, "disposition", "accepted_must_fix", "reason", "Violation", "result_finding_index", 0)})
 		candidates = []any{pyjson.O("candidate_id", id, "finding", finding)}
 	}
-	require.NoError(t, lockReviewRun(s, testRunID(t, s, "o/r", 1), reviewOne, func(tx *ReviewTx, _ *pyjson.Object) error {
+	require.NoError(t, lockReviewRun(s, runID, reviewOne, func(tx *ReviewTx, _ *pyjson.Object) error {
 		job, err := tx.ExecutionForUpdate(execution)
 		if err != nil {
 			return err

@@ -28,6 +28,16 @@ func NonClosingIssueReferences(text, repo string, issue int) string {
 // CheckIssueCommits scans the exact head that will be pushed or adopted.
 // Fetching the PR's own base works with a single-branch checkout.
 func (w *Runner) CheckIssueCommits(wt, base, remote, head, repo string, issue int, alreadyPublished ...string) error {
+	return w.checkCommits(wt, base, remote, head, issueCommitValidator(repo, issue), alreadyPublished...)
+}
+
+func (w *Runner) CheckExternalTaskCommits(wt, base, remote, head, source string, issue int, alreadyPublished ...string) error {
+	return w.checkCommits(wt, base, remote, head, func(text string) error {
+		return ValidateExternalTaskText(source, issue, text)
+	}, alreadyPublished...)
+}
+
+func (w *Runner) checkCommits(wt, base, remote, head string, validate func(string) error, alreadyPublished ...string) error {
 	if !commitID.MatchString(head) {
 		return baseError("checking issue-closing references requires an exact commit SHA")
 	}
@@ -35,7 +45,7 @@ func (w *Runner) CheckIssueCommits(wt, base, remote, head, repo string, issue in
 	if err != nil {
 		return err
 	}
-	return w.checkIssueCommitRange(wt, head, repo, issue, append(alreadyPublished, ref.FetchedSHA)...)
+	return w.checkIssueCommitRange(wt, head, validate, append(alreadyPublished, ref.FetchedSHA)...)
 }
 
 // CheckPublishedIssueCommits reads the exact head and base reported by GitHub.
@@ -47,7 +57,7 @@ func (w *Runner) CheckPublishedIssueCommits(wt, head, base, repo string, issue i
 	if _, err := w.ok(wt, "fetching published PR commits", "fetch", "--no-write-fetch-head", "origin", "--", head, base); err != nil {
 		return err
 	}
-	return w.checkIssueCommitRange(wt, head, repo, issue, base)
+	return w.checkIssueCommitRange(wt, head, issueCommitValidator(repo, issue), base)
 }
 
 // CheckFollowupIssueCommits checks what a push adds to an existing PR.
@@ -59,7 +69,7 @@ func (w *Runner) CheckFollowupIssueCommits(wt, base, remote, branch, head, repo 
 	return w.CheckIssueCommits(wt, base, remote, head, repo, issue, published.FetchedSHA)
 }
 
-func (w *Runner) checkIssueCommitRange(wt, head, repo string, issue int, exclude ...string) error {
+func (w *Runner) checkIssueCommitRange(wt, head string, validate func(string) error, exclude ...string) error {
 	args := []string{"log", "--format=%B%x00", head}
 	for _, sha := range exclude {
 		args = append(args, "^"+sha)
@@ -68,8 +78,29 @@ func (w *Runner) checkIssueCommitRange(wt, head, repo string, issue int, exclude
 	if err != nil {
 		return err
 	}
-	if NonClosingIssueReferences(messages, repo, issue) != messages {
-		return baseError(fmt.Sprintf("commits for %s#%d contain an issue-closing reference; use a non-closing reference before publishing", repo, issue))
+	return validate(messages)
+}
+
+func issueCommitValidator(repo string, issue int) func(string) error {
+	return func(messages string) error {
+		if NonClosingIssueReferences(messages, repo, issue) != messages {
+			return baseError(fmt.Sprintf("commits for %s#%d contain an issue-closing reference; use a non-closing reference before publishing", repo, issue))
+		}
+		return nil
+	}
+}
+
+func ValidateExternalTaskText(source string, issue int, texts ...string) error {
+	source = regexp.QuoteMeta(source)
+	number := fmt.Sprint(issue)
+	reference := regexp.MustCompile(`(?i)(?:(?:^|[^a-z0-9_.-])(?:https?://|//)?(?:www\.)?github\.com/` + source + `/issues/0*` + number + `\b|(?:^|[^a-z0-9_.-])` + source + `#0*` + number + `\b)`)
+	for _, text := range texts {
+		if reference.MatchString(text) {
+			return baseError("outgoing text references the source issue; attribute the task by run ID")
+		}
+		if issueClosingKeyword.MatchString(text) {
+			return baseError("outgoing text uses a GitHub issue-closing keyword; attribute the task by run ID")
+		}
 	}
 	return nil
 }

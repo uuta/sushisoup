@@ -211,7 +211,13 @@ func (w *worker) push(wt, defaultBranch string, run *store.PMRun, head string) e
 
 func (w *worker) checkIssueCommits(wt string, run *store.PMRun, head string) error {
 	git := basesync.Runner{Git: w.d.Git, Environment: w.d.Environment, TimeoutFor: func([]string) time.Duration { return w.d.PushTimeout }}
-	if err := git.CheckIssueCommits(wt, run.ParentBranch, "origin", head, run.Repository, run.Issue); err != nil {
+	var err error
+	if run.HasWritableTaskIssue() {
+		err = git.CheckIssueCommits(wt, run.ParentBranch, "origin", head, run.Repository, run.Issue)
+	} else {
+		err = git.CheckExternalTaskCommits(wt, run.ParentBranch, "origin", head, run.SourceRepository, run.Issue)
+	}
+	if err != nil {
 		return prePR(prBranchPublicationFailed, err.Error())
 	}
 	return nil

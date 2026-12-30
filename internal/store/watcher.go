@@ -320,7 +320,7 @@ const watcherProjectionSQL = `
         `
 
 const watcherListSQL = `
-            SELECT agent_runs.*, CASE WHEN EXISTS (` + enqueueEventSQL + `) THEN (` + firstClaimSQL + `) END AS first_claim_at, EXISTS(SELECT 1 FROM work_records w WHERE w.agent_run_id=agent_runs.run_id) AS has_work_record
+            SELECT agent_runs.*, CASE WHEN source_repository IS NOT NULL THEN (` + approvalSQL + `) END AS approved_task, CASE WHEN EXISTS (` + enqueueEventSQL + `) THEN (` + firstClaimSQL + `) END AS first_claim_at, EXISTS(SELECT 1 FROM work_records w WHERE w.agent_run_id=agent_runs.run_id) AS has_work_record
             FROM agent_runs
             WHERE (status IN ('pr_open', 'pr_watching', 'ready_to_merge')
                    OR (status='blocked' AND block_reason=metadata->>'pr_review_fix_limit_reason'))

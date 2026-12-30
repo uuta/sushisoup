@@ -76,6 +76,9 @@ func reconcile(r store.Run, siblings []store.Run, w io.Writer, run func([]string
 	}
 	shouldClose := merged && !unfinished
 
+	if !r.HasWritableTaskIssue() {
+		return true
+	}
 	args := []string{"issue", "view", strconv.Itoa(r.Issue), "--repo", r.Repo, "--json", "labels"}
 	if shouldClose {
 		args[len(args)-1] = "labels,state"

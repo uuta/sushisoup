@@ -7,6 +7,7 @@ import (
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/pytext"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
+	"github.com/uuta/sushisoup/internal/store"
 	"io"
 	"unicode/utf8"
 )
@@ -27,12 +28,23 @@ func DecodeGH(r gh.Result) error {
 }
 
 func (n Notifier) Comment(run *pyjson.Object) error {
+	source, _ := run.Get("source_repository").(string)
+	if !store.HasWritableTaskIssue(source) {
+		return nil
+	}
 	var reason *string
 	if text, ok := run.Get("block_reason").(string); ok {
 		reason = &text
 	}
 	repo := pyjson.Str(run.Get("repository_full_name"))
 	return n.CommentBlocked(repo, integer(run.Get("github_issue_number")), pyjson.Str(run.Get("run_id")), reason)
+}
+
+func (n Notifier) CommentPMRun(run *store.PMRun) error {
+	if !run.HasWritableTaskIssue() {
+		return nil
+	}
+	return n.CommentBlocked(run.Repository, run.Issue, run.RunID, run.BlockReason)
 }
 
 func (n Notifier) CommentBlocked(repo string, issue int, runID string, reason *string) error {

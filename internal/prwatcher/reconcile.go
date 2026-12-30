@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"os"
 	"strconv"
+	"time"
 
 	"github.com/uuta/sushisoup/internal/herdr"
 	"github.com/uuta/sushisoup/internal/prwatcher/internal/watcherrors"
@@ -80,6 +81,7 @@ type reconcileState struct {
 	ciFixMaximum, ciRetryMaximum int
 	prReviewFixMaximum           int
 	baseCheckErr                 error
+	now                          func() time.Time
 }
 
 func objectOrEmpty(v any) *pyjson.Object {
@@ -121,7 +123,7 @@ func newReconcileState(run *store.WatcherRun, reality PRReality, db Store, h Han
 // reconcile remains unexported and unwired until Part 14. Append later steps
 // here in Python order; each step can also be driven independently by tests.
 func (s *reconcileState) reconcile() (*store.WatcherRun, error) {
-	steps := []func() (*store.WatcherRun, bool, error){s.structural, s.merged, s.receipts, s.foreignCommits, s.ciBinding, s.conflict, s.ciDecisions, s.reviewRefresh, s.reviewReconcile, s.threadHold, s.rejected, s.decisions}
+	steps := []func() (*store.WatcherRun, bool, error){s.structural, s.merged, s.receipts, s.externalChecks, s.foreignCommits, s.ciBinding, s.conflict, s.ciDecisions, s.reviewRefresh, s.reviewReconcile, s.threadHold, s.rejected, s.decisions}
 	for _, step := range steps {
 		row, stop, e := step()
 		if e != nil || stop {
@@ -264,17 +266,19 @@ func (s *reconcileState) callHandoff(kind string, keys []string) (evidence herdr
 			err = reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, fmt.Sprint(p))
 		}
 	}()
+	current := *s.current
+	current.Approval = s.run.Approval
 	switch kind {
 	case "review_validation":
-		return s.handoffs.ReviewValidation(s.current, s.reality, keys)
+		return s.handoffs.ReviewValidation(&current, s.reality, keys)
 	case "review_fix":
-		return s.handoffs.ReviewFix(s.current, s.reality, keys)
+		return s.handoffs.ReviewFix(&current, s.reality, keys)
 	case "ci_classification":
-		return s.handoffs.CIClassification(s.current, s.reality, keys)
+		return s.handoffs.CIClassification(&current, s.reality, keys)
 	case "ci_fix":
-		return s.handoffs.CIFix(s.current, s.reality, keys)
+		return s.handoffs.CIFix(&current, s.reality, keys)
 	case "conflict":
-		return s.handoffs.Conflict(s.current, s.reality)
+		return s.handoffs.Conflict(&current, s.reality)
 	}
 	return herdr.Delivery{}, reviewprotocol.NewError(reviewprotocol.ClassValueError, "unknown handoff kind: "+kind)
 }
@@ -364,6 +368,8 @@ func (s *reconcileState) structural() (*store.WatcherRun, bool, error) {
 		reason = fmt.Sprintf("GitHub returned PR #%s; expected #%s", r.PRNumber, pr)
 	case r.HeadBranch != s.run.Branch:
 		reason = fmt.Sprintf("PR #%s head branch %s does not match %s", pr, pyjson.Repr(r.HeadBranch), pyjson.Repr(s.run.Branch))
+	case !s.run.HasWritableTaskIssue() && r.BaseBranch != s.run.ParentBranch:
+		reason = fmt.Sprintf("PR #%s base %q does not match approved base %q", pr, r.BaseBranch, s.run.ParentBranch)
 	case r.Closed && !r.Merged:
 		reason = fmt.Sprintf("PR #%s is closed without being merged", pr)
 		verified, closed = true, true

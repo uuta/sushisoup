@@ -31,6 +31,9 @@ const (
 //go:embed assets/completion.txt
 var completionTemplate string
 
+//go:embed assets/observation.txt
+var observationGuidance string
+
 func completion(run *store.PMRun, wt, id string, base any, binary string) (string, error) {
 	generation, err := pyuuid.Parse(run.Metadata.Generation)
 	if err != nil {
@@ -52,7 +55,14 @@ func completion(run *store.PMRun, wt, id string, base any, binary string) (strin
 	}
 	prefix := pyshlex.Join([]string{binary, "engineer-result", "--run", run.RunID, "--step", id, "--generation", generation, "--base-sha", baseSHA}) + " --head-sha " + store.CurrentEngineerHead
 	evidence := ` --verification-evidence '<JSON object with commands, outcomes, and evidence paths>'`
-	return strings.NewReplacer("{{command}}", prefix+" --result-kind candidate"+evidence, "{{blocked_command}}", prefix+" --result-kind blocked"+evidence, "{{worktree}}", wt, "{{branch}}", run.Branch, "{{step}}", id, "{{generation}}", generation, "{{base}}", baseSHA, "{{default_contract}}", pmprotocol.DefaultContract(), "{{repo}}", run.Repository).Replace(completionTemplate), nil
+	template := completionTemplate
+	observation := observationGuidance
+	if !run.HasWritableTaskIssue() {
+		template = "\nTask " + run.TaskName() + ". " + pmprotocol.ExternalTaskPolicy + "\n" + template
+		observation = "- If you encountered a concrete out-of-scope observation, include one --observation JSON object with summary, location, concern and benefit. Let the runner handle any filing."
+	}
+	template = strings.Replace(template, "{{observation_guidance}}", observation, 1)
+	return strings.NewReplacer("{{command}}", prefix+" --result-kind candidate"+evidence, "{{blocked_command}}", prefix+" --result-kind blocked"+evidence, "{{worktree}}", wt, "{{branch}}", run.Branch, "{{step}}", id, "{{generation}}", generation, "{{base}}", baseSHA, "{{default_contract}}", pmprotocol.DefaultContract(), "{{repo}}", run.Repository).Replace(template), nil
 }
 func engineerArgv(policy []string, worktree string) ([]string, error) {
 	engine, model, effort := policy[0], policy[1], policy[2]
@@ -184,6 +194,10 @@ func handoffText(job *store.PMStep) (string, error) {
 			sections = append(sections, line)
 		}
 		result = strings.Join(sections, "\n\n")
+		if pyjson.Truthy(source.Get("source_repository")) {
+			result = "Task run " + pyjson.Str(source.Get("run_id")) + "\n" +
+				pyjson.Str(source.Get("issue_title")) + "\n\n" + pyjson.Str(source.Get("issue_contract")) + "\n\n" + result
+		}
 	}
 	instructions := protocolDocument(job.Result).Get("instructions")
 	if !pyjson.Truthy(instructions) {
@@ -388,9 +402,13 @@ func (w *worker) prepareRewrite(cfg config.Repository, run *store.PMRun, job *st
 			return nil, "", fmt.Errorf("old Engineer workspace close is unconfirmed (%s): %s", closed, reason)
 		}
 		git := basesync.Runner{Git: w.d.Git, Environment: w.d.Environment}
+		attribution := ""
+		if !run.HasWritableTaskIssue() {
+			attribution = run.RunID
+		}
 		restore, err := git.RestoreBaseTree(wt, run.ParentBranch, "origin", run.Branch, cfg.DefaultBranch, plan.InitialBase, plan.HeadSHA, job.ID, plan.ReservedRestore, func(restore basesync.RestoreOutcome) error {
 			return w.db.PMReserveRestore(run, job, restore)
-		})
+		}, attribution)
 		if err != nil {
 			return nil, "", err
 		}

@@ -26,7 +26,7 @@ func prRow(head, branch string) string {
 	return `{"number":7,"head":{"repo":{"full_name":"o/r"},"user":{"login":"o"},"ref":"` + branch + `","sha":"` + head + `"},"base":{"ref":"main","repo":{"full_name":"o/r"}}}`
 }
 func TestPMPR(t *testing.T) {
-	for _, name := range []string{"create", "alternate-base", "existing", "ambiguous", "mismatch", "discovery-nonzero", "discovery-malformed", "discovery-object-empty", "discovery-object-keys", "discovery-null-repo", "remote-nonzero", "remote-changed", "local-head-missing", "local-head-changed", "wrong-remote", "two-push-urls", "remote-default", "configured-default", "parent-branch", "branch-dash", "branch-plus", "detached", "moved-head", "push-bad-stderr", "create-nonzero", "create-timeout", "create-missing", "create-bad-stdout", "create-unverified", "percent-branch", "existing-bool-number", "existing-string-number", "ls-remote-nonzero", "ls-remote-malformed", "ls-remote-empty", "push-timeout", "local-dirty", "discovery-short-circuit", "discovery-bad-stderr", "remote-bad-stderr", "writer-record-refused", "after-create-mismatch", "residual", "residual-replay", "residual-hidden", "residual-fence", "residual-preview-error", "residual-remote-moved", "residual-nonzero", "residual-timeout", "residual-bad-url", "residual-missing"} {
+	for _, name := range []string{"create", "external-create", "external-pr-url", "external-pr-qualified", "external-pr-closing", "alternate-base", "existing", "ambiguous", "mismatch", "discovery-nonzero", "discovery-malformed", "discovery-object-empty", "discovery-object-keys", "discovery-null-repo", "remote-nonzero", "remote-changed", "local-head-missing", "local-head-changed", "wrong-remote", "two-push-urls", "remote-default", "configured-default", "parent-branch", "branch-dash", "branch-plus", "detached", "moved-head", "push-bad-stderr", "create-nonzero", "create-timeout", "create-missing", "create-bad-stdout", "create-unverified", "percent-branch", "existing-bool-number", "existing-string-number", "ls-remote-nonzero", "ls-remote-malformed", "ls-remote-empty", "push-timeout", "local-dirty", "discovery-short-circuit", "discovery-bad-stderr", "remote-bad-stderr", "writer-record-refused", "after-create-mismatch", "residual", "residual-replay", "residual-hidden", "residual-fence", "residual-preview-error", "residual-remote-moved", "residual-nonzero", "residual-timeout", "residual-bad-url", "residual-missing"} {
 		t.Run("pm-pr-"+name, func(t *testing.T) {
 			git, err := exec.LookPath("git")
 			require.NoError(t, err)
@@ -74,6 +74,19 @@ func TestPMPR(t *testing.T) {
 			job.Set("source_review_execution_id", passID)
 			job.Set("input", pyjson.O("head_sha", head))
 			body := "Verified fixture body\n\nCloses #1"
+			external := strings.HasPrefix(name, "external-")
+			if external {
+				run.Set("source_repository", "upstream/project")
+				body = "Verified fixture body"
+				switch name {
+				case "external-pr-url":
+					body += " https://github.com/upstream/project/issues/1"
+				case "external-pr-qualified":
+					body += " Upstream/Project#1"
+				case "external-pr-closing":
+					body += " Resolves: o/other#5"
+				}
+			}
 			if name == "residual-fence" {
 				body += "\n\n" + "```go\nexample()"
 			}
@@ -105,6 +118,9 @@ func TestPMPR(t *testing.T) {
 			}
 			job.Set("result", result)
 			body = strings.Replace(body, "Closes #1", "Refs #1", 1)
+			if external {
+				body += "\n\nTask run " + fixtureRunID(1) + "."
+			}
 			command := prCommandConfig{Root: root, Git: git, Bare: bare, Mode: name}
 			shellQuote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 			script := "#!/bin/sh\nexec " + shellQuote(binary) + " -test.run=^TestPRCommandChild$ -- git \"$@\"\n"
@@ -115,9 +131,11 @@ func TestPMPR(t *testing.T) {
 			issueScript := ""
 			writerRepo := "o/r"
 			var hostArgs []string
-			if residual {
+			if residual || external {
 				hostArgs = []string{"--hostname", "github.com"}
 				writerRepo = "github.com/o/r"
+			}
+			if residual {
 				object(job.Get("input")).Set("review_status", "residual")
 				object(job.Get("input")).Set("must_fix", []any{pyjson.O("title", "Residual defect")})
 				issueScript = "if [ \"$1\" = issue ]; then\nprintf '%s\\0' \"$@\" > " + shellQuote(filepath.Join(root, "issue-args")) + "\n"
@@ -178,6 +196,9 @@ func TestPMPR(t *testing.T) {
 			refuse := func(c string, n int) { code = c; gitCount = n; writer = false; ghCount = 1; completeWriter = false }
 			pushFailure := func(n int) { refuse("pr_branch_publication_failed", n) }
 			switch name {
+			case "external-pr-url", "external-pr-qualified", "external-pr-closing":
+				refuse("external_pr_text_refused", len(gitArgs))
+				ghCount = 2
 			case "local-head-missing":
 				object(job.Get("input")).Set("head_sha", nil)
 				refuse("pr_reviewed_head_missing", 0)

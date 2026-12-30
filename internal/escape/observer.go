@@ -88,12 +88,14 @@ func observe(g GitHub, r store.EscapeRecord) ([]store.EscapeObservation, error) 
 		}
 	}
 	var events []Event
-	if err := read(g, fmt.Sprintf("%s/issues/%d/events?per_page=100", root, r.Issue), true, &events); err != nil {
-		return nil, err
-	}
-	for _, e := range events {
-		if e.Event == "" || e.CreatedAt.IsZero() || e.URL == "" {
-			return nil, fmt.Errorf("incomplete GitHub issue event")
+	if store.HasWritableTaskIssue(r.SourceRepository) {
+		if err := read(g, fmt.Sprintf("%s/issues/%d/events?per_page=100", root, r.Issue), true, &events); err != nil {
+			return nil, err
+		}
+		for _, e := range events {
+			if e.Event == "" || e.CreatedAt.IsZero() || e.URL == "" {
+				return nil, fmt.Errorf("incomplete GitHub issue event")
+			}
 		}
 	}
 	reverts, err := linkedReverts(g, r)

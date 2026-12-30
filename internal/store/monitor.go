@@ -11,7 +11,7 @@ import (
 )
 
 type MonitorRun struct {
-	ID, Repo                            string
+	ID, Repo, SourceRepository, Base    string
 	Issue                               int
 	Status, Runner, Machine, Generation string
 }
@@ -48,7 +48,7 @@ func (s *Store) MonitorObservations(ctx context.Context, repos []string, visit f
 	if err = tx.QueryRow(ctx, "SELECT clock_timestamp() AS observed_at").Scan(&observed); err != nil {
 		return err
 	}
-	rows, err := tx.Query(ctx, `SELECT run_id::text, repository_full_name, github_issue_number, status,
+	rows, err := tx.Query(ctx, `SELECT run_id::text, repository_full_name, github_issue_number, status, COALESCE(source_repository,''), parent_branch,
  runner_id, machine_id, metadata->>'orchestration_generation' AS orchestration_generation
  FROM agent_runs WHERE repository_full_name = ANY($1) AND runner_id=$2 AND machine_id=$3
  AND status NOT IN ('done', 'cancelled') ORDER BY repository_full_name, github_issue_number`, repos, s.Identity.Runner, s.Identity.Machine)
@@ -60,7 +60,7 @@ func (s *Store) MonitorObservations(ctx context.Context, repos []string, visit f
 	for rows.Next() {
 		var r MonitorRun
 		var gen *string
-		if err = rows.Scan(&r.ID, &r.Repo, &r.Issue, &r.Status, &r.Runner, &r.Machine, &gen); err != nil {
+		if err = rows.Scan(&r.ID, &r.Repo, &r.Issue, &r.Status, &r.SourceRepository, &r.Base, &r.Runner, &r.Machine, &gen); err != nil {
 			rows.Close()
 			return err
 		}
@@ -236,7 +236,7 @@ type BlockedMonitorEvent struct {
 
 func (s *Store) BlockedMonitorEvents(ctx context.Context, repos []string) ([]BlockedMonitorEvent, error) {
 	rows, err := s.conn.Query(ctx, `SELECT r.run_id::text, r.repository_full_name,
- r.github_issue_number, r.runner_id, r.machine_id,
+ r.github_issue_number, r.runner_id, r.machine_id, COALESCE(r.source_repository,''), r.parent_branch,
  h.new_orchestration_generation::text, h.history_id, h.block_reason, h.pr_number, COALESCE(h.block_source, '')
  FROM run_status_history h JOIN agent_runs r ON r.run_id=h.agent_run_id
  WHERE h.block_reason IS NOT NULL AND r.repository_full_name=ANY($1)
@@ -252,7 +252,7 @@ func (s *Store) BlockedMonitorEvents(ctx context.Context, repos []string) ([]Blo
 	for rows.Next() {
 		var e BlockedMonitorEvent
 		if err := rows.Scan(&e.Run.ID, &e.Run.Repo, &e.Run.Issue, &e.Run.Runner,
-			&e.Run.Machine, &e.Run.Generation, &e.HistoryID, &e.Reason, &e.PR, &e.Source); err != nil {
+			&e.Run.Machine, &e.Run.SourceRepository, &e.Run.Base, &e.Run.Generation, &e.HistoryID, &e.Reason, &e.PR, &e.Source); err != nil {
 			return nil, err
 		}
 		e.Run.Status = "blocked"

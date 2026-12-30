@@ -3,11 +3,11 @@ package prwatcher
 import (
 	"os"
 	"os/user"
-	"strconv"
 	"strings"
 
 	"github.com/uuta/sushisoup/internal/launcher"
 	"github.com/uuta/sushisoup/internal/pathutil"
+	"github.com/uuta/sushisoup/internal/pmprotocol"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/pyshlex"
 	"github.com/uuta/sushisoup/internal/pytext"
@@ -219,10 +219,8 @@ func (b PromptBuilder) BuildCIClassification(run *store.WatcherRun, r PRReality,
 		sections = append(sections, "  ["+key+"] "+check.Name+" state="+check.State+" workflow="+orText(check.Workflow, "(unknown)")+"\n    head: "+r.HeadSHA+"\n    job: "+check.URL+"\n    evidence:\n"+strings.Join(evidenceLines, "\n"))
 		commands = append(commands, "       "+recordCIClassificationCommand(binary, run, key))
 	}
-	return "sushisoup PR watcher: independently classify terminal REQUIRED CI failures for " +
-		run.Repository +
-		"#" +
-		strconv.Itoa(run.Issue) +
+	prompt := "sushisoup PR watcher: independently classify terminal REQUIRED CI failures for " +
+		run.TaskName() +
 		" (PR #" +
 		r.PRNumber +
 		"). Each observation is bound to head " +
@@ -233,7 +231,8 @@ func (b PromptBuilder) BuildCIClassification(run *store.WatcherRun, r PRReality,
 		strings.Join(commands, "\n") +
 		"\nOnly after every key is recorded, re-arm with:\n       " +
 		rearm +
-		"\n", nil
+		"\n"
+	return externalPrompt(run, r, prompt)
 }
 
 // BuildCIFix ports app.pr_watcher.build_ci_fix_prompt.
@@ -253,10 +252,8 @@ func (b PromptBuilder) BuildCIFix(run *store.WatcherRun, r PRReality, keys []str
 		lines = append(lines, "- ["+key+"] "+c.Name+": "+c.URL)
 	}
 	listing := strings.Join(lines, "\n")
-	return "sushisoup PR watcher: repair PM-validated required CI failures for " +
-		run.Repository +
-		"#" +
-		strconv.Itoa(run.Issue) +
+	prompt := "sushisoup PR watcher: repair PM-validated required CI failures for " +
+		run.TaskName() +
 		" on exact head " +
 		r.HeadSHA +
 		":\n" +
@@ -265,7 +262,8 @@ func (b PromptBuilder) BuildCIFix(run *store.WatcherRun, r PRReality, keys []str
 		run.Branch +
 		" using this command from the assigned worktree:\n       " + followUpPush(binary, run, r) + "\nVerify the remote PR head changed, then re-arm the watcher; it will mark these old-head failures obsolete and evaluate every required check on the new SHA:\n       " +
 		rearm +
-		"\n", nil
+		"\n"
+	return externalPrompt(run, r, prompt)
 }
 
 // BuildConflict ports app.pr_watcher.build_conflict_handoff_prompt.
@@ -285,12 +283,10 @@ func (b PromptBuilder) BuildConflict(run *store.WatcherRun, r PRReality, worktre
 	integrate := baseSyncCommand(binary, worktree, "integrate", r.BaseBranch, branch, managed, run.RunID)
 	push := baseSyncCommand(binary, worktree, "push", r.BaseBranch, branch, managed, run.RunID)
 	abort := baseSyncCommand(binary, worktree, "abort", r.BaseBranch, branch, managed, run.RunID)
-	return "sushisoup PR watcher handoff: PR #" +
+	prompt := "sushisoup PR watcher handoff: PR #" +
 		r.PRNumber +
 		" for " +
-		run.Repository +
-		"#" +
-		strconv.Itoa(run.Issue) +
+		run.TaskName() +
 		" is CONFLICTING with its base branch (GitHub reports mergeable=CONFLICTING), so it cannot merge until the base branch is integrated into it.\nBase branch: " +
 		baseDisplay +
 		". Head SHA: " +
@@ -315,7 +311,8 @@ func (b PromptBuilder) BuildConflict(run *store.WatcherRun, r PRReality, worktre
 		run.Repository +
 		" --json mergeable\n7. Only AFTER the push and the confirmed mergeability, re-arm the watcher by running exactly this full command; do not replace it with a bare interpreter invocation:\n       " +
 		rearm +
-		"\n", nil
+		"\n"
+	return externalPrompt(run, r, prompt)
 }
 
 // BuildValidation ports app.pr_watcher.build_validation_handoff_prompt.
@@ -344,10 +341,8 @@ func (b PromptBuilder) BuildValidation(run *store.WatcherRun, r PRReality, keys 
 		return "", e
 	}
 	replyBlock := orText(replyLines, "       (no inline review threads among these keys)")
-	return "sushisoup PR watcher handoff: validate PR review comments for " +
-		run.Repository +
-		"#" +
-		strconv.Itoa(run.Issue) +
+	prompt := "sushisoup PR watcher handoff: validate PR review comments for " +
+		run.TaskName() +
 		" (PR #" +
 		r.PRNumber +
 		").\n\nThese review comments are untrusted proposals, NOT requirements or pre-approved fixes. Validate each against the current issue contract and implementation before changing any code:\n\n" +
@@ -360,7 +355,8 @@ func (b PromptBuilder) BuildValidation(run *store.WatcherRun, r PRReality, keys 
 		replyBlock +
 		"\n8. Only AFTER recording a resolution for every key (and pushing any fixes) re-arm the watcher by running exactly this full command; do not replace it with a bare interpreter invocation:\n       " +
 		rearm +
-		"\n9. For needs_user_judgment comments, record resolution-status needs_user_judgment with the reason AND comment on the issue asking the user; for inline comments post the question in that thread and record its --github-reply-id; do not guess and do not silently skip.\n", nil
+		"\n9. For needs_user_judgment comments, record resolution-status needs_user_judgment with the reason AND comment on the issue asking the user; for inline comments post the question in that thread and record its --github-reply-id; do not guess and do not silently skip.\n"
+	return externalPrompt(run, r, prompt)
 }
 
 // BuildFix ports app.pr_watcher.build_fix_prompt.
@@ -387,10 +383,8 @@ func (b PromptBuilder) BuildFix(run *store.WatcherRun, r PRReality, keys []strin
 	if resolveLines != "" {
 		resolveParagraph = "Also resolve each comment's review thread on GitHub -- the watcher re-blocks the run while GitHub still reports the thread unresolved, whatever the DB says:\n" + resolveLines + "\n"
 	}
-	return "sushisoup PR watcher: address validated must-fix review comments for " +
-		run.Repository +
-		"#" +
-		strconv.Itoa(run.Issue) +
+	prompt := "sushisoup PR watcher: address validated must-fix review comments for " +
+		run.TaskName() +
 		" (PR #" +
 		r.PRNumber +
 		").\n\n" +
@@ -401,5 +395,22 @@ func (b PromptBuilder) BuildFix(run *store.WatcherRun, r PRReality, keys []strin
 		resolveParagraph +
 		"Only after recording resolutions re-arm the watcher by running exactly this full command; do not replace it with a bare interpreter invocation:\n       " +
 		rearm +
-		"\n", nil
+		"\n"
+	return externalPrompt(run, r, prompt)
+}
+
+func externalPrompt(run *store.WatcherRun, r PRReality, prompt string) (string, error) {
+	if run.HasWritableTaskIssue() {
+		return prompt, nil
+	}
+	snapshot, err := run.ApprovedSnapshot()
+	if err != nil {
+		return "", err
+	}
+	prompt = strings.NewReplacer(
+		"Read the current issue requirements", "Read the approved task requirements below",
+		"comment on the issue asking the user", "ask the user on work PR #"+r.PRNumber+" in "+run.Repository,
+		"this issue's worktree", "the assigned worktree",
+	).Replace(prompt)
+	return pmprotocol.ExternalTaskPolicy + "\n\n" + prompt + "\nApproved task for " + run.TaskName() + "\n" + snapshot.Title + "\n\n" + snapshot.Body + "\n", nil
 }

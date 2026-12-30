@@ -13,7 +13,7 @@ func (s *Store) RunEvidence(ctx context.Context, runID string) (json.RawMessage,
 	return json.RawMessage(raw), err
 }
 
-const runEvidenceSQL = `WITH run AS (SELECT repository_full_name,github_issue_number FROM agent_runs WHERE run_id=$1), work AS (
+const runEvidenceSQL = `WITH run AS (SELECT repository_full_name,github_issue_number,source_repository,parent_branch,status,block_reason FROM agent_runs WHERE run_id=$1), work AS (
     SELECT w.*,a.metadata->>'orchestration_generation' AS current_generation,
         COALESCE(a.metadata #> '{pr_watcher,review_comments}','{}'::jsonb) AS watcher_reconciliation
     FROM work_records w LEFT JOIN agent_runs a ON a.run_id=w.agent_run_id
@@ -87,6 +87,10 @@ LEFT JOIN LATERAL (SELECT c.* FROM engineer_submissions c WHERE c.agent_run_id=w
 LEFT JOIN LATERAL (SELECT p.input FROM pm_step_executions p WHERE p.agent_run_id=w.agent_run_id AND p.run_generation=w.run_generation ORDER BY p.enqueued_at DESC,p.step_execution_id DESC LIMIT 1) pm ON true
 )
 SELECT jsonb_build_object('repository',(SELECT repository_full_name FROM run),'issue_number',(SELECT github_issue_number FROM run),'run_id',$1::uuid,
+ 'source',(SELECT 'https://github.com/' || COALESCE(source_repository, repository_full_name) || '/issues/' || github_issue_number FROM run),
+ 'base',(SELECT parent_branch FROM run),'status',(SELECT status FROM run),'block_reason',(SELECT block_reason FROM run),
+ 'observations',COALESCE((SELECT jsonb_agg(e.payload ORDER BY e.event_id)
+    FROM run_events e WHERE e.agent_run_id=$1 AND e.kind='` + RunEventObservationFiled + `'),'[]'::jsonb),
  'engineer_sessions',COALESCE((SELECT jsonb_agg(jsonb_build_object(
   'engine',e.payload->'engine','session_id',e.payload->'session_id',
   'step_execution_id',e.payload->'step_execution_id','recorded_at',e.recorded_at)

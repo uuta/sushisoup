@@ -133,3 +133,17 @@ func TestBlockedHumanAttentionOverridesWording(t *testing.T) {
 	require.Equal(t, "その他", BlockKind("A choice is required", "unknown"))
 	require.Equal(t, "一時的な障害", BlockKind("request timed out", ""))
 }
+
+func TestExternalBlockedSlackNamesApprovedCoordinates(t *testing.T) {
+	event := store.BlockedMonitorEvent{
+		Run:       store.MonitorRun{ID: "external-run", Repo: "owner/fork", SourceRepository: "upstream/project", Issue: 7, Base: "release", Status: "blocked"},
+		HistoryID: 42,
+		Reason:    "no checks reported 15 minutes after PR creation",
+	}
+	got := BuildBlockedAlert(event)
+	require.Equal(t, event.Run.ID, got.RunID)
+	for _, value := range []string{"external-run", "https://github.com/upstream/project/issues/7", "release", "status: blocked", event.Reason} {
+		require.Contains(t, got.Message, value)
+	}
+	require.NotContains(t, got.Message, "owner/fork/issues/7")
+}

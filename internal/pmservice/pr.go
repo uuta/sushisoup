@@ -169,9 +169,14 @@ func (w *worker) matchingPR(run *store.PMRun, head string, hostArgs ...string) (
 	if mismatch {
 		return nil, prePR(prCoordinatesMismatch, "existing PR does not match reviewed head/base/repository coordinates")
 	}
+	if !run.HasWritableTaskIssue() {
+		if err := basesync.ValidateExternalTaskText(run.SourceRepository, run.Issue, text(row, "title"), text(row, "body")); err != nil {
+			return nil, prePR(prCoordinatesMismatch, err.Error())
+		}
+	}
 	for _, key := range []string{"title", "body"} {
 		original := text(row, key)
-		if basesync.NonClosingIssueReferences(original, repo, run.Issue) != original {
+		if run.HasWritableTaskIssue() && basesync.NonClosingIssueReferences(original, repo, run.Issue) != original {
 			return nil, prePR(prCoordinatesMismatch, "the existing PR contains a closing reference to the shared issue; replace it with a non-closing reference before resuming")
 		}
 	}
@@ -238,7 +243,7 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 	}
 	repo, writerRepo := run.Repository, run.Repository
 	var hostArgs []string
-	if text(input, "review_status") == "residual" {
+	if !run.HasWritableTaskIssue() || text(input, "review_status") == "residual" {
 		hostArgs = []string{"--hostname", gh.ResidualHost}
 		writerRepo = gh.ResidualHost + "/" + repo
 	}
@@ -299,13 +304,25 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 	}
 	section := pmprotocol.ResidualIssueSection(links)
 	result := protocolDocument(job.Result)
-	body := basesync.NonClosingIssueReferences(text(result, "body"), repo, run.Issue)
-	title := basesync.NonClosingIssueReferences(text(result, "title"), repo, run.Issue)
+	body, title := text(result, "body"), text(result, "title")
+	if run.HasWritableTaskIssue() {
+		body = basesync.NonClosingIssueReferences(body, repo, run.Issue)
+		title = basesync.NonClosingIssueReferences(title, repo, run.Issue)
+	} else {
+		body += "\n\nTask run " + run.RunID + "."
+	}
+	if section != "" && existing == nil {
+		body += "\n\n" + section
+	}
+	if !run.HasWritableTaskIssue() {
+		if err := basesync.ValidateExternalTaskText(run.SourceRepository, run.Issue, title, body); err != nil {
+			return 0, prePR("external_pr_text_refused", err.Error())
+		}
+	}
 	proof := gh.ResidualPR{Repository: repo, HeadSHA: head,
 		HeadBranch: run.Branch, BaseBranch: run.ParentBranch, Section: section}
 	if section != "" {
 		if existing == nil {
-			body += "\n\n" + section
 			if err := proof.VerifyMarkdown(w.d.GH.Run, body); err != nil {
 				return 0, prePR(store.ResidualPreviewUnverified, err.Error())
 			}

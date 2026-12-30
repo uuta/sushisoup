@@ -136,7 +136,7 @@ func engineer(db Store, report store.EngineerReport, tree string, d Dependencies
 				if e != nil {
 					fmt.Fprintf(errout, "WARN: rejection notification context unavailable: %s\n", class(e))
 				} else if run.Status == "blocked" && stringValue(run.BlockReason) == stringValue(blocked.BlockReason) && run.Metadata.Generation == report.Generation && run.Metadata.Assignment != nil && run.Metadata.Assignment.StepID == report.Step {
-					if e = n.CommentBlocked(run.Repository, run.Issue, run.RunID, run.BlockReason); e != nil {
+					if e = n.CommentPMRun(run); e != nil {
 						fmt.Fprintf(errout, "WARN: rejection notification failed: %s\n", class(e))
 					}
 				}
@@ -150,7 +150,7 @@ func engineer(db Store, report store.EngineerReport, tree string, d Dependencies
 		if e != nil {
 			fmt.Fprintf(errout, "WARN: blocker notification context unavailable: %s\n", class(e))
 		} else if run.Status == "blocked" && run.Metadata.Generation == row.Generation && run.Metadata.SubmissionID == row.SubmissionID {
-			if e = n.CommentBlocked(run.Repository, run.Issue, run.RunID, run.BlockReason); e != nil {
+			if e = n.CommentPMRun(run); e != nil {
 				fmt.Fprintf(errout, "WARN: blocker notification failed: %s\n", class(e))
 			}
 		}

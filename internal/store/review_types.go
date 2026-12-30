@@ -13,6 +13,7 @@ import (
 type ReviewRunSnapshot struct {
 	RunID            string            `json:"run_id"`
 	Repository       string            `json:"repository_full_name"`
+	SourceRepository string            `json:"source_repository"`
 	Issue            int               `json:"github_issue_number"`
 	Status           string            `json:"status"`
 	RunnerID         string            `json:"runner_id"`

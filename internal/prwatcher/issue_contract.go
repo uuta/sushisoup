@@ -69,6 +69,9 @@ func (c *Client) FetchIssueContract(repo string, issue int) (string, string, err
 const contractResetMessage = "Issue body changed after the run started; reset pr_review_fix_rounds to 0 before handling PR review fixes."
 
 func (d PassDependencies) observeIssueContract(run *store.WatcherRun, repo string, issue int, canRead bool) (*store.WatcherRun, error) {
+	if !run.HasWritableTaskIssue() {
+		return run, nil
+	}
 	contract := run.Metadata.ReviewContract
 	if contract == nil || !contract.CommentPending {
 		if !canRead || d.FetchIssueContract == nil {

@@ -50,3 +50,40 @@ func TestSuffixedConflictRecoveryGuardsFollowUpPush(t *testing.T) {
 	require.Contains(t, stderr, "issue-closing reference")
 	require.Equal(t, published, f.git(f.origin, "rev-parse", "refs/heads/"+branch))
 }
+
+func TestExternalCommitPublication(t *testing.T) {
+	for _, tc := range []struct{ message, reason string }{
+		{"Task run assigned", ""},
+		{"See https://GitHub.com/UPSTREAM/project/issues/145#issuecomment-8", "references the source issue"},
+		{"See Upstream/Project#145", "references the source issue"},
+		{"Resolves: unrelated/r#1", "issue-closing keyword"},
+	} {
+		t.Run(tc.message, func(t *testing.T) {
+			f := newFixture(t, true)
+			branch := "feat/145"
+			f.git(f.wt, "commit", "--allow-empty", "-m", tc.message)
+			head := f.git(f.wt, "rev-parse", "HEAD")
+			err := f.r.CheckExternalTaskCommits(f.wt, "develop", "origin", head, "upstream/project", 145)
+			if tc.reason == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.reason)
+			}
+			f.r.Git = f.wrapper(`if [ "$3" = remote ] && [ "$5" = --push ]; then echo https://github.com/o/r.git; exit 0; fi`)
+			f.r.resolveRun = func(id string) (RunIdentity, error) {
+				return RunIdentity{ID: id, Repo: "o/r", SourceRepository: "upstream/project", Branch: branch, Base: "develop", Issue: 145}, nil
+			}
+			var out, stderr bytes.Buffer
+			code := f.r.command([]string{"push", "--worktree", f.wt, "--base", "develop", "--branch", branch, "--run", "assigned"}, &out, &stderr)
+			published := f.git(f.origin, "rev-parse", "refs/heads/"+branch)
+			if tc.reason == "" {
+				require.Zero(t, code, stderr.String())
+				require.Equal(t, head, published)
+			} else {
+				require.Equal(t, 1, code)
+				require.Contains(t, stderr.String(), tc.reason)
+				require.Equal(t, f.feature, published)
+			}
+		})
+	}
+}

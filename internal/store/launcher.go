@@ -23,6 +23,7 @@ type LauncherRun struct {
 	Run
 	Parent, Branch, Worktree, Window, ID string
 	LockedBy                             *string
+	Approval                             *ApprovedTask // Read and written through the run_enqueued event.
 	Lease                                *time.Time
 	// ReadyEvent identifies the status:ready label-add event authorizing this claim.
 	ReadyEvent                       string
@@ -41,7 +42,7 @@ func (r LauncherRun) Mode() string {
 	return v
 }
 func (r *LauncherRun) scan(row pgx.Row, extra ...any) error {
-	fields := []any{&r.Repo, &r.Issue, &r.Status, &r.Runner, &r.Machine, &r.PR, &r.Metadata, &r.Parent, &r.Branch, &r.LockedBy, &r.Lease, &r.Worktree, &r.Window, &r.ID}
+	fields := []any{&r.Repo, &r.Issue, &r.Status, &r.Runner, &r.Machine, &r.PR, &r.Metadata, &r.Parent, &r.Branch, &r.LockedBy, &r.Lease, &r.Worktree, &r.Window, &r.ID, &r.SourceRepository}
 	return row.Scan(append(fields, extra...)...)
 }
 
@@ -73,7 +74,7 @@ func (s *Store) ListClaimCandidates(ctx context.Context, repos []string) ([]Laun
 	out := []LauncherRun{}
 	for rows.Next() {
 		var r LauncherRun
-		if e := r.scan(rows, &r.CommandQueued, &r.PreviouslyClaimed); e != nil {
+		if e := r.scan(rows, &r.CommandQueued, &r.PreviouslyClaimed, &r.Approval); e != nil {
 			return nil, e
 		}
 		out = append(out, r)
@@ -132,7 +133,7 @@ func (s *Store) ResolveRun(ctx context.Context, id, repo string, issue int) (Lau
 		}
 		return run, err
 	}
-	runs, err := issueRuns(ctx, s.conn, repo, issue)
+	runs, err := issueRuns(ctx, s.conn, repo, issue, false)
 	if err != nil {
 		return LauncherRun{}, err
 	}
@@ -154,8 +155,8 @@ func AmbiguousRuns(repo string, issue int, runs []LauncherRun) error {
 	return reviewprotocol.NewError(reviewprotocol.ClassValueError, fmt.Sprintf("%s#%d has several runs. Select one with --run <id>:\n%s", repo, issue, strings.Join(choices, "\n")))
 }
 
-func issueRuns(ctx context.Context, db reviewDB, repo string, issue int) ([]LauncherRun, error) {
-	rows, err := db.Query(ctx, "SELECT "+launcherColumns+" FROM agent_runs WHERE repository_full_name=$1 AND github_issue_number=$2 ORDER BY parent_branch", repo, issue)
+func issueRuns(ctx context.Context, db reviewDB, repo string, issue int, allSources bool) ([]LauncherRun, error) {
+	rows, err := db.Query(ctx, "SELECT "+launcherColumns+" FROM agent_runs WHERE repository_full_name=$1 AND github_issue_number=$2 AND ($3 OR source_repository IS NULL) ORDER BY parent_branch", repo, issue, allSources)
 	if err != nil {
 		return nil, err
 	}
@@ -210,15 +211,27 @@ func NewClaim(repo string, issue int, parent, short string, id Identity, now tim
 type ExistingRunError struct{ Run LauncherRun }
 
 func (e *ExistingRunError) Error() string {
-	return fmt.Sprintf("run %s already exists for %s#%d (status %s)", e.Run.ID, e.Run.Repo, e.Run.Issue, e.Run.Status)
+	return fmt.Sprintf("run %s already exists for %s#%d (status %s)", e.Run.ID, e.Run.TaskRepository(), e.Run.Issue, e.Run.Status)
 }
 
 func (s *Store) AcquireClaim(ctx context.Context, r LauncherRun) (LauncherRun, error) {
+	if !r.HasWritableTaskIssue() {
+		return LauncherRun{}, errors.New("external tasks must be queued with an approval")
+	}
 	r.Status = "claimed"
 	return s.createLauncherRun(ctx, r, nil)
 }
 
 func (s *Store) EnqueueRun(ctx context.Context, r LauncherRun, validate ...func(LauncherRun, []LauncherRun) error) (LauncherRun, error) {
+	if !r.HasWritableTaskIssue() {
+		if err := validRepository(r.SourceRepository); err != nil {
+			return LauncherRun{}, err
+		}
+		r.SourceRepository = strings.ToLower(r.SourceRepository)
+		if strings.EqualFold(r.SourceRepository, r.Repo) || r.Approval == nil || !r.Approval.valid(r) {
+			return LauncherRun{}, errors.New("external runs require a distinct source and a valid approval record")
+		}
+	}
 	r.Status, r.LockedBy, r.Lease = "ready", nil, nil
 	return s.createLauncherRun(ctx, r, validate)
 }
@@ -232,14 +245,18 @@ func (s *Store) createLauncherRun(ctx context.Context, r LauncherRun, validate [
 	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", fmt.Sprintf("%s#%d", r.Repo, r.Issue)); err != nil {
 		return LauncherRun{}, err
 	}
-	runs, err := issueRuns(ctx, tx, r.Repo, r.Issue)
+	runs, err := issueRuns(ctx, tx, r.Repo, r.Issue, true)
 	if err != nil {
 		return LauncherRun{}, err
 	}
+	var siblings []LauncherRun
 	for _, existing := range runs {
 		// A label can only create the issue's initial run.
-		if r.Status == "claimed" || existing.Parent == r.Parent {
-			return LauncherRun{}, &ExistingRunError{Run: existing}
+		if existing.SourceRepository == r.SourceRepository {
+			if r.Status == "claimed" || existing.Parent == r.Parent {
+				return LauncherRun{}, &ExistingRunError{Run: existing}
+			}
+			siblings = append(siblings, existing)
 		}
 		if existing.Branch == r.Parent {
 			return LauncherRun{}, fmt.Errorf("branch %q is a feature branch of this issue", r.Parent)
@@ -254,7 +271,7 @@ func (s *Store) createLauncherRun(ctx context.Context, r LauncherRun, validate [
 			return other.Branch == branch || other.Worktree == worktree
 		})
 	}
-	if taken(r.Branch, r.Worktree) {
+	if !r.HasWritableTaskIssue() || taken(r.Branch, r.Worktree) {
 		suffix := "-" + r.ID[:8]
 		if taken(r.Branch+suffix, r.Worktree+suffix) {
 			suffix = "-" + r.ID
@@ -264,14 +281,14 @@ func (s *Store) createLauncherRun(ctx context.Context, r LauncherRun, validate [
 		r.Window += suffix
 	}
 	for _, check := range validate {
-		if err = check(r, runs); err != nil {
+		if err = check(r, siblings); err != nil {
 			return LauncherRun{}, err
 		}
 	}
 	metadata := maps.Clone(r.Metadata)
 	metadata["ready_label_event"] = r.ReadyEvent
 	run, err := scanLauncher(tx.QueryRow(ctx, insertLauncherSQL, pgx.NamedArgs{
-		"id": r.ID, "repo": r.Repo, "issue": r.Issue, "parent": r.Parent, "branch": r.Branch,
+		"id": r.ID, "repo": r.Repo, "source": r.SourceRepository, "issue": r.Issue, "parent": r.Parent, "branch": r.Branch,
 		"status": r.Status, "runner": r.Runner, "machine": r.Machine, "locked_by": r.LockedBy,
 		"lease_until": r.Lease, "worktree": r.Worktree, "window": r.Window, "metadata": metadata,
 	}))
@@ -279,7 +296,11 @@ func (s *Store) createLauncherRun(ctx context.Context, r LauncherRun, validate [
 		return LauncherRun{}, err
 	}
 	if r.Status == "ready" {
-		if err = appendTypedRunEvent(ctx, tx, run.ID, RunEventEnqueued, runEventKinds[RunEventEnqueued], run.Generation(), struct{}{}); err != nil {
+		var payload any = struct{}{}
+		if !r.HasWritableTaskIssue() {
+			payload = r.Approval
+		}
+		if err = appendTypedRunEvent(ctx, tx, run.ID, RunEventEnqueued, runEventKinds[RunEventEnqueued], run.Generation(), payload); err != nil {
 			return LauncherRun{}, err
 		}
 	}
@@ -287,6 +308,11 @@ func (s *Store) createLauncherRun(ctx context.Context, r LauncherRun, validate [
 }
 
 func (s *Store) ClaimReady(ctx context.Context, r LauncherRun, now time.Time) (LauncherRun, error) {
+	if !r.HasWritableTaskIssue() {
+		if err := r.readApproval(ctx, s.conn); err != nil {
+			return LauncherRun{}, err
+		}
+	}
 	reclaim := !r.CommandQueued || r.PreviouslyClaimed
 	generation := r.Generation()
 	if reclaim {
@@ -296,11 +322,13 @@ func (s *Store) ClaimReady(ctx context.Context, r LauncherRun, now time.Time) (L
 			return LauncherRun{}, err
 		}
 	}
-	return scanLauncher(s.conn.QueryRow(ctx, claimReadySQL, pgx.NamedArgs{
+	claimed, err := scanLauncher(s.conn.QueryRow(ctx, claimReadySQL, pgx.NamedArgs{
 		"id": r.ID, "runner": s.Identity.Runner, "machine": s.Identity.Machine,
 		"locked_by": s.Identity.Runner + "@" + s.Identity.Machine, "lease_until": now.Add(900 * time.Second),
 		"generation": generation, "expected_generation": r.Generation(), "reclaim": reclaim, "ready_event": r.ReadyEvent,
 	}))
+	claimed.Approval = r.Approval
+	return claimed, err
 }
 
 // CancelClaim releases only the acquired pre-dispatch state. A resumed PR may
@@ -356,6 +384,12 @@ func (s *Store) EnqueuePlanning(ctx context.Context, expected LauncherRun, input
 	generation := r.Generation()
 	if generation != expected.Generation() {
 		return errors.New("superseded launcher orchestration generation cannot enqueue planning")
+	}
+	if !r.HasWritableTaskIssue() {
+		if err := r.readApproval(ctx, tx); err != nil {
+			return err
+		}
+		input["issue_title"], input["issue_contract"] = r.Approval.Title, r.Approval.Body
 	}
 	old, e := tx.Query(ctx, "SELECT * FROM pm_step_executions WHERE agent_run_id=$1 AND step_kind='planning' AND run_generation<>$2::uuid AND process_pid IS NOT NULL AND (state IN ('running','uncertain') OR (state='failed' AND error_code='"+supersededGeneration+"')) FOR UPDATE", r.ID, generation)
 	if e != nil {

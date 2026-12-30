@@ -88,7 +88,7 @@ func Detect(r store.EscapeRecord, commits []Commit, events []Event, reverts ...R
 			kind = "revert"
 		} else {
 			for _, m := range mention.FindAllStringSubmatch(c.Commit.Message, -1) {
-				if m[1] == fmt.Sprint(r.Issue) || m[1] == fmt.Sprint(r.PR) {
+				if m[1] == fmt.Sprint(r.PR) || (store.HasWritableTaskIssue(r.SourceRepository) && m[1] == fmt.Sprint(r.Issue)) {
 					kind = "follow_up"
 				}
 			}

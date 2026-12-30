@@ -6,10 +6,10 @@ import (
 )
 
 type EscapeRecord struct {
-	WorkRecordID, Repo, BaseBranch, MergeCommitSHA string
-	Issue, PR                                      int
-	LandingSHAs                                    []string
-	MergedAt, WindowEndsAt                         time.Time
+	WorkRecordID, Repo, BaseBranch, MergeCommitSHA, SourceRepository string
+	Issue, PR                                                        int
+	LandingSHAs                                                      []string
+	MergedAt, WindowEndsAt                                           time.Time
 }
 type EscapeObservation struct {
 	Kind              string
@@ -20,8 +20,9 @@ type EscapeObservation struct {
 // EscapeRecords includes producer-neutral work and completed runs. Workflow
 // status and agent ownership have no bearing on post-merge evidence.
 func (s *Store) EscapeRecords(ctx context.Context, repos []string) ([]EscapeRecord, error) {
-	rows, err := s.conn.Query(ctx, `SELECT m.work_record_id::text,w.repository,w.issue_number,w.pr_number,m.base_branch,m.merge_commit_sha,m.landing_shas,m.merged_at,m.window_ends_at
+	rows, err := s.conn.Query(ctx, `SELECT m.work_record_id::text,w.repository,w.issue_number,w.pr_number,m.base_branch,m.merge_commit_sha,m.landing_shas,m.merged_at,m.window_ends_at,COALESCE(r.source_repository,'')
  FROM merge_records m JOIN work_records w ON w.id=m.work_record_id
+ LEFT JOIN agent_runs r ON r.run_id=w.agent_run_id
  WHERE m.window_closed_at IS NULL AND w.repository=ANY($1) ORDER BY m.merged_at,m.work_record_id`, repos)
 	if err != nil {
 		return nil, err
@@ -30,7 +31,7 @@ func (s *Store) EscapeRecords(ctx context.Context, repos []string) ([]EscapeReco
 	var out []EscapeRecord
 	for rows.Next() {
 		var r EscapeRecord
-		if err := rows.Scan(&r.WorkRecordID, &r.Repo, &r.Issue, &r.PR, &r.BaseBranch, &r.MergeCommitSHA, &r.LandingSHAs, &r.MergedAt, &r.WindowEndsAt); err != nil {
+		if err := rows.Scan(&r.WorkRecordID, &r.Repo, &r.Issue, &r.PR, &r.BaseBranch, &r.MergeCommitSHA, &r.LandingSHAs, &r.MergedAt, &r.WindowEndsAt, &r.SourceRepository); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

@@ -733,7 +733,9 @@ func (w *worker) notify(run *store.PMRun, reason string) {
 		github = w.d.GH.Run
 	}
 	n := runnotify.Notifier{GH: github, Err: w.errout}
-	if err = guarded(func() error { return n.CommentBlocked(current.Repository, current.Issue, current.RunID, current.BlockReason) }); err != nil {
+	if err = guarded(func() error {
+		return n.CommentPMRun(current)
+	}); err != nil {
 		fmt.Fprintf(w.errout, "WARN: Engineer blocker notification failed: %s\n", class(err))
 	}
 }

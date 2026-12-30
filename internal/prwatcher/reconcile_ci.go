@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/store"
@@ -19,6 +20,34 @@ type CIRetryValidator interface {
 }
 type CIRerunner interface {
 	RetryCI(*store.WatcherRun, RequiredCheck, ActionsJobObservation) (bool, error)
+}
+
+const externalChecksGrace = 15 * time.Minute
+
+func (s *reconcileState) externalChecks() (*store.WatcherRun, bool, error) {
+	if s.run.HasWritableTaskIssue() {
+		return s.current, false, nil
+	}
+	if _, err := s.run.ApprovedSnapshot(); err != nil {
+		row, err := s.blocked(err.Error(), s.metadata)
+		return row, true, err
+	}
+	r := s.reality
+	if r.RollupKnown && r.RollupHasChecks && len(r.RequiredChecks) > 0 {
+		return s.current, false, nil
+	}
+	if r.RollupKnown && !r.RollupHasChecks && len(r.RequiredChecks) == 0 && !r.CreatedAt.IsZero() {
+		now := s.now
+		if now == nil {
+			now = time.Now
+		}
+		if !now().Before(r.CreatedAt.Add(externalChecksGrace)) {
+			row, err := s.blocked("no checks reported 15 minutes after PR creation; enable workflows on the work repository and verify they run on this PR", s.metadata)
+			return row, true, err
+		}
+	}
+	s.reality.CIGreen = false
+	return s.current, false, nil
 }
 
 func (s *reconcileState) prNumber() int {

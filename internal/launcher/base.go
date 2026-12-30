@@ -105,7 +105,7 @@ func (c cycle) selectBase(i issue, run store.LauncherRun) (launchPlan, bool) {
 			c.legacy(i)
 			return launchPlan{}, false
 		}
-		if !run.CommandQueued {
+		if run.HasWritableTaskIssue() && !run.CommandQueued {
 			c.authorizeReady(&i, true)
 			run.ReadyEvent = i.ReadyEvent
 		}

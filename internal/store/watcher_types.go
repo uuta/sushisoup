@@ -13,6 +13,7 @@ import (
 type WatcherRun struct {
 	PMRun
 	Metadata          WatcherMetadata `json:"metadata"`
+	Approval          *ApprovedTask   `json:"approved_task,omitempty"`
 	HasWorkRecord     bool            `json:"has_work_record"`
 	FirstClaimAt      string          `json:"first_claim_at"`
 	CreatedAt         string          `json:"created_at"`

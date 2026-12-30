@@ -21,6 +21,11 @@ var localReviewHead = strings.Repeat("a", 40)
 
 func reviewRound(t *testing.T, s *Store, step, base, status, blocker string, mode string) string {
 	t.Helper()
+	return reviewRoundForRun(t, s, testRunID(t, s, "o/r", 1), step, base, status, blocker, mode)
+}
+
+func reviewRoundForRun(t *testing.T, s *Store, runID, step, base, status, blocker, mode string) string {
+	t.Helper()
 	id, err := UUID()
 	require.NoError(t, err)
 	launcherExec(t, s, `INSERT INTO engineer_submissions(submission_id,agent_run_id,pm_step_execution_id,run_generation,base_sha,submitted_head_sha,result_kind,verification_evidence,payload_sha256)
@@ -28,18 +33,23 @@ func reviewRound(t *testing.T, s *Store, step, base, status, blocker string, mod
 	launcherExec(t, s, `INSERT INTO review_executions(execution_id,agent_run_id,generation,head_sha,request_sha256,state,artifact_relative_path,deadline_at,candidate_submission_id,result_sha256,outcome,next_action)
  SELECT $1::uuid,run_id,(metadata->>'local_review_generation')::int+1,repeat('a',40),repeat('b',64),'publishing','tmp/review-executions/'||$1::text,now()+interval '1 hour',$1::uuid,repeat('c',64),'completed','consume' FROM agent_runs`, id)
 	launcherExec(t, s, `UPDATE agent_runs SET status='reviewing',metadata=metadata||jsonb_build_object('review_execution_id',$1::text,'local_review_generation',(metadata->>'local_review_generation')::int+1)`, id)
-	publishCommandResult(t, s, id, status, blocker)
+	publishCommandResultForRun(t, s, runID, id, status, blocker)
 	launcherExec(t, s, "UPDATE review_results SET review_mode=$2 WHERE execution_id=$1", id, mode)
 	return id
 }
 
 func applyRound(t *testing.T, s *Store, id, expected string, measure MeasureReviewGrowth) *pyjson.Object {
 	t.Helper()
+	return applyRoundForRun(t, s, testRunID(t, s, "o/r", 1), id, expected, measure)
+}
+
+func applyRoundForRun(t *testing.T, s *Store, runID, id, expected string, measure MeasureReviewGrowth) *pyjson.Object {
+	t.Helper()
 	doc, _, err := reviewResultContext(s.conn, id, false)
 	require.NoError(t, err)
 	input := pyjson.O("source_review_status", doc.Get("status"), "must_fix", doc.Get("must_fix"),
 		"head_sha", localReviewHead, "review_summary", doc.Get("summary"), "blocker_kind", doc.Get("blocker_kind"))
-	applied, err := s.ApplyCurrentResult(testRunID(t, s, "o/r", 1), id, localReviewHead, func(tx *ReviewTx, run *PMRun, applied *AppliedReviewResult) error {
+	applied, err := s.ApplyCurrentResult(runID, id, localReviewHead, func(tx *ReviewTx, run *PMRun, applied *AppliedReviewResult) error {
 		input.Set("next_step", applied.NextStep)
 		input.Set("review_status", pmprotocol.AppliedReviewStatus(applied.NextStep, applied.Status))
 		return tx.PMEnqueueReviewTriage(run, id, fixtureProtocol(t, input))
@@ -70,6 +80,11 @@ func completeReviewStep(t *testing.T, s *Store, kind, action string) *PMStep {
 
 func finishReviewTriage(t *testing.T, s *Store, kind string) *pyjson.Object {
 	t.Helper()
+	return finishReviewTriageForRun(t, s, testRunID(t, s, "o/r", 1), kind)
+}
+
+func finishReviewTriageForRun(t *testing.T, s *Store, runID, kind string) *pyjson.Object {
+	t.Helper()
 	action := "fix"
 	if kind == "pr_preparation" {
 		action = "prepare_pr"
@@ -80,7 +95,7 @@ func finishReviewTriage(t *testing.T, s *Store, kind string) *pyjson.Object {
 	if action == "fix" {
 		input.Set("base_sha", input.Get("head_sha"))
 	}
-	require.NoError(t, s.PMFinishTriage(testRunID(t, s, "o/r", 1), triage.ID, kind, fixtureProtocol(t, input)))
+	require.NoError(t, s.PMFinishTriage(runID, triage.ID, kind, fixtureProtocol(t, input)))
 	return input
 }
 

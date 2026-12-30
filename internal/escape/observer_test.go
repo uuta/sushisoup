@@ -30,7 +30,9 @@ func expectReads(g *MockGitHub, r store.EscapeRecord, at time.Time, status strin
 		[]Commit{fixtureCommit("fix #34", r.WindowEndsAt.Add(time.Hour))},
 		[]Commit{fixtureCommit("Reverts o/r#34", r.MergedAt.Add(-2*time.Second))},
 	)).Once()
-	g.EXPECT().Run([]string{"api", "--method", "GET", "repos/o/r/issues/12/events?per_page=100", "--paginate", "--slurp"}).Return(result([][]Event{{}, {{Event: "reopened", URL: "event-url", CreatedAt: r.MergedAt.Add(time.Hour)}}})).Once()
+	if store.HasWritableTaskIssue(r.SourceRepository) {
+		g.EXPECT().Run([]string{"api", "--method", "GET", "repos/o/r/issues/12/events?per_page=100", "--paginate", "--slurp"}).Return(result([][]Event{{}, {{Event: "reopened", URL: "event-url", CreatedAt: r.MergedAt.Add(time.Hour)}}})).Once()
+	}
 	g.EXPECT().Run([]string{"api", "--method", "GET", "repos/o/r/issues/34/timeline?per_page=100", "--paginate", "--slurp"}).Return(result([][]any{{}})).Once()
 	for _, sha := range r.LandingSHAs {
 		g.EXPECT().Run([]string{"api", "--method", "GET", "repos/o/r/compare/" + sha + "...release%2Fv1"}).Return(result(map[string]string{"status": status, "html_url": "compare/" + sha})).Once()
@@ -136,4 +138,16 @@ func TestComparisonDoesNotExamineAncestors(t *testing.T) {
 			require.Empty(t, out)
 		})
 	}
+}
+
+func TestExternalEscapeObservationReadsWorkPRWithoutTaskIssue(t *testing.T) {
+	r := fixtureRecord()
+	r.SourceRepository = "upstream/project"
+	g := NewMockGitHub(t)
+	at := r.WindowEndsAt.Add(time.Hour)
+	expectReads(g, r, at, "ahead")
+	observations, err := observe(g, r)
+	require.NoError(t, err)
+	require.Len(t, observations, 1)
+	require.Equal(t, "revert", observations[0].Kind)
 }

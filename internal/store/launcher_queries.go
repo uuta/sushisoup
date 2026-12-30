@@ -2,20 +2,23 @@ package store
 
 const supersededGeneration = "superseded_generation"
 
-const launcherColumns = `repository_full_name,github_issue_number,status,runner_id,machine_id,pr_number,metadata,parent_branch,branch_name,locked_by,lease_until,worktree_basename,tmux_window,run_id::text`
+const launcherColumns = `repository_full_name,github_issue_number,status,runner_id,machine_id,pr_number,metadata,parent_branch,branch_name,locked_by,lease_until,worktree_basename,tmux_window,run_id::text,COALESCE(source_repository,'')`
 
 var insertLauncherSQL = `
  INSERT INTO agent_runs (
    run_id, repository_full_name, github_issue_number, parent_branch, branch_name,
    status, runner_id, machine_id, locked_by, lease_until, worktree_basename,
-   tmux_window, review_result_relative_path, metadata
+   tmux_window, review_result_relative_path, metadata, source_repository
  ) VALUES (@id, @repo, @issue, @parent, @branch, ` + transitionValue("NULL", "@status") + `,
    @runner, @machine, @locked_by, @lease_until, @worktree, @window,
-   'tmp/review-result.json', @metadata)
+   'tmp/review-result.json', @metadata, NULLIF(@source::text,''))
  RETURNING ` + launcherColumns
 
 const enqueueEventSQL = `SELECT 1 FROM run_events e WHERE e.agent_run_id=agent_runs.run_id
  AND e.kind='` + RunEventEnqueued + `'`
+
+const approvalSQL = `SELECT e.payload FROM run_events e WHERE e.agent_run_id=agent_runs.run_id
+ AND e.kind='` + RunEventEnqueued + `' ORDER BY e.event_id LIMIT 1`
 
 const firstClaimSQL = `SELECT h.recorded_at FROM run_status_history h
  WHERE h.agent_run_id=agent_runs.run_id AND h.previous_status IS DISTINCT FROM h.new_status
@@ -23,7 +26,8 @@ const firstClaimSQL = `SELECT h.recorded_at FROM run_status_history h
 
 const launcherCandidateSQL = `SELECT ` + launcherColumns + `,
  EXISTS (` + enqueueEventSQL + `),
- EXISTS (` + firstClaimSQL + `)
+ EXISTS (` + firstClaimSQL + `),
+ CASE WHEN source_repository IS NOT NULL THEN (` + approvalSQL + `) END
  FROM agent_runs WHERE repository_full_name=ANY($1) ORDER BY updated_at ASC`
 
 var claimReadySQL = `

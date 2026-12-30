@@ -8,8 +8,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/uuta/sushisoup/internal/basesync"
 	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/pmprotocol"
+	"github.com/uuta/sushisoup/internal/reviewprotocol"
 	"github.com/uuta/sushisoup/internal/runtimeenv"
 	"github.com/uuta/sushisoup/internal/store"
 )
@@ -44,8 +46,30 @@ func (w *worker) fileResidualIssues(run *store.PMRun, job *store.PMStep, head st
 }
 
 func (w *worker) createResidualIssue(run *store.PMRun, job *store.PMStep, head string, index int, finding *store.ResidualIssue) (*store.ResidualIssue, error) {
-	body := fmt.Sprintf("Parent issue #%d\nReviewed head_sha: `%s`\n\nTitle: %s\nLocation: %s\nSeverity: %s\n\nDescription:\n%s\n\nEvidence:\n%s\n\nContract:\n%s\n\nFiled automatically from residual final-review finding after sushisoup base-rewrite + fix bound. Triage or resolve before release; not queued automatically (`status:ready` omitted).",
-		run.Issue, head, finding.Title, finding.Location, finding.Severity, finding.Description, finding.Evidence, finding.Contract)
+	attribution := fmt.Sprintf("Parent issue #%d", run.Issue)
+	if !run.HasWritableTaskIssue() {
+		attribution = "Task " + run.TaskName()
+	}
+	body := fmt.Sprintf("%s\nReviewed head_sha: `%s`\n\nTitle: %s\nLocation: %s\nSeverity: %s\n\nDescription:\n%s\n\nEvidence:\n%s\n\nContract:\n%s\n\nFiled automatically from residual final-review finding after sushisoup base-rewrite + fix bound. Triage or resolve before release; not queued automatically (`status:ready` omitted).",
+		attribution, head, finding.Title, finding.Location, finding.Severity, finding.Description, finding.Evidence, finding.Contract)
+	notAttempted := func(code reviewprotocol.Code, reason string) (*store.ResidualIssue, error) {
+		if _, err := w.db.PMResidualIssue(run, job, index, store.RunEventResidualNotAttempted, ""); err != nil {
+			return nil, err
+		}
+		return nil, prePR(code, reason)
+	}
+	if !run.HasWritableTaskIssue() {
+		if err := basesync.ValidateExternalTaskText(run.SourceRepository, run.Issue, finding.Title, body); err != nil {
+			return notAttempted("external_residual_text_refused", err.Error())
+		}
+		enabled, err := w.workIssuesEnabled(run.Repository)
+		if err != nil {
+			return notAttempted("work_repository_issues_unverified", err.Error())
+		}
+		if !enabled {
+			return notAttempted("work_repository_issues_disabled", "required residual issue cannot be filed because issues are disabled in the work repository")
+		}
+	}
 	ctx, cancel := context.WithTimeout(w.d.cliContext(), duration(w.d.PRWriterTimeout, 60*time.Second))
 	defer cancel()
 	cmd := runtimeenv.Command(ctx, w.d.Environment, "gh", "issue", "create", "--repo", gh.ResidualHost+"/"+run.Repository,
@@ -56,10 +80,7 @@ func (w *worker) createResidualIssue(run *store.PMRun, job *store.PMStep, head s
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if err := cmd.Start(); err != nil {
-		if _, recordErr := w.db.PMResidualIssue(run, job, index, store.RunEventResidualNotAttempted, ""); recordErr != nil {
-			return nil, recordErr
-		}
-		return nil, prePR("residual_issue_not_attempted", "could not start gh issue create; check the GitHub CLI installation")
+		return notAttempted("residual_issue_not_attempted", "could not start gh issue create; check the GitHub CLI installation")
 	}
 	if err := cmd.Wait(); err != nil || ctx.Err() != nil {
 		if cleanup := w.stopWriter(cmd.Process.Pid); cleanup != nil {

@@ -45,12 +45,17 @@ func BuildBlockedAlert(e store.BlockedMonitorEvent) store.MonitorNotification {
 	if e.PR != nil {
 		pr = fmt.Sprintf("PR #%d", *e.PR)
 	}
+	message := fmt.Sprintf("sushisoup run blocked\n%s#%d\n%s\n種類: %s\nreason: %s\nhttps://github.com/%s/issues/%d",
+		e.Run.Repo, e.Run.Issue, pr, kind, reason, e.Run.Repo, e.Run.Issue)
+	if !store.HasWritableTaskIssue(e.Run.SourceRepository) {
+		message = fmt.Sprintf("sushisoup run blocked\nrun: %s\nsource: %s\nbase: %s\nstatus: %s\n%s\n種類: %s\nreason: %s",
+			e.Run.ID, store.TaskIssueURL(e.Run.SourceRepository, e.Run.Issue), e.Run.Base, e.Run.Status, pr, kind, reason)
+	}
 	return store.MonitorNotification{
 		Key:   fmt.Sprintf("%s:blocked:%d", e.Run.ID, e.HistoryID),
 		RunID: e.Run.ID, Generation: e.Run.Generation, EpisodeID: e.HistoryID,
 		Rule: "blocked_transition", Level: "blocked", Threshold: 1,
 		Runner: e.Run.Runner, Machine: e.Run.Machine,
-		Message: fmt.Sprintf("sushisoup run blocked\n%s#%d\n%s\n種類: %s\nreason: %s\nhttps://github.com/%s/issues/%d",
-			e.Run.Repo, e.Run.Issue, pr, kind, reason, e.Run.Repo, e.Run.Issue),
+		Message: message,
 	}
 }
