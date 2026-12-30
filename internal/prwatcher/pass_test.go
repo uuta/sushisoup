@@ -310,3 +310,48 @@ func TestPassDoneCleanup(t *testing.T) {
 	require.NoError(t, e)
 	require.Equal(t, fixtureRows[store.WatcherRun]([]*pyjson.Object{done}), rows)
 }
+
+func TestCheckOncePreservesQueuedRunFirstClaim(t *testing.T) {
+	db, fetch, notifier := NewMockStore(t), NewMockRealityFetcher(t), NewMockNotifier(t)
+	ci, github, _ := client(t)
+	listed := fixtureAs[store.WatcherRun](reconcileRun())
+	listed.CreatedAt = "2026-11-15T07:00:00Z"
+	listed.ParentBranch = "release"
+	projected := *listed
+	listed.FirstClaimAt = claimedAt
+	contract := projected
+	contract.Metadata.ReviewContract = &store.PRReviewContract{CommentPending: true}
+	acknowledged := projected
+	reality := reconcileReality()
+	reality.HeadSHA, reality.BaseBranch = "abcdef1234567", "release"
+	db.EXPECT().ListPRWatchRuns().Return([]*store.WatcherRun{listed}, nil).Once()
+	fetch.EXPECT().FetchPRReality("o/r", 45, 4).Return(reality, nil).Once()
+	projection := db.EXPECT().RecordIssueLabelProjectionObservation("o/r", 12, "pr_watching", 45, "feat/12", mock.Anything, mock.Anything).
+		Return(&projected, true, nil).Once()
+	edited := "2026-11-15T10:00:00Z"
+	reset := db.EXPECT().ResetPRReviewContract(&projected, "updated contract", edited).Return(&contract, nil).Once().NotBefore(projection)
+	notifier.EXPECT().ContractReset(&contract, contractResetMessage).Return(nil).Once().NotBefore(reset)
+	ack := db.EXPECT().AcknowledgePRReviewContractComment(&contract).Return(&acknowledged, nil).Once()
+	db.EXPECT().ForeignCommitCheck("o/r", 12, 45, reality.HeadSHA, "release").Return(nil, "", nil).Once().NotBefore(ack)
+	expectPRCommits(t, github, "release",
+		prCommit("during-queue", "2026-11-15T08:30:00Z", 1),
+		prCommit("after-claim", "2026-11-15T09:30:00Z", 1))
+	observation := &store.ForeignCommitObservation{
+		PRNumber: 45, HeadSHA: reality.HeadSHA, BaseBranch: "release", ParentBranch: "release",
+		RunCreatedAt: "2026-11-15T09:00:00+00:00", PRCommitCount: 2,
+		ForeignCommitCount: 1, ForeignCommitSHAs: []string{"during-queue"},
+	}
+	record := db.EXPECT().RecordRunNotification("o/r", 12, store.RunEventForeignCommitCheck, observation).Return(true, nil).Once()
+	reason := foreignCommitsReason(observation, "o/r", 12)
+	blocked := projected
+	blocked.Status = "blocked"
+	block := db.EXPECT().MarkBlocked("o/r", 12, reason, mock.Anything, []string{"pr_watching"}).Return(&blocked, nil).Once().NotBefore(record)
+	notifier.EXPECT().Comment(&blocked, reason).Return(nil).Once().NotBefore(block)
+	notifier.EXPECT().Blocked(&blocked, true).Return(nil).Once().NotBefore(block)
+	rows, err := CheckOnce(PassDependencies{
+		DB: db, Fetch: fetch, Notifier: notifier, CIClient: *ci, Stderr: &bytes.Buffer{},
+		FetchIssueContract: func(string, int) (string, string, error) { return "updated contract", edited, nil },
+	})
+	require.NoError(t, err)
+	require.Equal(t, []*store.WatcherRun{&blocked}, rows)
+}

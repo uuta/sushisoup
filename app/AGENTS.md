@@ -8,10 +8,12 @@ schema and migration notes are in `app/db/README.md`.
 ## State
 
 - PostgreSQL is the durable workflow truth (`agent_runs`, `engineer_submissions`,
-  `review_executions`, `pm_step_executions`). GitHub issues are the queue and the
-  implementation-contract source; issue labels are a projection written only by
-  the label projector.
-- Only the launcher creates or upserts the initial `agent_runs` row.
+  `review_executions`, `pm_step_executions`). GitHub issues supply the implementation contract and the label-based queue.
+  Only the label projector writes workflow status labels.
+- Only the launcher creates the initial `agent_runs` row. A label claim inserts
+  `claimed` and `sushisoup run` inserts `ready` without a lease. Both inserts
+  leave existing rows untouched. The launcher claims a durable `ready` row by
+  run ID using its recorded base, branch, and worktree.
 - Before acting on a row, verify external reality from GitHub, the stored Herdr
   Engineer identity, and git worktrees/branches.
 - `agent_runs.status` holds only the coarse workflow states: `ready`, `claimed`,
@@ -20,6 +22,7 @@ schema and migration notes are in `app/db/README.md`.
 - Do not put issue-internal checkpoints in `agent_runs.status`, and do not
   invent a parallel Markdown/YAML state file.
 - Write new information to `run_events`; do not add new keys to `metadata`.
+- The `run_enqueued` event identifies runs started by `sushisoup run`.
 - For new per-run records, add event kinds to `run_events`; do not add tables
   or migrations.
 - Document manual repair history in Issue comments, never in the DB.

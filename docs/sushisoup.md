@@ -6,7 +6,8 @@ PostgreSQL `agent_runs`, `engineer_submissions`,
 `review_workflow_selections`, `review_executions`, normalized review tables,
 and `pm_step_executions` are the durable workflow truth. GitHub labels are a
 human-visible projection, with `status:ready` also serving as the initial queue
-signal for new Issues. Existing blocked or cancelled runs require `sushisoup resume`.
+signal for new Issues. `sushisoup run` can also queue an open issue directly.
+Existing blocked or cancelled runs require `sushisoup resume`.
 
 The production runtime consists of:
 
@@ -25,11 +26,31 @@ their metadata remain stored for audit, but active runtime refuses to start or
 recover them. Operators must inspect such a row explicitly instead of replaying
 an uncertain writer.
 
+## Starting a run from the command line
+
+```sh
+sushisoup run 'owner/repo#123' --base release
+sushisoup run https://github.com/owner/repo/issues/123 --config /path/to/repositories.yml
+```
+
+Like `sushisoup up`, `sushisoup run` uses an explicit `--config PATH` first.
+Otherwise it looks in the sushisoup checkout you invoke it from, then under
+`~/.config/sushisoup/`. If you started `sushisoup up` with a custom config
+or started the launcher by hand with a different file, pass that same path
+to `sushisoup run --config PATH`.
+
+The issue must be open on github.com and its repository must be enabled.
+Success prints the run ID and exits 0. The launcher picks up the queued row
+when capacity is available, regardless of status labels. A refusal exits 2
+and writes its reason to stderr. For an existing run, it shows the run ID
+and status.
+
 ## Choosing a run base
 
-Add one `base:<branch>` label before the first claim to create `feat/<issue>`
-from that branch on `origin` and target it in the PR. Without a `base:` label,
-the run uses `default_branch` from `repositories.yml`. The launcher refuses
+Choose one `base:<branch>` label or pass `--base BRANCH` to `sushisoup run`.
+Using both is refused even if the values match. With no selection, the run uses
+`default_branch` from `repositories.yml`. The chosen branch starts
+`feat/<issue>` from `origin` and becomes the PR target. The launcher refuses
 multiple `base:` labels, invalid branch names, the issue's own feature branch,
 and explicitly selected branches confirmed missing on origin. Fix the labels
 and leave `status:ready` in place. The launcher logs each refusal and uses the
@@ -37,11 +58,13 @@ ready-event marker in issue comments to avoid repeating the notice. Dry runs
 only log refusals. A read or remote check that cannot be confirmed is retried
 on a later cycle.
 
-An alternate-base run needs a free feature branch and worktree path before its
-first claim. Relocate any existing work before retrying. Once claimed, the
-recorded base applies through resume, PR creation, and conflict recovery.
-After claiming, the launcher rereads the issue to verify eligibility and use
-the latest issue content for planning.
+For an alternate base, the feature branch and worktree path must be free at
+the initial start. A command-triggered run checks them at enqueue and again
+when the launcher prepares it on its first claim. Once a run has been claimed,
+resume can reuse existing work. The recorded base applies through resume, PR
+creation, and conflict recovery. The launcher rechecks the ready label after
+base validation and before a direct claim. It rereads the issue after either
+kind of claim to verify eligibility and capture the planning contract.
 `default_branch` still identifies the managed checkout. If a stale tracking
 ref such as `origin/release` prevents fetching `release/next`, inspect the
 stale ref and use `git remote prune origin` before resuming the run.
@@ -85,7 +108,9 @@ Required verification must be obtainable in a worktree. Unordered slices
 must have disjoint target paths.
 
 The command writes no workflow database records and applies no labels.
-Adding `status:ready` manually after reviewing the contract is the authorization to run.
+After reviewing a published slice's contract, start it with
+`sushisoup run 'owner/repo#123'` or manually add `status:ready` for a direct
+launcher claim.
 
 ## Label projection
 
@@ -201,7 +226,9 @@ assignment path. PR watching only delivers to an existing Engineer and never
 creates or starts a replacement terminal.
 `done` runs cannot resume. Relabeling an existing cancelled Issue
 with `status:ready` never authorizes a claim, including pre-work setup failures.
-New Issues still use `status:ready` for their first claim.
+For a new Issue, `sushisoup run` queues the first claim and `status:ready`
+authorizes the launcher to claim it directly. Choose the command before
+applying `status:ready` if you want to set the base with `--base`.
 
 ## Blocked and done
 

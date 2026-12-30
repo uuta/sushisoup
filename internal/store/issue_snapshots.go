@@ -47,7 +47,7 @@ func (s *Store) RecordIssueSnapshot(ctx context.Context, expected LauncherRun, i
 		return err
 	}
 	defer tx.Rollback(ctx)
-	r, err := scanLauncher(tx.QueryRow(ctx, "SELECT "+launcherColumns+" FROM agent_runs WHERE repository_full_name=$1 AND github_issue_number=$2 FOR UPDATE", expected.Repo, expected.Issue))
+	r, err := scanLauncher(tx.QueryRow(ctx, "SELECT "+launcherColumns+" FROM agent_runs WHERE run_id=$1 FOR UPDATE", expected.ID))
 	if err != nil {
 		return err
 	}

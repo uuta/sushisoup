@@ -112,7 +112,7 @@ func TestTmpIgnoreWarningDispatch(t *testing.T) {
 				db.EXPECT().EnqueuePlanning(mock.Anything, run, mock.Anything).Return(nil).Once()
 			}
 			before := launcherGit(t, worktree, "status", "--porcelain", "--ignored")
-			code, err := c.dispatch(launchPlan{issue: issue{Repo: repo, Number: 1}, parent: "main", reuse: true})
+			code, err := c.dispatch(launchPlan{issue: issue{Repo: repo, Number: 1}, run: run, reuse: true})
 			require.NoError(t, err)
 			if name == "legacy" {
 				require.Equal(t, 2, code)
@@ -148,7 +148,7 @@ func TestTmpIgnoreWarningDispatch(t *testing.T) {
 
 func TestTmpIgnoreWarningBody(t *testing.T) {
 	body := TmpIgnoreWarningBody("owner/repo", 110)
-	for _, text := range []string{"`tmp/` is not ignored in owner/repo", "tmp/review-result.json", "add `tmp/` to .gitignore", "sushisoup does not change .gitignore"} {
+	for _, text := range []string{"`tmp/` is not ignored in owner/repo", "tmp/review-result.json", "add `tmp/` to .gitignore", "sushisoup does not change .gitignore", "https://github.com/owner/repo/issues/110"} {
 		require.Contains(t, body, text)
 	}
 }

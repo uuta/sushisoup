@@ -86,7 +86,10 @@ func OriginBranch(ctx context.Context, environment []string, main, branch string
 
 // UnusedFeature reports the kind of existing work and any local path separately.
 func UnusedFeature(ctx context.Context, repo config.Repository, number int, environment []string) (kind, path string, err error) {
-	main, wt, branch := repo.MainCheckout(), repo.Worktree(number), fmt.Sprintf("feat/%d", number)
+	return unusedFeature(ctx, repo.MainCheckout(), repo.Worktree(number), fmt.Sprintf("feat/%d", number), environment)
+}
+
+func unusedFeature(ctx context.Context, main, wt, branch string, environment []string) (kind, path string, err error) {
 	git := func(dir string, args ...string) gh.Result { return RunGitContext(ctx, environment, dir, args...) }
 	registered, err := registeredWorktrees(git, main)
 	if err != nil {
@@ -127,7 +130,12 @@ func UnusedFeature(ctx context.Context, repo config.Repository, number int, envi
 }
 
 func PrepareContext(ctx context.Context, repo config.Repository, number int, base string, reuse, dry bool, w io.Writer, environment []string) (string, error) {
-	main, wt, branch := repo.MainCheckout(), repo.Worktree(number), fmt.Sprintf("feat/%d", number)
+	return PrepareRunContext(ctx, repo, number, base, fmt.Sprintf("feat/%d", number), fmt.Sprint(number), reuse, dry, w, environment)
+}
+
+func PrepareRunContext(ctx context.Context, repo config.Repository, number int, base, branch, basename string, reuse, dry bool, w io.Writer, environment []string) (string, error) {
+	main := repo.MainCheckout()
+	wt := strings.TrimRight(repo.WorkspaceRoot, "/") + "/.worktrees/" + basename
 	ref := fmt.Sprintf("%s#%d", repo.FullName, number)
 	if dry {
 		fmt.Fprintf(w, "DRY: would prepare worktree %s on branch %s for %s (base origin/%s)\n", wt, branch, ref, base)
@@ -164,7 +172,7 @@ func PrepareContext(ctx context.Context, repo config.Repository, number int, bas
 	if !reuse {
 		// A worktree add can attach an existing empty directory. Check for late
 		// arrivals before adding, and use -b to refuse a racing branch creation.
-		kind, path, err := UnusedFeature(ctx, repo, number, environment)
+		kind, path, err := unusedFeature(ctx, main, wt, branch, environment)
 		if err != nil {
 			return "", err
 		}

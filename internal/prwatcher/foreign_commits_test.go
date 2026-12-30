@@ -196,3 +196,26 @@ func TestForeignCommitsBlockReadyPass(t *testing.T) {
 	endRun(t, f, blocked)
 	require.Contains(t, blocked.Get("block_reason"), "contains 100 non-merge commit(s)")
 }
+
+func TestForeignCommitCutoffUsesFirstClaimForQueuedRun(t *testing.T) {
+	for _, queued := range []bool{false, true} {
+		f, github := baseCheckTest(t)
+		f.s.run.CreatedAt = "2026-11-15T07:00:00Z"
+		if queued {
+			f.s.run.FirstClaimAt = claimedAt
+		}
+		expectPRCommits(t, github, "develop",
+			prCommit("before-enqueue", "2026-11-15T06:45:00Z", 1),
+			prCommit("during-queue", "2026-11-15T08:30:00Z", 1),
+			prCommit("after-first-claim", "2026-11-15T09:30:00Z", 1))
+		result, err := f.s.checkForeignCommits("o/r", 45)
+		require.NoError(t, err)
+		if queued {
+			require.Equal(t, []string{"before-enqueue", "during-queue"}, result.ForeignCommitSHAs)
+			require.Equal(t, "2026-11-15T09:00:00+00:00", result.RunCreatedAt)
+		} else {
+			require.Equal(t, []string{"before-enqueue"}, result.ForeignCommitSHAs)
+			require.Equal(t, "2026-11-15T07:00:00+00:00", result.RunCreatedAt)
+		}
+	}
+}

@@ -147,12 +147,23 @@ fi`)
 				want = 2
 			}
 			if !dry {
-				claim := db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(p store.LauncherRun) bool {
-					return p.Repo == "o/r" && p.Issue == 1 && p.Parent == "main" && p.Mode() == "finite_steps" && p.Generation() != ""
-				})).Return(payload, nil).Once()
+				var claim *mock.Call
+				if ready {
+					claim = db.EXPECT().ClaimReady(mock.Anything, mock.MatchedBy(func(p store.LauncherRun) bool {
+						return p.Repo == "o/r" && p.Issue == 1 && p.Parent == "main" && p.Status == "ready"
+					}), mock.Anything).Return(payload, nil).Once()
+				} else {
+					claim = db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(p store.LauncherRun) bool {
+						return p.Repo == "o/r" && p.Issue == 1 && p.Parent == "main" && p.Mode() == "finite_steps" && p.Generation() != ""
+					})).Return(payload, nil).Once()
+				}
 				if strings.HasPrefix(name, "launcher-direct-") {
 					firstRead := github.EXPECT().Run(viewArgs("o/r", 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready")}).Once()
 					claim.NotBefore(firstRead)
+					if !ready {
+						preclaim := github.EXPECT().Run(viewArgs("o/r", 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready")}).Once().NotBefore(firstRead)
+						claim.NotBefore(preclaim)
+					}
 				}
 				response := readFailure
 				if cancel != "issue_snapshot_read_failed" {
@@ -213,7 +224,11 @@ fi`)
 				require.NoError(t, err)
 				i := issue{Repo: r, Number: 1, Title: "Issue title", Body: "contract",
 					Snapshot: store.IssueSnapshot{Title: "Issue title", Body: "contract", State: "OPEN", LastEditedAt: &edited}}
-				code, e = c.dispatch(launchPlan{issue: i, parent: "main", reuse: true})
+				candidate := payload
+				if ready {
+					candidate.Status = "ready"
+				}
+				code, e = c.dispatch(launchPlan{issue: i, run: candidate, reuse: true})
 			}
 			require.NoError(t, e)
 			require.Equal(t, want, code, log.String())
@@ -350,6 +365,12 @@ func TestLauncherPlanning(t *testing.T) {
 			}
 			var calls []*mock.Call
 			for _, repo := range planned {
+				if repo == "o/r" && len(known) > 0 && known[0].Status == "ready" {
+					call := db.EXPECT().ClaimReady(mock.Anything, mock.MatchedBy(func(r store.LauncherRun) bool { return r.Repo == repo && r.Issue == 1 }), mock.Anything).Return(store.LauncherRun{}, errors.New("claim refused")).Once()
+					calls = append(calls, call)
+					continue
+				}
+				github.EXPECT().Run(viewArgs(repo, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready")}).Once()
 				if name == "launcher-failure-isolation" && repo == "o/other" {
 					p, e := store.NewClaim(repo, 1, "main", "other", c.id, time.Now())
 					require.NoError(t, e)
@@ -667,7 +688,7 @@ func TestLauncherSkipsCancelledBeforeSelectingNewIssue(t *testing.T) {
 	github.EXPECT().Run(listArgs("o/r")).Return(gh.Result{Out: "[" + issueJSON("OPEN", "status:ready") + "," + second + "]"}).Once()
 	github.EXPECT().Run(readyEventArgs("o/r", 2)).Return(gh.Result{Out: "201\n"}).Once()
 	db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(p store.LauncherRun) bool { return p.Issue == 2 && p.ReadyEvent == "201" })).RunAndReturn(func(_ context.Context, p store.LauncherRun) (store.LauncherRun, error) { return p, nil }).Once()
-	github.EXPECT().Run(viewArgs("o/r", 2)).Return(gh.Result{Out: second}).Twice()
+	github.EXPECT().Run(viewArgs("o/r", 2)).Return(gh.Result{Out: second}).Times(3)
 	db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 	db.EXPECT().EnqueuePlanning(mock.Anything, mock.MatchedBy(func(p store.LauncherRun) bool { return p.Issue == 2 }), mock.MatchedBy(func(input map[string]any) bool { return input["issue"] == 2 })).Return(nil).Once()
 	code, err := c.once([]config.Repository{r}, []store.LauncherRun{old}, 0)
@@ -701,7 +722,7 @@ func TestLauncherSkipsUnreadableDBReadyRun(t *testing.T) {
 		db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(p store.LauncherRun) bool {
 			return p.Repo == payload.Repo && p.Issue == payload.Issue
 		})).Return(payload, nil).Once()
-		github.EXPECT().Run(viewArgs(payload.Repo, payload.Issue)).Return(gh.Result{Out: response}).Twice()
+		github.EXPECT().Run(viewArgs(payload.Repo, payload.Issue)).Return(gh.Result{Out: response}).Times(3)
 		db.EXPECT().RecordIssueSnapshot(mock.Anything, payload, mock.Anything).Return(nil).Once()
 		db.EXPECT().EnqueuePlanning(mock.Anything, payload, mock.Anything).Return(nil).Once()
 	}
@@ -747,8 +768,9 @@ func TestLauncherDBReadyRecoveryWithoutTimeline(t *testing.T) {
 						github.EXPECT().Run(listArgs("o/r")).Return(gh.Result{Out: "[" + response.Out + "]"}).Once()
 					}
 					github.EXPECT().Run(readyEventArgs("o/r", 1)).Return(tt.event).Once()
-					db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(p store.LauncherRun) bool { return p.Issue == 1 && p.ReadyEvent == tt.signal })).RunAndReturn(func(_ context.Context, p store.LauncherRun) (store.LauncherRun, error) {
-						p.PR = old.PR
+					db.EXPECT().ClaimReady(mock.Anything, mock.MatchedBy(func(p store.LauncherRun) bool { return p.Issue == 1 && p.ReadyEvent == tt.signal }), mock.Anything).RunAndReturn(func(_ context.Context, p store.LauncherRun, _ time.Time) (store.LauncherRun, error) {
+						p.Metadata = map[string]any{"orchestration_mode": "finite_steps", "orchestration_generation": "new"}
+						p.Status = "claimed"
 						if p.PR != nil {
 							p.Status = "pr_open"
 						}

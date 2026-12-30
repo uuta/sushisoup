@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/uuta/sushisoup/internal/pyjson"
@@ -22,41 +23,20 @@ func (s *Store) CommandResume(repo string, issue int, reset bool, actor, reason 
 		return nil, err
 	}
 	defer tx.Rollback(reviewContext)
-	run, err := reviewOne(tx, `SELECT run_id,status,pr_number,block_reason,pr_review_fix_rounds,
-		herdr_session,herdr_workspace_id,herdr_pane_id,herdr_agent_name,herdr_terminal_id,
-		metadata->>'orchestration_mode' AS mode, metadata->>'orchestration_generation' AS generation,
-		metadata->'cancel_reason' AS cancel_reason,
-		metadata->'herdr_workspace_close' AS herdr_workspace_close,
-		metadata->'engineer_delivery' AS engineer_delivery,
-		metadata->'engineer_assignment' AS engineer_assignment
-		FROM agent_runs WHERE repository_full_name=$1 AND github_issue_number=$2 FOR UPDATE`, repo, issue)
+	run, err := readResumeRun(tx, "repository_full_name=$1 AND github_issue_number=$2 FOR UPDATE", repo, issue)
 	if err != nil {
 		return nil, err
 	}
-	if run != nil && run.Get("mode") != "finite_steps" {
-		return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "resume requires a finite_steps run; legacy PM runs are read-only; nothing committed")
+	if err := resumeRunEligibility(run, fmt.Sprintf("%s#%d", repo, issue)); err != nil {
+		return nil, err
 	}
-	cancelled := false
-	switch reviewObject(run).Get("status") {
-	case "cancelled":
-		if run.Get("pr_number") != nil {
-			return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "cancelled run already has a PR; create a new Issue; nothing committed")
-		}
-		cancelled = true
-	case "blocked":
-	default:
-		return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, fmt.Sprintf("refusing to resume %s#%d: expected exactly one blocked or cancelled run, changed 0 rows; nothing committed", repo, issue))
-	}
+	cancelled := run.Get("status") == "cancelled"
 	audit := pyjson.O("actor", actor, "reason", reason, "reset_fix_rounds", reset,
 		"previous_block_reason", run.Get("block_reason"), "previous_pr_review_fix_rounds", run.Get("pr_review_fix_rounds"))
 	details := pyjson.O("previous_status", run.Get("status"), "previous_cancel_reason", run.Get("cancel_reason"))
 	terminalReset := ""
 	metadata := "metadata"
 	if cancelled {
-		closeState := reviewObject(run.Get("herdr_workspace_close")).Get("state")
-		if pyjson.Truthy(run.Get("herdr_workspace_id")) && !reviewMember(closeState, "closed", "absent") {
-			return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "cancelled workspace must have a confirmed closed/absent marker; wait for cleanup or inspect the workspace; nothing committed")
-		}
 		terminal := pyjson.O()
 		for _, key := range []string{"session", "workspace_id", "pane_id", "agent_name", "terminal_id"} {
 			terminal.Set(key, run.Get("herdr_"+key))
@@ -69,35 +49,27 @@ func (s *Store) CommandResume(repo string, issue int, reset bool, actor, reason 
 		terminalReset = ",herdr_session=NULL,herdr_workspace_id=NULL,herdr_pane_id=NULL,herdr_agent_name=NULL,herdr_terminal_id=NULL"
 	}
 	status := "ready"
-	var preview *PMStep
-	if !cancelled && run.Get("pr_number") == nil {
-		rejected, err := prFormatToResume(tx, run)
+	rejected, preview, err := resumePreparation(tx, run)
+	if err != nil {
+		return nil, err
+	}
+	var stepID string
+	switch {
+	case rejected != nil:
+		stepID, err = copyPMStep(tx, rejected, formatResumeKey(rejected))
 		if err != nil {
 			return nil, err
 		}
-		var stepID string
-		if rejected != nil {
-			stepID, err = copyPMStep(tx, rejected, "resume:"+pyjson.Str(rejected.Get("step_execution_id"))+":retry")
-			if err != nil {
-				return nil, err
-			}
-			if stepID == "" {
-				return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "PR preparation already has a resume step; nothing resumed")
-			}
-		} else {
-			preview, err = residualPreviewToResume(tx, run)
-			if err != nil {
-				return nil, err
-			}
-			if preview != nil {
-				stepID = preview.ID
-			}
+		if stepID == "" {
+			return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "PR preparation already has a resume step; nothing resumed")
 		}
-		if stepID != "" {
-			status = "reviewing"
-			details.Set("resumed_status", status)
-			details.Set("resumed_pr_preparation_step_id", stepID)
-		}
+	case preview != nil:
+		stepID = preview.ID
+	}
+	if stepID != "" {
+		status = "reviewing"
+		details.Set("resumed_status", status)
+		details.Set("resumed_pr_preparation_step_id", stepID)
 	}
 	auditRaw, err := reviewJSON(audit)
 	if err != nil {
@@ -140,4 +112,70 @@ WHERE step_execution_id=$1 AND effect_state='applied' AND error_code IS NOT NULL
 		return nil, err
 	}
 	return &ResumeResult{Status: status, PreviousStatus: pyjson.Str(event.Get("previous_status")), ResumedAt: pyjson.Str(event.Get("resumed_at")), Audit: raw}, nil
+}
+
+func readResumeRun(db reviewDB, where string, args ...any) (*pyjson.Object, error) {
+	return reviewOne(db, `SELECT run_id,status,pr_number,block_reason,pr_review_fix_rounds,
+		herdr_session,herdr_workspace_id,herdr_pane_id,herdr_agent_name,herdr_terminal_id,
+		metadata->>'orchestration_mode' AS mode, metadata->>'orchestration_generation' AS generation,
+		metadata->'cancel_reason' AS cancel_reason,
+		metadata->'herdr_workspace_close' AS herdr_workspace_close,
+		metadata->'engineer_delivery' AS engineer_delivery,
+		metadata->'engineer_assignment' AS engineer_assignment
+		FROM agent_runs WHERE `+where, args...)
+}
+
+func resumeRunEligibility(run *pyjson.Object, ref string) error {
+	if run != nil && run.Get("mode") != "finite_steps" {
+		return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "resume requires a finite_steps run; legacy PM runs are read-only; nothing committed")
+	}
+	switch reviewObject(run).Get("status") {
+	case "cancelled":
+		if run.Get("pr_number") != nil {
+			return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "cancelled run already has a PR; create a new Issue; nothing committed")
+		}
+		closeState := reviewObject(run.Get("herdr_workspace_close")).Get("state")
+		if pyjson.Truthy(run.Get("herdr_workspace_id")) && !reviewMember(closeState, "closed", "absent") {
+			return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "cancelled workspace must have a confirmed closed/absent marker; wait for cleanup or inspect the workspace; nothing committed")
+		}
+	case "blocked":
+	default:
+		return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, fmt.Sprintf("refusing to resume %s: expected exactly one blocked or cancelled run, changed 0 rows; nothing committed", ref))
+	}
+	return nil
+}
+
+func formatResumeKey(rejected *pyjson.Object) string {
+	return "resume:" + pyjson.Str(rejected.Get("step_execution_id")) + ":retry"
+}
+
+func resumePreparation(db reviewDB, run *pyjson.Object) (*pyjson.Object, *PMStep, error) {
+	if run.Get("status") != "blocked" || run.Get("pr_number") != nil {
+		return nil, nil, nil
+	}
+	rejected, err := prFormatToResume(db, run)
+	if err != nil || rejected != nil {
+		return rejected, nil, err
+	}
+	preview, err := residualPreviewToResume(db, run)
+	return nil, preview, err
+}
+
+// CanResumeRun checks the durable prerequisites for a plain resume without writing.
+func (s *Store) CanResumeRun(ctx context.Context, id string) (bool, error) {
+	run, err := readResumeRun(s.conn, "run_id=$1", id)
+	if err != nil || run == nil {
+		return false, err
+	}
+	if resumeRunEligibility(run, id) != nil {
+		return false, nil
+	}
+	rejected, _, err := resumePreparation(s.conn, run)
+	if err != nil || rejected == nil {
+		return err == nil, err
+	}
+	var existing bool
+	err = s.conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pm_step_executions
+		WHERE agent_run_id=$1 AND step_kind='pr_preparation' AND dedupe_key=$2)`, id, formatResumeKey(rejected)).Scan(&existing)
+	return err == nil && !existing, err
 }

@@ -101,6 +101,7 @@ func CheckOnce(d PassDependencies) ([]*store.WatcherRun, error) {
 	for _, run := range rows {
 		repo := run.Repository
 		issue := run.Issue
+		firstClaim := run.FirstClaimAt
 		if run.PRNumber == nil {
 			row, e := d.reconcile(run, PRReality{PRNumber: "0"})
 			if e != nil {
@@ -153,6 +154,8 @@ func CheckOnce(d PassDependencies) ([]*store.WatcherRun, error) {
 		if run.Status == "blocked" && !reality.Merged {
 			continue
 		}
+		// Projection and contract writes return rows without list-only claim history.
+		run.FirstClaimAt = firstClaim
 		row, e := d.reconcile(run, reality)
 		if e != nil {
 			return nil, e

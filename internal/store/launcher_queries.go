@@ -4,65 +4,52 @@ const supersededGeneration = "superseded_generation"
 
 const launcherColumns = `repository_full_name,github_issue_number,status,runner_id,machine_id,pr_number,metadata,parent_branch,branch_name,locked_by,lease_until,worktree_basename,tmux_window,run_id::text`
 
-// acquireClaimSQL mirrors app.agent_runs.AgentRunsClient.acquire_claim.
-var acquireClaimSQL = `
-            WITH claimed AS (
-            INSERT INTO agent_runs (
-                repository_full_name, github_issue_number, parent_branch,
-                branch_name, status, runner_id, machine_id, locked_by,
-                lease_until, worktree_basename, tmux_window,
-                review_result_relative_path, metadata
-            ) VALUES (
-                @repository_full_name, @github_issue_number,
-                @parent_branch, @branch_name, ` + transitionValue("NULL", "@status") + `,
-                @runner_id, @machine_id, @locked_by,
-                @lease_until, @worktree_basename, @tmux_window,
-                @review_result_relative_path,
-                jsonb_build_object(
-                    'ready_label_event', @ready_event::text,
-                    'engineer_terminal_backend', 'herdr',
-                    'review_backend', @review_backend::text,
-                    'orchestration_mode', @orchestration_mode::text,
-                    'orchestration_generation', @orchestration_generation::text
-                )
-            )
-            ON CONFLICT (repository_full_name, github_issue_number) DO UPDATE
-            SET branch_name = CASE WHEN agent_runs.pr_number IS NOT NULL
-                                   THEN agent_runs.branch_name ELSE EXCLUDED.branch_name END,
-                ` + transitionAssignment("agent_runs.status", `CASE WHEN agent_runs.pr_number IS NOT NULL
-                              THEN 'pr_open' ELSE 'claimed' END`) + `,
-                runner_id = EXCLUDED.runner_id,
-                machine_id = EXCLUDED.machine_id,
-                locked_by = EXCLUDED.locked_by,
-                lease_until = EXCLUDED.lease_until,
-                worktree_basename = EXCLUDED.worktree_basename,
-                tmux_window = EXCLUDED.tmux_window,
-                pm_pane = NULL,
-                block_reason = NULL,
-                review_result_relative_path = EXCLUDED.review_result_relative_path,
-                metadata = agent_runs.metadata || jsonb_build_object(
-                    'reclaimed', true,
-                    'ready_label_event', CASE WHEN @ready_event::text <> ''
-                        THEN @ready_event::text ELSE agent_runs.metadata->>'ready_label_event' END,
-                    'orchestration_generation', @orchestration_generation::text
-                )
-            WHERE agent_runs.metadata->>'review_backend' = 'noninteractive'
-              AND agent_runs.status = 'ready'
-              AND agent_runs.metadata->>'orchestration_mode'
-                    = EXCLUDED.metadata->>'orchestration_mode'
-            RETURNING *
-            ), fenced_planning AS (
-                UPDATE pm_step_executions s
-                SET state = 'failed', owner_token = NULL,
-                    error_code = '` + supersededGeneration + `', completed_at = now()
-                FROM claimed c
-                WHERE s.agent_run_id = c.run_id
-                  AND s.step_kind = 'planning'
-                  AND s.run_generation::text
-                        <> c.metadata->>'orchestration_generation'
-                  AND s.effect_state = 'pending'
-                  AND s.state IN ('queued', 'running')
-                RETURNING s.step_execution_id
-            )
-            SELECT ` + launcherColumns + ` FROM claimed
-        `
+// A first claim and a command enqueue compete on the same unique issue key.
+var insertLauncherSQL = `
+ INSERT INTO agent_runs (
+   repository_full_name, github_issue_number, parent_branch, branch_name,
+   status, runner_id, machine_id, locked_by, lease_until, worktree_basename,
+   tmux_window, review_result_relative_path, metadata
+ ) VALUES (@repo, @issue, @parent, @branch, ` + transitionValue("NULL", "@status") + `,
+   @runner, @machine, @locked_by, @lease_until, @worktree, @window,
+   'tmp/review-result.json', @metadata)
+ ON CONFLICT (repository_full_name, github_issue_number) DO NOTHING
+ RETURNING ` + launcherColumns
+
+const enqueueEventSQL = `SELECT 1 FROM run_events e WHERE e.agent_run_id=agent_runs.run_id
+ AND e.kind='` + RunEventEnqueued + `'`
+
+const firstClaimSQL = `SELECT h.recorded_at FROM run_status_history h
+ WHERE h.agent_run_id=agent_runs.run_id AND h.previous_status IS DISTINCT FROM h.new_status
+ AND h.new_status='claimed' AND h.event_kind<>'baseline' ORDER BY h.history_id LIMIT 1`
+
+const launcherCandidateSQL = `SELECT ` + launcherColumns + `,
+ EXISTS (` + enqueueEventSQL + `),
+ EXISTS (` + firstClaimSQL + `)
+ FROM agent_runs WHERE repository_full_name=ANY($1) ORDER BY updated_at ASC`
+
+var claimReadySQL = `
+ WITH claimed AS (
+   UPDATE agent_runs SET
+     ` + transitionAssignment("agent_runs.status", "CASE WHEN pr_number IS NULL THEN 'claimed' ELSE 'pr_open' END") + `,
+     runner_id=@runner, machine_id=@machine, locked_by=@locked_by, lease_until=@lease_until,
+     pm_pane=NULL, block_reason=NULL,
+     metadata=metadata || jsonb_build_object('orchestration_generation', @generation::text)
+       || CASE WHEN @reclaim::boolean THEN jsonb_build_object('reclaimed', true) ELSE '{}'::jsonb END
+       || CASE WHEN @ready_event::text <> '' THEN jsonb_build_object('ready_label_event', @ready_event::text) ELSE '{}'::jsonb END
+   WHERE run_id=@id AND status='ready'
+     AND metadata->>'review_backend'='noninteractive'
+     AND metadata->>'orchestration_mode'='finite_steps'
+     AND metadata->>'orchestration_generation'=@expected_generation
+     AND (@reclaim::boolean OR NOT EXISTS (` + firstClaimSQL + `))
+   RETURNING *
+ ), fenced_planning AS (
+   UPDATE pm_step_executions p
+   SET state='failed', owner_token=NULL, error_code='` + supersededGeneration + `', completed_at=now()
+   FROM claimed c
+   WHERE p.agent_run_id=c.run_id AND p.step_kind='planning'
+     AND p.run_generation::text<>c.metadata->>'orchestration_generation'
+     AND p.effect_state='pending' AND p.state IN ('queued', 'running')
+ )
+ SELECT ` + launcherColumns + ` FROM claimed
+`

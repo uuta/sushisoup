@@ -1,5 +1,5 @@
 // Package launcher claims at most one issue per repository and queues finite
-// planning. Fresh GitHub ready-label events also authorize pre-work recovery.
+// planning. New runs enter through a command enqueue or a GitHub ready-label claim.
 package launcher
 
 import (
@@ -31,6 +31,10 @@ type Store interface {
 	ListClaimCandidates(context.Context, []string) ([]store.LauncherRun, error)
 	ListActive(context.Context) ([]store.LauncherRun, error)
 	AcquireClaim(context.Context, store.LauncherRun) (store.LauncherRun, error)
+	ClaimReady(context.Context, store.LauncherRun, time.Time) (store.LauncherRun, error)
+	EnqueueRun(context.Context, store.LauncherRun) (store.LauncherRun, error)
+	GetLauncherRun(context.Context, string, int) (store.LauncherRun, error)
+	CanResumeRun(context.Context, string) (bool, error)
 	CancelClaim(context.Context, store.LauncherRun, string) error
 	RecordIssueSnapshot(context.Context, store.LauncherRun, store.IssueSnapshot) error
 	RecordTmpIgnoreWarning(context.Context, store.LauncherRun, time.Time) (bool, error)
@@ -66,9 +70,8 @@ type issue struct {
 
 type launchPlan struct {
 	issue
-	parent  string
-	reuse   bool
-	dbReady bool
+	run   store.LauncherRun
+	reuse bool
 }
 
 func (i issue) ref() string { return fmt.Sprintf("%s#%d", i.Repo.FullName, i.Number) }
@@ -173,24 +176,26 @@ func warnDifferentBinary(installPath string, stderr io.Writer) {
 
 func Command(args []string, dir string, load runtimeenv.Loader, out, errout io.Writer) int {
 	configure := runtimeenv.Configure(load, errout, func(env runtimeenv.Environment) Dependencies {
-
-		child := env.Child()
-		d := Dependencies{commandContext: env.CommandContext(), Lookup: env.Get, GH: gh.WithContext(env.CommandContext(), child), Post: slack.Post, Environment: child, Home: env.Home}
-		d.Open = func(ctx context.Context) (Store, store.Identity, error) {
-			s, e := store.OpenWithEnvironment(ctx, env)
-			if e != nil {
-				return nil, store.Identity{}, e
-			}
-			return s, s.Identity, nil
-		}
-		d.update = func(checkout, installDir string, dry bool) {
-			temp, _ := env.ChildLookup("TMPDIR")
-			selfupdate.Update(selfupdate.Options{Context: env.CommandContext(), Checkout: checkout, InstallDir: installDir, TempDir: temp, DryRun: dry, Lookup: env.Get, Environment: checkoutGitEnvironment(child), Post: slack.Post, Programs: selfupdate.Programs{Git: "git", Tar: "tar", Go: "go"}, Stderr: errout})
-		}
-		return d
-
+		return commandDependencies(env, errout)
 	})
 	return Run(args, dir, Dependencies{setup: configure}, out, errout)
+}
+
+func commandDependencies(env runtimeenv.Environment, errout io.Writer) Dependencies {
+	child := env.Child()
+	d := Dependencies{commandContext: env.CommandContext(), Lookup: env.Get, GH: gh.WithContext(env.CommandContext(), child), Post: slack.Post, Environment: child, Home: env.Home}
+	d.Open = func(ctx context.Context) (Store, store.Identity, error) {
+		s, e := store.OpenWithEnvironment(ctx, env)
+		if e != nil {
+			return nil, store.Identity{}, e
+		}
+		return s, s.Identity, nil
+	}
+	d.update = func(checkout, installDir string, dry bool) {
+		temp, _ := env.ChildLookup("TMPDIR")
+		selfupdate.Update(selfupdate.Options{Context: env.CommandContext(), Checkout: checkout, InstallDir: installDir, TempDir: temp, DryRun: dry, Lookup: env.Get, Environment: checkoutGitEnvironment(child), Post: slack.Post, Programs: selfupdate.Programs{Git: "git", Tar: "tar", Go: "go"}, Stderr: errout})
+	}
+	return d
 }
 
 // PythonHome exposes Path.home-compatible lookup for the command ports.
@@ -418,6 +423,7 @@ func (c cycle) once(repos []config.Repository, known []store.LauncherRun, active
 			c.log("ERROR: enabled repo '%s' is not in %s", c.o.repo, c.o.path)
 			return 2, nil
 		}
+		durable, exists := byKey[fmt.Sprintf("%s#%d", selected.FullName, c.o.issue)]
 		i, e := c.fetch(*selected, c.o.issue)
 		if e != nil {
 			c.log("WARN: pre-claim issue read failed: %v", e)
@@ -426,7 +432,6 @@ func (c cycle) once(repos []config.Repository, known []store.LauncherRun, active
 		if i == nil || i.Snapshot.State != "OPEN" {
 			return 2, nil
 		}
-		durable, exists := byKey[i.ref()]
 		if exists && durable.Mode() != "finite_steps" {
 			c.legacy(*i)
 			return 2, nil
@@ -482,6 +487,7 @@ func (c cycle) once(repos []config.Repository, known []store.LauncherRun, active
 				if c.o.issueGiven && number != c.o.issue {
 					continue
 				}
+				run := byKey[fmt.Sprintf("%s#%d", r.FullName, number)]
 				i, err := c.fetch(r, number)
 				if err != nil {
 					c.log("WARN: pre-claim issue read failed for %s#%d: %v; retrying next cycle", r.FullName, number, err)
@@ -490,7 +496,7 @@ func (c cycle) once(repos []config.Repository, known []store.LauncherRun, active
 				if i.Snapshot.State != "OPEN" {
 					continue
 				}
-				selected, ok := c.selectBase(*i, byKey[i.ref()])
+				selected, ok := c.selectBase(*i, run)
 				if !ok {
 					continue
 				}
@@ -687,18 +693,19 @@ func (c cycle) cancel(r store.LauncherRun, reason string) error {
 	return c.db.CancelClaim(c.ctx, r, reason)
 }
 func (c cycle) dispatch(i launchPlan) (int, error) {
-	payload, e := store.NewClaim(i.Repo.FullName, i.Number, i.parent, i.Repo.ShortName(), c.id, time.Now())
-	if e != nil {
-		return 0, e
-	}
-	payload.ReadyEvent = i.ReadyEvent
+	run := i.run
+	dbReady := run.Status == "ready"
+	var e error
 	c.log("Claiming %s \"%s\"", i.ref(), i.Title)
-	run := payload
 	current := &i.issue
 	if c.o.dry {
-		c.log("DRY: would acquire agent_runs claim lease for %s (status=claimed, locked_by=%s, lease_until=%s, worktree_basename=%s, tmux_window=%s)", i.ref(), *payload.LockedBy, store.PythonTimestamp(*payload.Lease), payload.Worktree, payload.Window)
+		c.log("DRY: would acquire agent_runs claim lease for %s (worktree_basename=%s, tmux_window=%s)", i.ref(), run.Worktree, run.Window)
 	} else {
-		run, e = c.db.AcquireClaim(c.ctx, payload)
+		if dbReady {
+			run, e = c.db.ClaimReady(c.ctx, run, time.Now())
+		} else {
+			run, e = c.db.AcquireClaim(c.ctx, run)
+		}
 		if e != nil {
 			c.log("ERROR: DB claim failed for %s: %T: %v\n       Aborting dispatch before GitHub label mutation or terminal work.", i.ref(), e, e)
 			return 2, nil
@@ -712,12 +719,12 @@ func (c cycle) dispatch(i launchPlan) (int, error) {
 			c.log("WARN: issue snapshot write failed for %s: %v", i.ref(), e)
 			return 0, c.cancel(run, "issue_snapshot_write_failed")
 		}
-		if current.Snapshot.State != "OPEN" || (!i.dbReady && !current.ready()) {
+		if current.Snapshot.State != "OPEN" || (!dbReady && !current.ready()) {
 			c.log("SKIP: %s is closed or no longer eligible after claim (state %s)", i.ref(), current.Snapshot.State)
 			return 0, c.cancel(run, "github_reverification_failed")
 		}
 	}
-	tree, e := worktree.PrepareContext(c.commandContext(), i.Repo, i.Number, run.Parent, i.reuse, c.o.dry, c.w, c.environment)
+	tree, e := worktree.PrepareRunContext(c.commandContext(), i.Repo, run.Issue, run.Parent, run.Branch, run.Worktree, i.reuse, c.o.dry, c.w, c.environment)
 	if e != nil {
 		c.log("ERROR: workspace preparation failed for %s: %T: %v\n       Aborting dispatch before GitHub label mutation and terminal work.", i.ref(), e, e)
 		return 2, c.cancel(run, "workspace_preparation_failed")

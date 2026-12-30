@@ -6,6 +6,7 @@ const (
 	RunEventLegacyMetadata          = "legacy_metadata"               // Unused historical metadata archived by migration 032.
 	RunEventWorktreeCleanupReserved = "worktree_cleanup_reserved"     // Durable intent before the destructive action.
 	RunEventWorktreeCleanup         = "worktree_cleanup"              // One terminal worktree cleanup outcome per run.
+	RunEventEnqueued                = "run_enqueued"                  // The run was queued by the run command.
 	RunEventResumed                 = "run_resumed"                   // Owner explicitly resumed a stopped run.
 	RunEventSlackBlocked            = "slack_blocked_notified"        // Workflow monitor confirmed delivery for one blocked transition.
 	RunEventSlackReadyToMerge       = "slack_ready_to_merge_notified" // Slack confirmed delivery for one PR ready-to-merge entry.
@@ -30,6 +31,7 @@ var runEventKinds = map[string]string{
 	RunEventLegacyMetadata:          "032_legacy_metadata",
 	RunEventWorktreeCleanupReserved: "pr-watcher",
 	RunEventWorktreeCleanup:         "pr-watcher",
+	RunEventEnqueued:                "run",
 	RunEventResumed:                 "resume",
 	RunEventSlackBlocked:            "workflow-monitor",
 	RunEventSlackReadyToMerge:       "pr-watcher",
