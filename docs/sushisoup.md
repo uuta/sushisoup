@@ -55,7 +55,12 @@ one run per base branch. For example, run
 `sushisoup run 'owner/repo#123' --base develop` to start both independently.
 The launcher reserves a branch and worktree name when it queues each run. It uses
 `feat/123` and worktree `123` when available, and appends a short run ID when
-another run already owns those names. Existing runs keep their names. The launcher refuses
+another run already owns those names. Existing runs keep their names. Before
+queuing another base, the launcher checks the existing runs' open PRs for
+references that could close the issue. Replace closing references in PR text
+with ordinary issue references. If an already-published commit can close the
+issue, finish that PR before queuing another base. Follow-up pushes can add
+safe commits to an existing PR with such a commit in its history. The launcher refuses
 multiple `base:` labels, invalid branch names, the issue's own feature branch,
 and explicitly selected branches confirmed missing on origin. Fix the labels
 and leave `status:ready` in place. The launcher logs each refusal and uses the

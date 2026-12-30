@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/uuta/sushisoup/internal/basesync"
 	"github.com/uuta/sushisoup/internal/config"
 	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/runtimeenv"
@@ -171,7 +173,10 @@ func (c cycle) enqueue(repo config.Repository, number int, base *string) (string
 	if err != nil {
 		return "", err
 	}
-	run, err = c.db.EnqueueRun(c.ctx, run, func(selected store.LauncherRun) error {
+	run, err = c.db.EnqueueRun(c.ctx, run, func(selected store.LauncherRun, siblings []store.LauncherRun) error {
+		if err := c.checkSiblingPRs(repo, number, siblings); err != nil {
+			return err
+		}
 		current, err := c.fetch(repo, number)
 		if err != nil {
 			return err
@@ -192,6 +197,45 @@ func (c cycle) enqueue(repo config.Repository, number int, base *string) (string
 		return "", c.existingRun(conflict, i)
 	}
 	return run.ID, err
+}
+
+// Admission and projection share the issue lock. Check published sibling PRs
+// before the final issue-state read, since a legacy PR may have just merged.
+func (c cycle) checkSiblingPRs(repo config.Repository, issue int, siblings []store.LauncherRun) error {
+	git := basesync.Runner{Environment: c.environment}
+	owner, _, _ := strings.Cut(repo.FullName, "/")
+	for _, sibling := range siblings {
+		if sibling.Status == "done" || sibling.Status == "cancelled" {
+			continue
+		}
+		result := c.gh.Run([]string{"api", "--method", "GET", "--paginate", "--slurp", "repos/" + repo.FullName + "/pulls",
+			"-f", "state=open", "-f", "head=" + owner + ":" + sibling.Branch, "-f", "per_page=100"})
+		var pages [][]struct {
+			Number int
+			Title  string
+			Body   string
+			Head   struct{ SHA string }
+			Base   struct{ SHA string }
+		}
+		if result.Code != 0 || json.Unmarshal([]byte(result.Out), &pages) != nil || len(pages) == 0 {
+			return fmt.Errorf("could not verify open PRs on %s before queuing another base", sibling.Branch)
+		}
+		for _, page := range pages {
+			for _, pr := range page {
+				if pr.Number <= 0 {
+					return fmt.Errorf("could not verify open PRs on %s before queuing another base", sibling.Branch)
+				}
+				if basesync.NonClosingIssueReferences(pr.Title, repo.FullName, issue) != pr.Title ||
+					basesync.NonClosingIssueReferences(pr.Body, repo.FullName, issue) != pr.Body {
+					return fmt.Errorf("PR #%d can close %s#%d; replace its closing reference with a non-closing reference before queuing another base", pr.Number, repo.FullName, issue)
+				}
+				if err := git.CheckPublishedIssueCommits(repo.MainCheckout(), pr.Head.SHA, pr.Base.SHA, repo.FullName, issue); err != nil {
+					return fmt.Errorf("cannot queue another base while PR #%d is open: %w", pr.Number, err)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (c cycle) existingRun(conflict *store.ExistingRunError, i *issue) error {

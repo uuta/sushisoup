@@ -413,7 +413,7 @@ func (_c *MockStore_EnqueuePlanning_Call) RunAndReturn(run func(context1 context
 }
 
 // EnqueueRun provides a mock function for the type MockStore
-func (_mock *MockStore) EnqueueRun(context1 context.Context, launcherRun store.LauncherRun, fns ...func(store.LauncherRun) error) (store.LauncherRun, error) {
+func (_mock *MockStore) EnqueueRun(context1 context.Context, launcherRun store.LauncherRun, fns ...func(store.LauncherRun, []store.LauncherRun) error) (store.LauncherRun, error) {
 	var tmpRet mock.Arguments
 	if len(fns) > 0 {
 		tmpRet = _mock.Called(context1, launcherRun, fns)
@@ -428,15 +428,15 @@ func (_mock *MockStore) EnqueueRun(context1 context.Context, launcherRun store.L
 
 	var r0 store.LauncherRun
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, store.LauncherRun, ...func(store.LauncherRun) error) (store.LauncherRun, error)); ok {
+	if returnFunc, ok := ret.Get(0).(func(context.Context, store.LauncherRun, ...func(store.LauncherRun, []store.LauncherRun) error) (store.LauncherRun, error)); ok {
 		return returnFunc(context1, launcherRun, fns...)
 	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, store.LauncherRun, ...func(store.LauncherRun) error) store.LauncherRun); ok {
+	if returnFunc, ok := ret.Get(0).(func(context.Context, store.LauncherRun, ...func(store.LauncherRun, []store.LauncherRun) error) store.LauncherRun); ok {
 		r0 = returnFunc(context1, launcherRun, fns...)
 	} else {
 		r0 = ret.Get(0).(store.LauncherRun)
 	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, store.LauncherRun, ...func(store.LauncherRun) error) error); ok {
+	if returnFunc, ok := ret.Get(1).(func(context.Context, store.LauncherRun, ...func(store.LauncherRun, []store.LauncherRun) error) error); ok {
 		r1 = returnFunc(context1, launcherRun, fns...)
 	} else {
 		r1 = ret.Error(1)
@@ -452,13 +452,13 @@ type MockStore_EnqueueRun_Call struct {
 // EnqueueRun is a helper method to define mock.On call
 //   - context1 context.Context
 //   - launcherRun store.LauncherRun
-//   - fns ...func(store.LauncherRun) error
+//   - fns ...func(store.LauncherRun, []store.LauncherRun) error
 func (_e *MockStore_Expecter) EnqueueRun(context1 any, launcherRun any, fns ...any) *MockStore_EnqueueRun_Call {
 	return &MockStore_EnqueueRun_Call{Call: _e.mock.On("EnqueueRun",
 		append([]any{context1, launcherRun}, fns...)...)}
 }
 
-func (_c *MockStore_EnqueueRun_Call) Run(run func(context1 context.Context, launcherRun store.LauncherRun, fns ...func(store.LauncherRun) error)) *MockStore_EnqueueRun_Call {
+func (_c *MockStore_EnqueueRun_Call) Run(run func(context1 context.Context, launcherRun store.LauncherRun, fns ...func(store.LauncherRun, []store.LauncherRun) error)) *MockStore_EnqueueRun_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -468,10 +468,10 @@ func (_c *MockStore_EnqueueRun_Call) Run(run func(context1 context.Context, laun
 		if args[1] != nil {
 			arg1 = args[1].(store.LauncherRun)
 		}
-		var arg2 []func(store.LauncherRun) error
-		var variadicArgs []func(store.LauncherRun) error
+		var arg2 []func(store.LauncherRun, []store.LauncherRun) error
+		var variadicArgs []func(store.LauncherRun, []store.LauncherRun) error
 		if len(args) > 2 {
-			variadicArgs = args[2].([]func(store.LauncherRun) error)
+			variadicArgs = args[2].([]func(store.LauncherRun, []store.LauncherRun) error)
 		}
 		arg2 = variadicArgs
 		run(
@@ -488,7 +488,7 @@ func (_c *MockStore_EnqueueRun_Call) Return(launcherRun1 store.LauncherRun, err 
 	return _c
 }
 
-func (_c *MockStore_EnqueueRun_Call) RunAndReturn(run func(context1 context.Context, launcherRun store.LauncherRun, fns ...func(store.LauncherRun) error) (store.LauncherRun, error)) *MockStore_EnqueueRun_Call {
+func (_c *MockStore_EnqueueRun_Call) RunAndReturn(run func(context1 context.Context, launcherRun store.LauncherRun, fns ...func(store.LauncherRun, []store.LauncherRun) error) (store.LauncherRun, error)) *MockStore_EnqueueRun_Call {
 	_c.Call.Return(run)
 	return _c
 }

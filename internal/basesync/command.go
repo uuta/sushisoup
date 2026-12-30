@@ -134,7 +134,7 @@ func (w *Runner) command(args []string, out, errout io.Writer, setup ...func() (
 				if strings.Contains(destination, "\n") || gh.RemoteRepository(destination) != selected.Repo {
 					return baseError("push destination does not match the assigned GitHub repository")
 				}
-				return w.CheckIssueCommits(*wt, base, *remote, head, selected.Repo, selected.Issue)
+				return w.CheckFollowupIssueCommits(*wt, base, *remote, *branch, head, selected.Repo, selected.Issue)
 			})
 		}
 		b, e = w.Push(*wt, base, *branch, *managed, *remote, checks...)

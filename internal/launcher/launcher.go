@@ -32,7 +32,7 @@ type Store interface {
 	ListActive(context.Context) ([]store.LauncherRun, error)
 	AcquireClaim(context.Context, store.LauncherRun) (store.LauncherRun, error)
 	ClaimReady(context.Context, store.LauncherRun, time.Time) (store.LauncherRun, error)
-	EnqueueRun(context.Context, store.LauncherRun, ...func(store.LauncherRun) error) (store.LauncherRun, error)
+	EnqueueRun(context.Context, store.LauncherRun, ...func(store.LauncherRun, []store.LauncherRun) error) (store.LauncherRun, error)
 	CanResumeRun(context.Context, string) (bool, error)
 	CancelClaim(context.Context, store.LauncherRun, string) error
 	RecordIssueSnapshot(context.Context, store.LauncherRun, store.IssueSnapshot) error

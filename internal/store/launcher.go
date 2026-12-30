@@ -218,12 +218,12 @@ func (s *Store) AcquireClaim(ctx context.Context, r LauncherRun) (LauncherRun, e
 	return s.createLauncherRun(ctx, r, nil)
 }
 
-func (s *Store) EnqueueRun(ctx context.Context, r LauncherRun, validate ...func(LauncherRun) error) (LauncherRun, error) {
+func (s *Store) EnqueueRun(ctx context.Context, r LauncherRun, validate ...func(LauncherRun, []LauncherRun) error) (LauncherRun, error) {
 	r.Status, r.LockedBy, r.Lease = "ready", nil, nil
 	return s.createLauncherRun(ctx, r, validate)
 }
 
-func (s *Store) createLauncherRun(ctx context.Context, r LauncherRun, validate []func(LauncherRun) error) (LauncherRun, error) {
+func (s *Store) createLauncherRun(ctx context.Context, r LauncherRun, validate []func(LauncherRun, []LauncherRun) error) (LauncherRun, error) {
 	tx, err := s.conn.Begin(ctx)
 	if err != nil {
 		return LauncherRun{}, err
@@ -264,7 +264,7 @@ func (s *Store) createLauncherRun(ctx context.Context, r LauncherRun, validate [
 		r.Window += suffix
 	}
 	for _, check := range validate {
-		if err = check(r); err != nil {
+		if err = check(r, runs); err != nil {
 			return LauncherRun{}, err
 		}
 	}

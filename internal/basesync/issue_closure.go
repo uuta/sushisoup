@@ -27,7 +27,7 @@ func NonClosingIssueReferences(text, repo string, issue int) string {
 
 // CheckIssueCommits scans the exact head that will be pushed or adopted.
 // Fetching the PR's own base works with a single-branch checkout.
-func (w *Runner) CheckIssueCommits(wt, base, remote, head, repo string, issue int) error {
+func (w *Runner) CheckIssueCommits(wt, base, remote, head, repo string, issue int, alreadyPublished ...string) error {
 	if !commitID.MatchString(head) {
 		return baseError("checking issue-closing references requires an exact commit SHA")
 	}
@@ -35,7 +35,36 @@ func (w *Runner) CheckIssueCommits(wt, base, remote, head, repo string, issue in
 	if err != nil {
 		return err
 	}
-	messages, err := w.ok(wt, "checking commit messages for issue-closing references", "log", "--format=%B%x00", head, "^"+ref.FetchedSHA, "--")
+	return w.checkIssueCommitRange(wt, head, repo, issue, append(alreadyPublished, ref.FetchedSHA)...)
+}
+
+// CheckPublishedIssueCommits reads the exact head and base reported by GitHub.
+// A managed checkout need not have tracking refs for either branch.
+func (w *Runner) CheckPublishedIssueCommits(wt, head, base, repo string, issue int) error {
+	if !commitID.MatchString(head) || !commitID.MatchString(base) {
+		return baseError("checking published issue-closing references requires exact commit SHAs")
+	}
+	if _, err := w.ok(wt, "fetching published PR commits", "fetch", "--no-write-fetch-head", "origin", "--", head, base); err != nil {
+		return err
+	}
+	return w.checkIssueCommitRange(wt, head, repo, issue, base)
+}
+
+// CheckFollowupIssueCommits checks what a push adds to an existing PR.
+func (w *Runner) CheckFollowupIssueCommits(wt, base, remote, branch, head, repo string, issue int) error {
+	published, err := w.fetchBase(wt, branch, remote, true)
+	if err != nil {
+		return err
+	}
+	return w.CheckIssueCommits(wt, base, remote, head, repo, issue, published.FetchedSHA)
+}
+
+func (w *Runner) checkIssueCommitRange(wt, head, repo string, issue int, exclude ...string) error {
+	args := []string{"log", "--format=%B%x00", head}
+	for _, sha := range exclude {
+		args = append(args, "^"+sha)
+	}
+	messages, err := w.ok(wt, "checking commit messages for issue-closing references", append(args, "--")...)
 	if err != nil {
 		return err
 	}
