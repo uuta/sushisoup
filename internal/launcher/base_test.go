@@ -9,11 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"github.com/uuta/sushisoup/internal/config"
 	"github.com/uuta/sushisoup/internal/gh"
+	"github.com/uuta/sushisoup/internal/runtimeenv"
 	"github.com/uuta/sushisoup/internal/store"
 )
 
@@ -221,14 +223,15 @@ func TestLauncherBaseRefusal(t *testing.T) {
 
 	for _, page := range []gh.Result{
 		{Code: 1, Out: "[[]]"},
-		{Out: "[[]]"},
-		{Out: `[[{"body":"unrelated"}],[{"body":"` + marker + `"}]]`},
+		{Out: `[[{"user":{"id":88},"body":"` + marker + `"},{"body":"` + marker + `"}]]`},
+		{Out: `[[{"body":"unrelated"}],[{"user":{"id":42},"body":"` + marker + `"}]]`},
 	} {
 		github.EXPECT().Run(listArgs(r.FullName)).Return(gh.Result{Out: "[" + listed + "]"}).Once()
 		github.EXPECT().Run(viewArgs(r.FullName, 1)).Return(gh.Result{Out: refused}).Once()
 		github.EXPECT().Run(readyEventArgs(r.FullName, 1)).Return(gh.Result{Out: "98\n101\n"}).Once()
+		github.EXPECT().Run([]string{"api", "user"}).Return(gh.Result{Out: `{"id":42}`}).Once()
 		github.EXPECT().Run(lookup).Return(page).Once()
-		if page.Code == 0 && page.Out == "[[]]" {
+		if page.Code == 0 && strings.Contains(page.Out, `"id":88`) {
 			github.EXPECT().Run(mock.MatchedBy(func(args []string) bool {
 				return len(args) == 6 && strings.Join(args[:5], " ") == "api --method POST "+endpoint+" -f" &&
 					strings.Contains(args[5], marker) && strings.Contains(args[5], "more than one") &&
@@ -245,7 +248,8 @@ func TestLauncherBaseRefusal(t *testing.T) {
 	github.EXPECT().Run(listArgs(r.FullName)).Return(gh.Result{Out: "[" + listed + "," + second + "]"}).Once()
 	github.EXPECT().Run(viewArgs(r.FullName, 1)).Return(gh.Result{Out: refused}).Once()
 	github.EXPECT().Run(readyEventArgs(r.FullName, 1)).Return(gh.Result{Out: "101\n"}).Once()
-	github.EXPECT().Run(lookup).Return(gh.Result{Out: `[[{"body":"` + marker + `"}]]`}).Once()
+	github.EXPECT().Run([]string{"api", "user"}).Return(gh.Result{Out: `{"id":42}`}).Once()
+	github.EXPECT().Run(lookup).Return(gh.Result{Out: `[[{"user":{"id":42},"body":"` + marker + `"}]]`}).Once()
 	github.EXPECT().Run(viewArgs(r.FullName, 2)).Return(gh.Result{Out: second}).Twice()
 	github.EXPECT().Run(readyEventArgs(r.FullName, 2)).Return(gh.Result{Out: "201\n"}).Once()
 	expectBaseClaim(t, db, 2, "main", "201", mainTip)
@@ -289,7 +293,8 @@ func TestLauncherNonDefaultBaseLeftovers(t *testing.T) {
 			c, github, db, log := baseCycle(t, r, true)
 			github.EXPECT().Run(viewArgs(r.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready", "base:release")}).Once()
 			github.EXPECT().Run(readyEventArgs(r.FullName, 1)).Return(gh.Result{Out: "101\n"}).Once()
-			github.EXPECT().Run([]string{"api", "--paginate", "--slurp", "repos/o/r/issues/1/comments?per_page=100"}).Return(gh.Result{Out: `[[{"body":"<!-- sushisoup:base-refusal ready-event=101 -->"}]]`}).Once()
+			github.EXPECT().Run([]string{"api", "user"}).Return(gh.Result{Out: `{"id":42}`}).Once()
+			github.EXPECT().Run([]string{"api", "--paginate", "--slurp", "repos/o/r/issues/1/comments?per_page=100"}).Return(gh.Result{Out: `[[{"user":{"id":42},"body":"<!-- sushisoup:base-refusal ready-event=101 -->"}]]`}).Once()
 			runBaseCycle(t, c, r)
 			require.Contains(t, log.String(), "a non-default base cannot reuse")
 			db.AssertNotCalled(t, "AcquireClaim", mock.Anything, mock.Anything)
@@ -303,6 +308,74 @@ func TestLauncherNonDefaultBaseLeftovers(t *testing.T) {
 			} else if leftover != "worktree" {
 				require.NoDirExists(t, wt)
 			}
+		})
+	}
+}
+
+func TestOriginProbeCancellation(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "git")
+	launcherFile(t, script, "#!/bin/sh\nexec /bin/sleep 3600\n")
+	require.NoError(t, os.Chmod(script, 0700))
+	ctx, cancel := context.WithTimeout(runtimeenv.IsolateCLI(t.Context()), 100*time.Millisecond)
+	defer cancel()
+	c := cycle{cli: ctx, environment: append(os.Environ(), "PATH="+dir)}
+	found, err := c.originHasHead(dir, "refs/heads/release")
+	require.False(t, found)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+func TestLauncherFirstAlternateClaimDoesNotAdoptConcurrentWork(t *testing.T) {
+	r := launcherRepo(t)
+	main := r.MainCheckout()
+	publishBranch(t, r, "release")
+	c, github, db, log := baseCycle(t, r, true)
+	response := gh.Result{Out: issueJSON("OPEN", "status:ready", "base:release")}
+	github.EXPECT().Run(viewArgs(r.FullName, 1)).Return(response).Twice()
+	github.EXPECT().Run(readyEventArgs(r.FullName, 1)).Return(gh.Result{Out: "101\n"}).Once()
+	db.EXPECT().AcquireClaim(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, p store.LauncherRun) (store.LauncherRun, error) {
+		require.Equal(t, "release", p.Parent)
+		launcherGit(t, main, "worktree", "add", "-b", "feat/1", r.Worktree(1), "main")
+		launcherFile(t, filepath.Join(r.Worktree(1), "keep"), "concurrent work")
+		return p, nil
+	}).Once()
+	db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
+	db.EXPECT().CancelClaim(mock.Anything, mock.Anything, "workspace_preparation_failed").Return(nil).Once()
+	code, err := c.once([]config.Repository{r}, nil, 0)
+	require.NoError(t, err)
+	require.Equal(t, 2, code, log.String())
+	require.Contains(t, log.String(), "feature work appeared after the claim")
+	require.Equal(t, launcherGit(t, main, "rev-parse", "main"), launcherGit(t, r.Worktree(1), "rev-parse", "HEAD"))
+	require.FileExists(t, filepath.Join(r.Worktree(1), "keep"))
+}
+
+func TestLauncherAlternateBaseTrackingCollision(t *testing.T) {
+	for _, tt := range []struct{ parent, stale string }{
+		{"release/next", "release"},
+		{"release", "release/old"},
+	} {
+		t.Run(tt.parent, func(t *testing.T) {
+			r := launcherRepo(t)
+			main := r.MainCheckout()
+			tip := publishBranch(t, r, tt.parent)
+			mainTip := launcherGit(t, main, "rev-parse", "HEAD")
+			launcherGit(t, main, "update-ref", "-d", "refs/remotes/origin/"+tt.parent)
+			launcherGit(t, main, "update-ref", "refs/remotes/origin/"+tt.stale, mainTip)
+			c, github, db, _ := baseCycle(t, r, true)
+			github.EXPECT().Run(viewArgs(r.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready", "base:"+tt.parent)}).Twice()
+			github.EXPECT().Run(readyEventArgs(r.FullName, 1)).Return(gh.Result{Out: "101\n"}).Once()
+			expectBaseClaim(t, db, 1, tt.parent, "101", tip)
+			runBaseCycle(t, c, r)
+			wt := r.Worktree(1)
+			require.Equal(t, tip, launcherGit(t, wt, "rev-parse", "HEAD"))
+			require.Equal(t, mainTip, launcherGit(t, main, "rev-parse", "refs/remotes/origin/"+tt.stale))
+			require.Empty(t, launcherGit(t, main, "for-each-ref", "refs/sushisoup-fetch"))
+
+			launcherGit(t, wt, "commit", "--allow-empty", "-qm", "feature work")
+			result := c.planningBase(wt, tt.parent, r.DefaultBranch)
+			require.Zero(t, result.Code, result.Err)
+			require.Equal(t, tip, strings.TrimSpace(result.Out))
+			require.Equal(t, mainTip, launcherGit(t, main, "rev-parse", "refs/remotes/origin/"+tt.stale))
 		})
 	}
 }

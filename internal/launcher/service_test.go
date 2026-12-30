@@ -275,6 +275,7 @@ func TestLauncherPlanning(t *testing.T) {
 				repos[1].FullName = "o/other"
 			}
 			launcherFile(t, path, fmt.Sprintf(`{"max_active_runs":%d}`, cap))
+			var calls []*mock.Call
 			if direct && c.o.repo != "disabled" && c.o.repo != "" {
 				response := gh.Result{Out: issueJSON("OPEN")}
 				if name == "launcher-direct-capacity" {
@@ -315,29 +316,29 @@ func TestLauncherPlanning(t *testing.T) {
 							response.Out = "[" + issueJSON("OPEN", "status:ready", "status:blocked") + "," + strings.Replace(issueJSON("OPEN", "status:ready", "status:in-progress"), `"number":1`, `"number":2`, 1) + "," + strings.Replace(issueJSON("OPEN", "status:ready"), `"number":1`, `"number":3`, 1) + "," + strings.Replace(issueJSON("OPEN", "observation"), `"number":1`, `"number":4`, 1) + "]"
 						}
 					}
-					github.EXPECT().Run(listArgs(r.FullName)).Return(response).Once()
+					calls = append(calls, github.EXPECT().Run(listArgs(r.FullName)).Return(response).Once())
 					if r.FullName == "o/r" && len(known) > 0 && known[0].Status == "ready" {
-						github.EXPECT().Run(viewArgs("o/r", 1)).Return(gh.Result{Out: issueJSON("OPEN")}).Once()
+						calls = append(calls, github.EXPECT().Run(viewArgs("o/r", 1)).Return(gh.Result{Out: issueJSON("OPEN")}).Once())
 					}
-					if len(known) == 0 && slices.Contains(planned, r.FullName) {
-						github.EXPECT().Run(viewArgs(r.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready")}).Once()
+					if !slices.Contains(planned, r.FullName) {
+						continue
+					}
+					if len(known) == 0 {
+						calls = append(calls, github.EXPECT().Run(viewArgs(r.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready")}).Once())
+					}
+					sameRepo := mock.MatchedBy(func(p store.LauncherRun) bool { return p.Repo == r.FullName && p.Issue == 1 })
+					if name == "launcher-failure-isolation" && r.FullName == "o/other" {
+						p, e := store.NewClaim(r.FullName, 1, "main", "other", c.id, time.Now())
+						require.NoError(t, e)
+						n := 23
+						p.PR = &n
+						calls = append(calls, db.EXPECT().AcquireClaim(mock.Anything, sameRepo).Return(p, nil).Once())
+						calls = append(calls, github.EXPECT().Run(viewArgs(r.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready")}).Once())
+						db.EXPECT().RecordIssueSnapshot(mock.Anything, p, mock.Anything).Return(nil).Once()
+					} else {
+						calls = append(calls, db.EXPECT().AcquireClaim(mock.Anything, sameRepo).Return(store.LauncherRun{}, errors.New("claim refused")).Once())
 					}
 				}
-			}
-			calls := append([]*mock.Call{}, github.ExpectedCalls...)
-			for _, repo := range planned {
-				if name == "launcher-failure-isolation" && repo == "o/other" {
-					p, e := store.NewClaim(repo, 1, "main", "other", c.id, time.Now())
-					require.NoError(t, e)
-					n := 23
-					p.PR = &n
-					calls = append(calls, db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(r store.LauncherRun) bool { return r.Repo == repo })).Return(p, nil).Once())
-					calls = append(calls, github.EXPECT().Run(viewArgs(repo, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready")}).Once())
-					db.EXPECT().RecordIssueSnapshot(mock.Anything, p, mock.Anything).Return(nil).Once()
-					continue
-				}
-				call := db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(r store.LauncherRun) bool { return r.Repo == repo && r.Issue == 1 })).Return(store.LauncherRun{}, errors.New("claim refused")).Once()
-				calls = append(calls, call)
 			}
 			mock.InOrder(calls...)
 			code, e := c.once(repos, known, active)
@@ -716,7 +717,7 @@ func TestLauncherDBReadyRecoveryWithoutTimeline(t *testing.T) {
 					c.o.path = filepath.Join(r.WorkspaceRoot, "config.json")
 					launcherFile(t, c.o.path, `{"max_active_runs":1}`)
 					tip := publishBranch(t, r, "release")
-					_, err := worktree.PrepareContext(context.Background(), r, 1, "release", false, &log, nil)
+					_, err := worktree.PrepareContext(context.Background(), r, 1, "release", false, false, &log, nil)
 					require.NoError(t, err)
 					launcherGit(t, r.Worktree(1), "commit", "--allow-empty", "-qm", "existing work")
 					head := launcherGit(t, r.Worktree(1), "rev-parse", "HEAD")

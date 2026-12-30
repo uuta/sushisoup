@@ -453,10 +453,11 @@ func (c cycle) once(repos []config.Repository, known []store.LauncherRun, active
 		return 0, e
 	}
 	capacity := cap - active
-	plan := []issue{}
+	var selected []string
+	result := 0
 	if capacity > 0 {
 		for _, r := range repos {
-			if len(plan) >= capacity {
+			if len(selected) >= capacity {
 				break
 			}
 			if !r.Enabled || !matches(r, c.o.repo) {
@@ -500,6 +501,7 @@ func (c cycle) once(repos []config.Repository, known []store.LauncherRun, active
 				}
 				run, exists := byKey[i.ref()]
 				i.Parent = run.Parent
+				i.ConsumedReadyEvent, _ = run.Metadata["ready_label_event"].(string)
 				if !exists {
 					fresh, e := c.fetch(r, i.Number)
 					if e != nil {
@@ -511,17 +513,21 @@ func (c cycle) once(repos []config.Repository, known []store.LauncherRun, active
 						continue
 					}
 				}
-				plan = append(plan, i)
+				selected = append(selected, i.ref())
+				rc, err := c.dispatch(i, exists)
+				switch {
+				case err != nil:
+					c.log("ERROR: dispatch failed unexpectedly for %s: %T: %v", i.ref(), err, err)
+					result = 2
+				case rc != 0:
+					result = rc
+				}
 				break
 			}
 		}
 	}
 	if c.o.dry {
-		refs := []string{}
-		for _, i := range plan {
-			refs = append(refs, i.ref())
-		}
-		text := strings.Join(refs, ", ")
+		text := strings.Join(selected, ", ")
 		if text == "" {
 			text = "(none)"
 		}
@@ -531,23 +537,9 @@ func (c cycle) once(repos []config.Repository, known []store.LauncherRun, active
 		c.log("Capacity exhausted (max_active_runs=%d, active=%d); no new claims this cycle.", cap, active)
 		return 0, nil
 	}
-	if len(plan) == 0 {
+	if len(selected) == 0 {
 		c.log("No status:ready issue found.")
 		return 0, nil
-	}
-	result := 0
-	for _, i := range plan {
-		run, exists := byKey[i.ref()]
-		i.ConsumedReadyEvent, _ = run.Metadata["ready_label_event"].(string)
-		rc, e := c.dispatch(i, exists && run.Status == "ready")
-		if e != nil {
-			c.log("ERROR: dispatch failed unexpectedly for %s: %T: %v", i.ref(), e, e)
-			result = 2
-			continue
-		}
-		if rc != 0 {
-			result = rc
-		}
 	}
 	return result, nil
 }
@@ -769,7 +761,8 @@ func (c cycle) dispatch(i issue, dbReady bool) (int, error) {
 			return 0, c.cancel(run, "github_reverification_failed")
 		}
 	}
-	tree, e := worktree.PrepareContext(c.commandContext(), i.Repo, i.Number, run.Parent, c.o.dry, c.w, c.environment)
+	createOnly := !dbReady && run.Parent != i.Repo.DefaultBranch
+	prepared, e := worktree.PrepareContext(c.commandContext(), i.Repo, i.Number, run.Parent, createOnly, c.o.dry, c.w, c.environment)
 	if e != nil {
 		c.log("ERROR: workspace preparation failed for %s: %T: %v\n       Aborting dispatch before GitHub label mutation and terminal work.", i.ref(), e, e)
 		return 2, c.cancel(run, "workspace_preparation_failed")
@@ -778,6 +771,7 @@ func (c cycle) dispatch(i issue, dbReady bool) (int, error) {
 		c.legacy(i)
 		return 2, nil
 	}
+	tree := prepared.Path
 	if !c.o.dry && run.PR == nil {
 		c.warnTmpIgnore(run, tree)
 	}
@@ -785,9 +779,14 @@ func (c cycle) dispatch(i issue, dbReady bool) (int, error) {
 		c.log("OK: resumed PR #%d for %s; the PR watcher owns review/CI recovery", *run.PR, i.ref())
 		return 0, nil
 	}
-	head := worktree.RunGitContext(c.commandContext(), c.environment, tree, "merge-base", "refs/remotes/origin/"+run.Parent, "HEAD")
-	base := strings.TrimSpace(head.Out)
-	if head.Code != 0 || !regexp.MustCompile("^[0-9a-f]{40,64}$").MatchString(base) {
+	base := prepared.BaseSHA
+	if base == "" {
+		result := c.planningBase(tree, run.Parent, i.Repo.DefaultBranch)
+		if result.Code == 0 {
+			base = strings.TrimSpace(result.Out)
+		}
+	}
+	if !objectID.MatchString(base) {
 		if e := c.cancel(run, "starting_head_unavailable"); e != nil {
 			return 0, e
 		}
@@ -812,6 +811,22 @@ func (c cycle) dispatch(i issue, dbReady bool) (int, error) {
 	}
 	c.log("OK: queued finite planning for %s; no persistent PM pane was created", i.ref())
 	return 0, nil
+}
+
+func (c cycle) planningBase(tree, parent, defaultBranch string) gh.Result {
+	git := func(args ...string) gh.Result {
+		return worktree.RunGitContext(c.commandContext(), c.environment, tree, args...)
+	}
+	ref := "refs/remotes/origin/" + parent
+	if parent != defaultBranch && !c.o.dry && git("show-ref", "--verify", "--quiet", ref).Code != 0 {
+		// A previous first claim may have fetched around a stale tracking ref.
+		result := git("fetch", "--no-tags", "--refmap=", "origin", "refs/heads/"+parent)
+		if result.Code != 0 {
+			return result
+		}
+		ref = "FETCH_HEAD"
+	}
+	return git("merge-base", ref, "HEAD")
 }
 
 const requiredOutcome = "Supplement only what is not written in the Issue; do not rewrite Issue content. No supplement is needed when the Issue is complete. Otherwise provide supplements, or a specific human-attention reason for an unresolved product or permission question. Successful work must submit a typed candidate for the pinned assignment and must not choose or start a reviewer."

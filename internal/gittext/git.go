@@ -79,3 +79,15 @@ func headContext(ctx context.Context, program string, environment []string, work
 	head, err := textContext(ctx, program, environment, worktree, "rev-parse", "--verify", "HEAD")
 	return pytext.Strip(head), err
 }
+
+// TrackingRefConflict checks a for-each-ref listing of names and symbolic
+// targets separated by tabs for refs that would obstruct or redirect a write.
+func TrackingRefConflict(ref, refs string) bool {
+	for line := range strings.SplitSeq(refs, "\n") {
+		name, symbolic, _ := strings.Cut(line, "\t")
+		if strings.HasPrefix(ref, name+"/") || strings.HasPrefix(name, ref+"/") || (name == ref && symbolic != "") {
+			return true
+		}
+	}
+	return false
+}

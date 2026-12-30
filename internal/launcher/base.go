@@ -1,11 +1,13 @@
 package launcher
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/uuta/sushisoup/internal/worktree"
@@ -110,8 +112,15 @@ func (c cycle) checkBase(i issue, base string) (refusal, retry error) {
 
 var objectID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
+const originProbeTimeout = 20 * time.Second
+
 func (c cycle) originHasHead(main, ref string) (bool, error) {
-	result := worktree.RunGitContext(c.commandContext(), c.environment, main, "ls-remote", "--exit-code", "--heads", "origin", ref)
+	ctx, cancel := context.WithTimeout(c.commandContext(), originProbeTimeout)
+	defer cancel()
+	result := worktree.RunGitContext(ctx, c.environment, main, "ls-remote", "--exit-code", "--heads", "origin", ref)
+	if ctx.Err() != nil {
+		return false, fmt.Errorf("git ls-remote for %s: %w", ref, ctx.Err())
+	}
 	output := strings.TrimSuffix(result.Out, "\n")
 	if result.Code == 2 && output == "" && result.Err == "" {
 		return false, nil
@@ -143,10 +152,20 @@ func (c cycle) reportBaseRefusal(i issue, reason error) {
 	if c.o.dry {
 		return
 	}
+	type githubUser struct{ ID int64 }
+	var actor githubUser
+	identity := c.gh.Run([]string{"api", "user"})
+	if identity.Code != 0 || json.Unmarshal([]byte(identity.Out), &actor) != nil || actor.ID <= 0 {
+		c.log("WARN: could not identify the GitHub actor for base refusal comments on %s", i.ref())
+		return
+	}
 	marker := "<!-- sushisoup:base-refusal ready-event=" + i.ReadyEvent + " -->"
 	endpoint := fmt.Sprintf("repos/%s/issues/%d/comments", i.Repo.FullName, i.Number)
 	result := c.gh.Run([]string{"api", "--paginate", "--slurp", endpoint + "?per_page=100"})
-	var pages [][]struct{ Body *string }
+	var pages [][]struct {
+		Body *string
+		User githubUser
+	}
 	if result.Code != 0 || json.Unmarshal([]byte(result.Out), &pages) != nil || len(pages) == 0 {
 		c.log("WARN: could not look up base refusal comments for %s", i.ref())
 		return
@@ -161,7 +180,7 @@ func (c cycle) reportBaseRefusal(i issue, reason error) {
 				c.log("WARN: invalid base refusal comment for %s", i.ref())
 				return
 			}
-			if strings.Contains(*comment.Body, marker) {
+			if comment.User.ID == actor.ID && strings.Contains(*comment.Body, marker) {
 				return
 			}
 		}
