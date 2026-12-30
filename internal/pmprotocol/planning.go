@@ -116,6 +116,9 @@ const proofSourceFile = `[^[:space:]\x60]+\.(?:go|rs|py|js|jsx|ts|tsx|java|swift
 
 var inspectionCommand = regexp.MustCompile(proofCommandStart + `(?:rg|grep|cat|sed|awk|` + proofGitCommand + `(?:show|grep))\b`)
 var diffCommand = regexp.MustCompile(proofCommandStart + proofGitCommand + `diff\b`)
+var diffArgument = regexp.MustCompile(`(?:` + quotedCommandArg.String() + `|[^[:space:]'"\\])+`)
+var patchOption = regexp.MustCompile(`^-(?:[abDsRwWz]*[puU]|-unified(?:=|$))`)
+var proofCookieHeader = regexp.MustCompile(`(?i)\b(cookie["']?[ \t]*:[ \t]*)[^\r\n]+`)
 var exitAssertion = regexp.MustCompile(`(?i)\b(?:exit(?:s|ed)?|return code)\b`)
 var sourceInspection = regexp.MustCompile(`(?i)^(?:(?:assert|verify|check) (?:only )?(?:that )?)?(?:` +
 	`(?:grep|inspect|read|check|scan|search|open) (?:the )?(?:source(?:[- ](?:code|text|files?|content))?|AST|implementation code|(?:implementation|(?:git )?diff) (?:text|contents?)|file contents?)\b|` +
@@ -139,15 +142,23 @@ func sourceOnlyProof(procedure, expected string) bool {
 	// A patch or a plain diff still exposes source text.
 	args, _, _ := strings.Cut(procedure[diff[1]:], "`")
 	treeCheck := false
-	for _, arg := range strings.Fields(args) {
-		switch arg {
-		case "--", "&&", "||", ";", "|":
+	for _, word := range diffArgument.FindAllString(args, -1) {
+		// Git receives the word without shell quotes, including a quoted --.
+		// Shell operators only end the scan when they appear unquoted.
+		arg := quotedCommandArg.ReplaceAllStringFunc(word, func(fragment string) string {
+			if fragment[0] == '\\' {
+				return fragment[1:]
+			}
+			return fragment[1 : len(fragment)-1]
+		})
+		switch {
+		case arg == "--", word == "&&", word == "||", word == ";", word == "|":
 			return !treeCheck
-		case "-p", "-u", "--patch", "--patch-with-stat", "--patch-with-raw":
+		case patchOption.MatchString(arg), arg == "--patch", arg == "--patch-with-stat", arg == "--patch-with-raw", arg == "--binary":
 			return true
-		case "--check", "--name-status", "--stat", "--raw", "--summary", "--name-only", "--numstat", "--shortstat":
+		case slices.Contains([]string{"--check", "--name-status", "--stat", "--raw", "--summary", "--name-only", "--numstat", "--shortstat"}, arg):
 			treeCheck = true
-		case "--exit-code":
+		case arg == "--exit-code":
 			treeCheck = treeCheck || exitAssertion.MatchString(expected)
 		}
 	}
@@ -208,7 +219,8 @@ func validateProofMatrix(instructions string) error {
 func proofMatrixError(rule, surface string) error {
 	message := "Proof Matrix " + rule
 	if surface != "" {
-		label := []rune(redact.Credentials(surface))
+		safe := proofCookieHeader.ReplaceAllString(surface, "${1}[REDACTED]")
+		label := []rune(redact.Credentials(safe))
 		message += " for surface " + strconv.Quote(string(label[:min(len(label), 200)]))
 	}
 	return planningError(message)

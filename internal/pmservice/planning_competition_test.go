@@ -125,20 +125,28 @@ func TestPlanningCompetition(t *testing.T) {
 
 func testPlanningSynthesisCorrection(t *testing.T) {
 	const credential = "ghp_111111111111111111111111"
+	const oauthFixture = "fixture-opaque-oauth-value"
+	const sessionFixture = "fixture-opaque-session-value"
 	const marker = "PRIVATE-ANSWER-TEXT"
 	surface := "API\n" + strings.Repeat("界", 181) + " " + credential + " " + strings.Repeat("z", 30)
 	redactedLabel := "API\n" + strings.Repeat("界", 181) + " [REDACTED] zzz"
-	sourceReason := "Proof Matrix only source inspection for surface " + strconv.Quote(redactedLabel)
+	reasonForSurface := func(label string) string {
+		return "Proof Matrix only source inspection for surface " + strconv.Quote(label)
+	}
+	sourceReason := reasonForSurface(redactedLabel)
 	const actionReason = "planning synthesis action must be handoff_engineer or human_attention"
 	const jsonReason = "planning synthesis must return one valid JSON result matching the schema"
 	for _, tc := range []struct {
-		name, reason string
-		refusal      reviewprotocol.Code
-		uncertain    bool
-		correct      bool
-		final        reviewprotocol.Code
+		name, reason, surface string
+		refusal               reviewprotocol.Code
+		uncertain             bool
+		correct               bool
+		final                 reviewprotocol.Code
 	}{
 		{name: "source only", reason: sourceReason, correct: true},
+		{name: "opaque OAuth secret", surface: `API {"clientSecret":"` + oauthFixture + `"}`, reason: reasonForSurface(`API {"clientSecret":"[REDACTED]"}`), correct: true},
+		{name: "opaque Cookie header", surface: "API Cookie: custom=" + sessionFixture + "; sid=" + oauthFixture, reason: reasonForSurface("API Cookie: [REDACTED]"), correct: true},
+		{name: "opaque session assignment", surface: "API sessionid=" + sessionFixture, reason: reasonForSurface("API sessionid=[REDACTED]"), correct: true},
 		{name: "invalid action", reason: actionReason, correct: true},
 		{name: "malformed JSON", reason: jsonReason, correct: true},
 		{name: "pre-start retry execution", reason: sourceReason, correct: true},
@@ -173,7 +181,11 @@ func testPlanningSynthesisCorrection(t *testing.T) {
 				return result
 			}
 			valid := handoff("API", "http GET / => status is 200")
-			rejected := handoff(surface, "git grep "+marker+" => prints the matching line")
+			label := tc.surface
+			if label == "" {
+				label = surface
+			}
+			rejected := handoff(label, "git grep "+marker+" => prints the matching line")
 			if tc.name == "invalid action" {
 				rejected.Set("action", marker)
 			}
@@ -249,7 +261,9 @@ func testPlanningSynthesisCorrection(t *testing.T) {
 					require.Equal(t, firstSynthesis.Prompt, strings.Replace(o.Prompt, "\n\nThe previous planning synthesis was rejected. Correct this rule and return a new result: "+tc.reason, "", 1))
 					require.Contains(t, log.String(), tc.reason)
 					require.NotContains(t, o.Prompt, marker)
-					require.NotContains(t, o.Prompt, credential)
+					for _, secret := range []string{credential, oauthFixture, sessionFixture} {
+						require.NotContains(t, o.Prompt, secret)
+					}
 					if tc.final != "" {
 						require.EqualError(t, o.Validate(rejected), tc.reason)
 						return nil, &reviewprotocol.Error{Code: string(tc.final)}
@@ -280,7 +294,9 @@ func testPlanningSynthesisCorrection(t *testing.T) {
 			require.Equal(t, wantLogs, strings.Count(log.String(), " rejected: "))
 			require.Equal(t, wantLogs, strings.Count(log.String(), " rejected: "+tc.reason+"\n"))
 			require.NotContains(t, log.String(), marker)
-			require.NotContains(t, log.String(), credential)
+			for _, secret := range []string{credential, oauthFixture, sessionFixture} {
+				require.NotContains(t, log.String(), secret)
+			}
 		})
 	}
 }

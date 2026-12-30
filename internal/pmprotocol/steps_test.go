@@ -844,13 +844,19 @@ func TestPlanningSynthesisProofMatrix(t *testing.T) {
 			validate(t, true, proofRow("tree", "git diff "+flag+" <base> HEAD => only canary-external.sh is listed"))
 		})
 	}
-	for _, patch := range []string{"-p", "-u", "--patch", "--patch-with-stat", "--patch-with-raw"} {
+	for _, patch := range []string{"-p", "-u", "--patch", "--patch-with-stat", "--patch-with-raw", "'-p'", `"--patch"`, `--pa'tch'`, "-U0", "-U", "--unified=0", "--unified", "-wp", "--binary"} {
 		t.Run(patch, func(t *testing.T) {
 			for _, flags := range []string{"--raw " + patch, patch + " --raw"} {
 				validate(t, false, proofRow("tree", "Run `git diff "+flags+" --no-abbrev <base> HEAD` => exactly one entry reports status A and a mode change from 000000 to 100755 for canary-external.sh"))
 			}
 		})
 	}
+	t.Run("quoted argument boundaries", func(t *testing.T) {
+		validate(t, true, proofRow("tree", `git diff "--raw" base HEAD => raw output shows status A`))
+		validate(t, true, proofRow("tree", `git diff --raw base HEAD "--" '-p' => raw output shows status A`))
+		validate(t, true, proofRow("tree", `git diff --raw base HEAD "directory -p file" => raw output shows status A`))
+		validate(t, true, proofRow("tree", `git diff --raw -Supload base HEAD => raw output shows status A`))
+	})
 	behavior := proofRow("planning", "Read CLI run evidence => planning_events contains one competition event")
 	supplement := "git grep -n challenger_policy -- internal/store/launcher.go => a matching line is printed"
 	t.Run("supplemental inspection", func(t *testing.T) {
