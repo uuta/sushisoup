@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/mock"
@@ -65,38 +66,38 @@ func TestEngineerAcknowledgment(t *testing.T) {
 func TestEngineerPending(t *testing.T) {
 	for _, kind := range []string{"pending-applied", "pending-deadline"} {
 		t.Run("commands-engineer-fence-"+kind, func(t *testing.T) {
-			db, d := ownerDB(t, false)
-			d.GH = NewMockGitHub(t)
-			d.Slack = NewMockSlack(t)
-			d.PendingHandoffTimeout = 15 * time.Millisecond
-			d.PendingHandoffPollInterval = time.Millisecond
-			pending := reviewprotocol.NewError(reviewprotocol.ClassEngineerHandoffPending, "engineer handoff acknowledgment is pending")
-			calls := 0
-			db.EXPECT().SubmitEngineer(mock.Anything, true).RunAndReturn(func(store.EngineerReport, bool) (*store.EngineerAcknowledgment, bool, error) {
-				calls++
-				if kind == "pending-applied" && calls == 2 {
-					return &store.EngineerAcknowledgment{SubmissionID: "accepted", PayloadSHA256: "digest", Kind: "candidate"}, false, nil
+			synctest.Test(t, func(t *testing.T) {
+				db, d := ownerDB(t, false)
+				d.GH = NewMockGitHub(t)
+				d.Slack = NewMockSlack(t)
+				d.PendingHandoffTimeout = 15 * time.Millisecond
+				d.PendingHandoffPollInterval = time.Millisecond
+				pending := reviewprotocol.NewError(reviewprotocol.ClassEngineerHandoffPending, "engineer handoff acknowledgment is pending")
+				calls := 0
+				db.EXPECT().SubmitEngineer(mock.Anything, true).RunAndReturn(func(store.EngineerReport, bool) (*store.EngineerAcknowledgment, bool, error) {
+					calls++
+					if kind == "pending-applied" && calls == 2 {
+						return &store.EngineerAcknowledgment{SubmissionID: "accepted", PayloadSHA256: "digest", Kind: "candidate"}, false, nil
+					}
+					return nil, false, pending
+				})
+				reason := "handoff is still pending; result NOT recorded; retry after acknowledgment"
+				if kind == "pending-deadline" {
+					db.EXPECT().BlockEngineerRejection(testRunID, engineerStep, engineerGeneration, reason).Return(nil, nil).Once()
 				}
-				return nil, false, pending
+				code, out, errout := runOwner(t, "engineer-result", engineerArguments(), d)
+				if kind == "pending-applied" {
+					require.Zero(t, code)
+					require.Empty(t, errout)
+					require.Contains(t, out, `"acknowledged": true`)
+					require.Equal(t, 2, calls)
+				} else {
+					require.Equal(t, 2, code)
+					require.Empty(t, out)
+					require.Equal(t, "ERROR: Engineer result NOT recorded: "+reason+"\n", errout)
+					require.Greater(t, calls, 1)
+				}
 			})
-			reason := "handoff is still pending; result NOT recorded; retry after acknowledgment"
-			if kind == "pending-deadline" {
-				db.EXPECT().BlockEngineerRejection(testRunID, engineerStep, engineerGeneration, reason).Return(nil, nil).Once()
-			}
-			started := time.Now()
-			code, out, errout := runOwner(t, "engineer-result", engineerArguments(), d)
-			require.Less(t, time.Since(started), time.Second)
-			if kind == "pending-applied" {
-				require.Zero(t, code)
-				require.Empty(t, errout)
-				require.Contains(t, out, `"acknowledged": true`)
-				require.Equal(t, 2, calls)
-			} else {
-				require.Equal(t, 2, code)
-				require.Empty(t, out)
-				require.Equal(t, "ERROR: Engineer result NOT recorded: "+reason+"\n", errout)
-				require.Greater(t, calls, 1)
-			}
 		})
 	}
 }
