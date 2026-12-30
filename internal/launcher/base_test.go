@@ -444,6 +444,19 @@ func TestBaseRefusalNoticeAcrossCycles(t *testing.T) {
 	require.NoDirExists(t, repo.Worktree(1))
 
 	c.o.dry = false
+	for _, diagnostic := range []string{"GitHub issue read failed", "issue labels truncated"} {
+		t.Run("retry after "+diagnostic, func(t *testing.T) {
+			log.Reset()
+			github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Code: 1, Err: diagnostic}).Once()
+			code, err := c.once([]config.Repository{repo}, nil, 0)
+			require.NoError(t, err)
+			require.Equal(t, 2, code)
+			require.Contains(t, log.String(), "pre-claim issue read failed")
+			require.Contains(t, log.String(), diagnostic)
+			require.NotContains(t, log.String(), "REFUSED:")
+			require.NoDirExists(t, repo.Worktree(1))
+		})
+	}
 	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready", "base:release")}).Twice()
 	github.EXPECT().Run(readyEventArgs(repo.FullName, 1)).Return(gh.Result{Out: "101\n"}).Once()
 	db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(run store.LauncherRun) bool {
