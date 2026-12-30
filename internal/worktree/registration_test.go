@@ -16,7 +16,7 @@ func TestCancellationPathBindsCheckoutOnDisk(t *testing.T) {
 	repo := config.Repository{WorkspaceRoot: root, DefaultBranch: "main"}
 	main := repo.MainCheckout()
 	tree := repo.Worktree(1)
-	path, err := CancellationPath(repo, "1", "feat/1", "", nil)
+	path, err := CancellationPath(repo, "1", "feat/1", tree, nil)
 	require.NoError(t, err)
 	require.Empty(t, path, "the repository and worktree may both be unprepared")
 
@@ -30,11 +30,14 @@ func TestCancellationPathBindsCheckoutOnDisk(t *testing.T) {
 	git(main, "init", "-b", "main")
 	git(main, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "initial")
 
-	path, err = CancellationPath(repo, "1", "feat/1", "", nil)
+	path, err = CancellationPath(repo, "1", "feat/1", tree, nil)
 	require.NoError(t, err)
 	require.Empty(t, path, "no worktree has been created")
 
 	git(main, "worktree", "add", "-b", "feat/1", tree)
+	path, err = CancellationPath(repo, "1", "feat/1", "", nil)
+	require.ErrorContains(t, err, "no worktree path was recorded")
+	require.Empty(t, path, "a valid checkout is not by itself a run binding")
 	admin := git(tree, "rev-parse", "--absolute-git-dir")
 	common := git(tree, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	path, err = CancellationPath(repo, "1", "feat/1", tree, nil)

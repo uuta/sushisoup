@@ -115,7 +115,7 @@ func PrepareContext(ctx context.Context, repo config.Repository, number int, bas
 
 func PrepareRunContext(ctx context.Context, repo config.Repository, number int, base, branch, basename string, reuse, dry bool, w io.Writer, environment []string) (string, error) {
 	main := repo.MainCheckout()
-	wt := strings.TrimRight(repo.WorkspaceRoot, "/") + "/.worktrees/" + basename
+	wt := repo.RunWorktree(basename)
 	ref := fmt.Sprintf("%s#%d", repo.FullName, number)
 	if dry {
 		fmt.Fprintf(w, "DRY: would prepare worktree %s on branch %s for %s (base origin/%s)\n", wt, branch, ref, base)

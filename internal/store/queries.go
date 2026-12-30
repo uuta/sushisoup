@@ -7,15 +7,28 @@ const getSQL = `
             WHERE run_id = @run_id
         `
 
-// A manual cancellation holds projection for the cancelled run and for
-// siblings still at their cancellation-time state. A sibling's independent
-// change can project immediately and re-enable its normal periodic repair.
+// Cancellation snapshots projection inputs and the reconciliation receipt.
+// Compare the receipt by value only. The worker and database clocks need
+// not agree for a sibling's state or unapplied attention to stay eligible.
 const projectionStateSQL = `jsonb_build_array(r.status, r.pr_number, r.metadata->>'orchestration_generation',
     r.metadata #> ARRAY['` + ProjectionKey + `','attention'])`
 
+const projectionReceiptSQL = `r.metadata #>> ARRAY['` + ProjectionKey + `','last_reconciled_at']`
+
+const projectionAttentionDirtySQL = `
+    NULLIF(r.metadata #> ARRAY['` + ProjectionKey + `','last_reconciled_attention'], 'null'::jsonb)
+      IS DISTINCT FROM NULLIF(r.metadata #> ARRAY['` + ProjectionKey + `','attention'], 'null'::jsonb)`
+
+const projectionDirtySQL = `(
+    r.metadata #>> ARRAY['` + ProjectionKey + `','last_reconciled_status'] IS DISTINCT FROM r.status
+    OR r.metadata #>> ARRAY['` + ProjectionKey + `','last_reconciled_generation']
+        IS DISTINCT FROM r.metadata->>'orchestration_generation'
+    OR ` + projectionAttentionDirtySQL + `
+)`
+
 const manualCancellationJoin = `
     LEFT JOIN LATERAL (
-      SELECT event.agent_run_id, event.payload->'projection_siblings' AS siblings, event.recorded_at
+      SELECT event.agent_run_id, event.payload->'projection_siblings'->(r.run_id::text) AS sibling
       FROM agent_runs cancelled JOIN run_events event ON event.agent_run_id=cancelled.run_id
         AND event.kind='` + RunEventCancelled + `'
         AND event.generation::text=cancelled.metadata->>'orchestration_generation'
@@ -23,17 +36,20 @@ const manualCancellationJoin = `
         AND cancelled.source_repository='' AND cancelled.status='cancelled'
       ORDER BY event.event_id DESC LIMIT 1
     ) cancellation ON true
+    CROSS JOIN LATERAL (
+      SELECT CASE
+        WHEN cancellation.agent_run_id=r.run_id THEN '` + ProjectionCancelled + `'
+        WHEN cancellation.sibling->'state' IS DISTINCT FROM ` + projectionStateSQL + ` THEN ''
+        WHEN cancellation.sibling->>'receipt' IS DISTINCT FROM ` + projectionReceiptSQL + `
+          AND ` + projectionDirtySQL + ` THEN ''
+        WHEN r.status NOT IN ('done','cancelled') AND ` + projectionAttentionDirtySQL + ` THEN '` + ProjectionPendingAttention + `'
+        ELSE '` + ProjectionHeld + `'
+      END AS mode
+    ) projection
 `
 
-const projectionHeldSQL = `COALESCE(cancellation.agent_run_id=r.run_id OR (
-    cancellation.siblings->(r.run_id::text) = ` + projectionStateSQL + `
-    AND CASE WHEN pg_input_is_valid(r.metadata #>> ARRAY['` + ProjectionKey + `','last_reconciled_at'], 'timestamptz')
-        THEN (r.metadata #>> ARRAY['` + ProjectionKey + `','last_reconciled_at'])::timestamptz <= cancellation.recorded_at
-        ELSE true END
-    ), false)`
-
 const projectionColumns = `r.repository_full_name, r.github_issue_number, r.status, r.runner_id, r.machine_id,
-    r.pr_number, r.metadata, r.run_id::text, r.source_repository, ` + projectionHeldSQL
+    r.pr_number, r.metadata, r.run_id::text, r.source_repository, projection.mode`
 
 const issueProjectionSQL = `
     SELECT ` + projectionColumns + `
@@ -47,7 +63,7 @@ const listSQL = `
             WHERE source_repository = ''
               AND repository_full_name = ANY(@repository_full_names)
               AND (@github_issue_number::int IS NULL OR github_issue_number = @github_issue_number)
-              AND NOT ` + projectionHeldSQL + `
+              AND projection.mode NOT IN ('` + ProjectionCancelled + `', '` + ProjectionHeld + `')
               AND (status NOT IN ('done', 'cancelled') OR
                 metadata #> ARRAY[@projection_key, 'terminal_cleanup']::text[]
                 IS DISTINCT FROM jsonb_build_object(
@@ -57,18 +73,7 @@ const listSQL = `
               AND runner_id = @runner_id
               AND machine_id = @machine_id
               AND (
-                metadata #>> ARRAY[
-                  @projection_key, 'last_reconciled_status'
-                ]::text[] IS DISTINCT FROM status
-                OR metadata #>> ARRAY[
-                  @projection_key, 'last_reconciled_generation'
-                ]::text[] IS DISTINCT FROM metadata->>'orchestration_generation'
-                OR COALESCE(metadata #> ARRAY[
-                  @projection_key, 'last_reconciled_attention'
-                ]::text[], 'null'::jsonb) IS DISTINCT FROM COALESCE(
-                  metadata #> ARRAY[@projection_key, 'attention']::text[],
-                  'null'::jsonb
-                )
+                ` + projectionDirtySQL + `
                 OR CASE
                   WHEN pg_input_is_valid(metadata #>> ARRAY[
                     @projection_key, 'last_reconciled_at'
@@ -145,6 +150,9 @@ const reconciledSQL = `
                 AND metadata->>'orchestration_generation'
                     IS NOT DISTINCT FROM @expected_generation::text
               ))
+              AND (@projected_attention::jsonb IS NULL OR
+                COALESCE(metadata #> ARRAY[@projection_key, 'attention']::text[], 'null'::jsonb) = @projected_attention::jsonb
+              )
             RETURNING repository_full_name, github_issue_number, status, runner_id, machine_id, pr_number, metadata, run_id::text, source_repository
         `
 

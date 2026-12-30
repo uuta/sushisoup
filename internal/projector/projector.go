@@ -49,6 +49,10 @@ func reconcile(r store.Run, siblings []store.Run, w io.Writer, run func([]string
 	if !r.HasWritableIssue() {
 		return true
 	}
+	pendingAttention := r.ProjectionMode == store.ProjectionPendingAttention
+	p, _ := r.Metadata[store.ProjectionKey].(map[string]any)
+	before, _ := p["last_reconciled_attention"].(map[string]any)
+	after, _ := p["attention"].(map[string]any)
 	target := ""
 	order := []string{"status:blocked", "status:ready", "status:in-progress", "status:pr-open", "status:ready-to-merge", ""}
 	rank := len(order) - 1
@@ -56,6 +60,11 @@ func reconcile(r store.Run, siblings []store.Run, w io.Writer, run func([]string
 	requested := map[string]bool{}
 	unknown := map[string]bool{}
 	for _, sibling := range siblings {
+		// For attention already pending at the cancellation, keep the
+		// cancelled run's previous contribution to the affected labels.
+		if pendingAttention && sibling.ProjectionMode == store.ProjectionCancelled {
+			sibling.Status = "blocked"
+		}
 		merged = merged || sibling.Status == "done"
 		if terminal(sibling) {
 			continue
@@ -77,7 +86,7 @@ func reconcile(r store.Run, siblings []store.Run, w io.Writer, run func([]string
 			unknown[label] = unknown[label] || !watch || !known
 		}
 	}
-	shouldClose := merged && !unfinished
+	shouldClose := !pendingAttention && merged && !unfinished
 
 	args := []string{"issue", "view", strconv.Itoa(r.Issue), "--repo", r.Repo, "--json", "labels"}
 	if shouldClose {
@@ -111,13 +120,18 @@ func reconcile(r store.Run, siblings []store.Run, w io.Writer, run func([]string
 	for k, v := range current {
 		desired[k] = v
 	}
-	for _, l := range lifecycle {
-		delete(desired, l)
-	}
-	if target != "" {
-		desired[target] = true
+	if !pendingAttention {
+		for _, label := range lifecycle {
+			delete(desired, label)
+		}
+		if target != "" {
+			desired[target] = true
+		}
 	}
 	for _, label := range attention {
+		if pendingAttention && reflect.DeepEqual(before[label], after[label]) {
+			continue
+		}
 		if requested[label] {
 			desired[label] = true
 		} else if len(siblings) > 1 || !unknown[label] {
@@ -192,7 +206,7 @@ func Once(ctx context.Context, s Store, id store.Identity, GH GitHub, now func()
 				return nil
 			}
 			current = siblings[index]
-			if current.ProjectionHeld || current.Runner != id.Runner || current.Machine != id.Machine || !slices.Contains(repos, current.Repo) {
+			if current.ProjectionMode == store.ProjectionHeld || current.ProjectionMode == store.ProjectionCancelled || current.Runner != id.Runner || current.Machine != id.Machine || !slices.Contains(repos, current.Repo) {
 				skipped = true
 				return
 			}

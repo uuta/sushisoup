@@ -332,7 +332,10 @@ func (r Repository) MainCheckout() string {
 	return strings.TrimRight(r.WorkspaceRoot, "/") + "/" + r.DefaultBranch
 }
 func (r Repository) Worktree(issue int) string {
-	return fmt.Sprintf("%s/.worktrees/%d", strings.TrimRight(r.WorkspaceRoot, "/"), issue)
+	return r.RunWorktree(fmt.Sprint(issue))
+}
+func (r Repository) RunWorktree(basename string) string {
+	return strings.TrimRight(r.WorkspaceRoot, "/") + "/.worktrees/" + basename
 }
 func Load(path string, environment ...[]string) ([]string, error) {
 	return LoadContext(context.Background(), path, environment...)

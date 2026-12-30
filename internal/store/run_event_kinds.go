@@ -7,6 +7,7 @@ const (
 	RunEventWorktreeCleanupReserved = "worktree_cleanup_reserved"     // Durable intent before the destructive action.
 	RunEventWorktreeCleanup         = "worktree_cleanup"              // One terminal worktree cleanup outcome per run.
 	RunEventEnqueued                = "run_enqueued"                  // The run was queued by the run command.
+	RunEventWorktreeAssigned        = "run_worktree_assigned"         // Launcher bound the path before worktree preparation.
 	RunEventCancelled               = "run_cancelled"                 // Owner explicitly cancelled a blocked run.
 	RunEventResumed                 = "run_resumed"                   // Owner explicitly resumed a stopped run.
 	RunEventSlackBlocked            = "slack_blocked_notified"        // Workflow monitor confirmed delivery for one blocked transition.
@@ -33,6 +34,7 @@ var runEventKinds = map[string]string{
 	RunEventWorktreeCleanupReserved: "pr-watcher",
 	RunEventWorktreeCleanup:         "pr-watcher",
 	RunEventEnqueued:                "run",
+	RunEventWorktreeAssigned:        "launcher",
 	RunEventCancelled:               "cancel",
 	RunEventResumed:                 "resume",
 	RunEventSlackBlocked:            "workflow-monitor",

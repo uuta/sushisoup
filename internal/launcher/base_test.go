@@ -152,6 +152,7 @@ fi`, probe, advertised.Out, advertised.Code))
 			db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.MatchedBy(func(s store.IssueSnapshot) bool {
 				return strings.Join(s.Labels, ",") == "status:ready,base:release"
 			})).Return(nil).Once()
+			db.EXPECT().RecordRunWorktree(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 			db.EXPECT().EnqueuePlanning(mock.Anything, mock.Anything, mock.MatchedBy(func(input map[string]any) bool {
 				return input["parent_branch"] == "release" && input["base_sha"] == tip
 			})).Return(nil).Once()
@@ -206,6 +207,7 @@ func TestBaseSelectionExistingFeature(t *testing.T) {
 					db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(run store.LauncherRun) bool { return run.Parent == "main" })).
 						RunAndReturn(func(_ context.Context, run store.LauncherRun) (store.LauncherRun, error) { return run, nil }).Once()
 					db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
+					db.EXPECT().RecordRunWorktree(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 					db.EXPECT().EnqueuePlanning(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 				}
 				if base != "main" {
@@ -276,6 +278,7 @@ func TestAlternateBaseResume(t *testing.T) {
 		}).Once()
 	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready", "base:release")}).Times(3)
 	db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
+	db.EXPECT().RecordRunWorktree(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 	db.EXPECT().EnqueuePlanning(mock.Anything, mock.Anything, mock.Anything).Return(fmt.Errorf("planned enqueue failure")).Once()
 	db.EXPECT().CancelClaim(mock.Anything, mock.Anything, "finite_planning_enqueue_failed").Return(nil).Once()
 	code, err := c.once([]config.Repository{repo}, nil, 0)
@@ -294,6 +297,7 @@ func TestAlternateBaseResume(t *testing.T) {
 			return run, nil
 		}).Once()
 	db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
+	db.EXPECT().RecordRunWorktree(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 	db.EXPECT().EnqueuePlanning(mock.Anything, mock.Anything, mock.MatchedBy(func(input map[string]any) bool {
 		return input["parent_branch"] == "release" && input["base_sha"] == tip
 	})).Return(nil).Once()
@@ -341,6 +345,7 @@ fi`,
 			db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(run store.LauncherRun) bool { return run.Parent == "release" })).
 				RunAndReturn(func(_ context.Context, run store.LauncherRun) (store.LauncherRun, error) { return run, nil }).Once()
 			db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
+			db.EXPECT().RecordRunWorktree(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 			db.EXPECT().CancelClaim(mock.Anything, mock.Anything, "workspace_preparation_failed").Return(nil).Once()
 
 			code, err := c.once([]config.Repository{repo}, nil, 0)
@@ -376,6 +381,7 @@ func TestAlternateBaseFetchReportsStaleTrackingRef(t *testing.T) {
 	db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(run store.LauncherRun) bool { return run.Parent == "release/next" })).
 		RunAndReturn(func(_ context.Context, run store.LauncherRun) (store.LauncherRun, error) { return run, nil }).Once()
 	db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
+	db.EXPECT().RecordRunWorktree(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 	db.EXPECT().CancelClaim(mock.Anything, mock.Anything, "workspace_preparation_failed").Return(nil).Once()
 
 	code, err := c.once([]config.Repository{repo}, nil, 0)
@@ -468,6 +474,7 @@ func TestBaseRefusalNoticeAcrossCycles(t *testing.T) {
 		return run.Issue == 1 && run.Parent == "release" && run.ReadyEvent == "101"
 	})).RunAndReturn(func(_ context.Context, run store.LauncherRun) (store.LauncherRun, error) { return run, nil }).Once()
 	db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
+	db.EXPECT().RecordRunWorktree(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 	db.EXPECT().EnqueuePlanning(mock.Anything, mock.Anything, mock.MatchedBy(func(input map[string]any) bool {
 		return input["parent_branch"] == "release" && input["base_sha"] == tip
 	})).Return(nil).Once()

@@ -21,7 +21,12 @@ import (
 	"github.com/uuta/sushisoup/internal/runtimeenv"
 )
 
-const ProjectionKey = "github_issue_label_projection"
+const (
+	ProjectionKey              = "github_issue_label_projection"
+	ProjectionHeld             = "held"
+	ProjectionCancelled        = "manual_cancelled"
+	ProjectionPendingAttention = "pending_attention"
+)
 
 type Identity struct{ Runner, Machine string }
 type IdentityError struct{ Reason string }
@@ -60,7 +65,7 @@ type Run struct {
 	Status, Runner, Machine string
 	PR                      *int
 	Metadata                map[string]any
-	ProjectionHeld          bool
+	ProjectionMode          string
 }
 type Store struct {
 	conn     *pgx.Conn
@@ -140,7 +145,7 @@ func scan(row pgx.Row, projection ...bool) (r Run, e error) {
 	var metadata []byte
 	fields := []any{&r.Repo, &r.Issue, &r.Status, &r.Runner, &r.Machine, &r.PR, &metadata, &r.RunID, &r.SourceRepository}
 	if len(projection) > 0 && projection[0] {
-		fields = append(fields, &r.ProjectionHeld)
+		fields = append(fields, &r.ProjectionMode)
 	}
 	e = row.Scan(fields...)
 	if e == nil {
@@ -199,7 +204,22 @@ func (s *Store) Unlock(ctx context.Context, r Run) error {
 }
 func Timestamp(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000+00:00") }
 func (s *Store) Reconciled(ctx context.Context, r Run) error {
-	_, e := scan(s.conn.QueryRow(ctx, reconciledSQL, pgx.NamedArgs{"run_id": r.RunID, "projection_key": ProjectionKey, "reconciled_at": Timestamp(time.Now()), "expected_status": r.Status, "expected_generation": r.Metadata["orchestration_generation"]}))
+	var attention []byte
+	if r.ProjectionMode == ProjectionPendingAttention {
+		// Only the candidate's pending attention was applied in this pass.
+		// A fresher watcher observation must stay due.
+		p, _ := r.Metadata[ProjectionKey].(map[string]any)
+		var err error
+		attention, err = json.Marshal(p["attention"])
+		if err != nil {
+			return err
+		}
+	}
+	_, e := scan(s.conn.QueryRow(ctx, reconciledSQL, pgx.NamedArgs{
+		"run_id": r.RunID, "projection_key": ProjectionKey, "reconciled_at": Timestamp(time.Now()),
+		"expected_status": r.Status, "expected_generation": r.Metadata["orchestration_generation"],
+		"projected_attention": attention,
+	}))
 	return e
 }
 func (s *Store) Attempted(ctx context.Context, r Run) error {

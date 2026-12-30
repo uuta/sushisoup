@@ -127,7 +127,7 @@ func TestOnce(t *testing.T) {
 				current.Repo = "o/outside"
 				skip = true
 			case "locked-reread-manual-cancellation":
-				current.ProjectionHeld = true
+				current.ProjectionMode = store.ProjectionHeld
 				skip = true
 			case "locked-reread-terminal-cleanup":
 				current.Status = "done"
@@ -312,4 +312,22 @@ func TestMergedRunProjectsUnfinishedSibling(t *testing.T) {
 			require.True(t, reconcile(done, siblings, &logs, github.Run), logs.String())
 		})
 	}
+}
+
+func TestPendingSiblingAttentionPreservesCancellationLabels(t *testing.T) {
+	g := NewMockGitHub(t)
+	sibling := store.Run{RunID: "active", Repo: "o/r", Issue: 1, Status: "pr_watching", PR: new(3),
+		ProjectionMode: store.ProjectionPendingAttention, Metadata: map[string]any{store.ProjectionKey: map[string]any{
+			"last_reconciled_attention": map[string]any{"attention:ci-failed": false},
+			"attention":                 map[string]any{"attention:ci-failed": true},
+		}}}
+	cancelled := store.Run{RunID: "cancelled", Repo: "o/r", Issue: 1, Status: "cancelled", PR: new(4),
+		ProjectionMode: store.ProjectionCancelled}
+	g.EXPECT().Run([]string{"issue", "view", "1", "--repo", "o/r", "--json", "labels"}).
+		Return(gh.Result{Out: `{"labels":[{"name":"status:blocked"},{"name":"attention:review"}]}`}).Once()
+	g.EXPECT().Run([]string{"issue", "edit", "1", "--repo", "o/r", "--add-label", "attention:ci-failed"}).
+		Return(gh.Result{}).Once()
+	var out bytes.Buffer
+	require.True(t, reconcile(sibling, []store.Run{sibling, cancelled}, &out, g.Run))
+	require.Empty(t, out.String())
 }

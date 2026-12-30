@@ -26,10 +26,13 @@ func (s *Store) CommandCancel(runID, actor, reason string, verify func(*PMRun, s
 		var recordedPath string
 		err := tx.tx.QueryRow(reviewContext, `SELECT EXISTS (
 			SELECT 1 FROM pm_step_executions WHERE agent_run_id=$1 AND step_kind='pr_preparation'
-			AND effect_state IN ('applying','uncertain')
+			AND (effect_state='applying' OR (effect_state='uncertain' AND effect_process_completed_at IS NULL))
 		), COALESCE((
-			SELECT input->>'worktree' FROM pm_step_executions WHERE agent_run_id=$1 AND step_kind='planning'
-			ORDER BY (run_generation=$2) DESC, enqueued_at DESC LIMIT 1
+			SELECT payload->>'path' FROM run_events WHERE agent_run_id=$1 AND generation=$2
+			AND kind='`+RunEventWorktreeAssigned+`' ORDER BY event_id DESC LIMIT 1
+		), (
+			SELECT input->>'worktree' FROM pm_step_executions WHERE agent_run_id=$1 AND run_generation=$2
+			AND step_kind='planning' ORDER BY enqueued_at DESC LIMIT 1
 		), '')`, runID, run.Metadata.Generation).Scan(&prUnresolved, &recordedPath)
 		if err != nil {
 			return err
@@ -49,7 +52,7 @@ func (s *Store) CommandCancel(runID, actor, reason string, verify func(*PMRun, s
 		if run.HasWritableIssue() {
 			// Keep the projector quiet for rows whose projection inputs did not
 			// change independently of this cancellation.
-			err = tx.tx.QueryRow(reviewContext, `SELECT COALESCE(jsonb_object_agg(r.run_id, `+projectionStateSQL+`), '{}'::jsonb)
+			err = tx.tx.QueryRow(reviewContext, `SELECT COALESCE(jsonb_object_agg(r.run_id, jsonb_build_object('state', `+projectionStateSQL+`, 'receipt', `+projectionReceiptSQL+`)), '{}'::jsonb)
 				FROM agent_runs r WHERE r.repository_full_name=$1 AND r.github_issue_number=$2
 				AND r.source_repository='' AND r.run_id<>$3`, run.Repository, run.Issue, runID).Scan(&audit.Siblings)
 			if err != nil {

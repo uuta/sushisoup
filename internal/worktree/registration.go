@@ -57,11 +57,12 @@ func CancellationPath(repo config.Repository, basename, branch, recorded string,
 		return "", err
 	}
 	target := filepath.Join(root, basename)
-	if recorded != "" {
-		path, err := pathutil.RealPath(recorded)
-		if err != nil || path != target {
-			return "", fmt.Errorf("the configured worktree path differs from the recorded checkout; use the run's repositories config")
-		}
+	if recorded == "" {
+		return "", fmt.Errorf("no worktree path was recorded for the run")
+	}
+	path, err := pathutil.RealPath(recorded)
+	if err != nil || path != target {
+		return "", fmt.Errorf("the configured worktree path differs from the recorded checkout; use the run's repositories config")
 	}
 	info, err := os.Lstat(target)
 	absent := errors.Is(err, os.ErrNotExist)

@@ -34,7 +34,7 @@ func TestCancelCommand(t *testing.T) {
 	explicit := filepath.Join(root, "custom.yml")
 	require.NoError(t, os.WriteFile(explicit, []byte("repositories:\n  - full_name: o/r\n    workspace_root: "+root+"\n    default_branch: main\n"), 0600))
 
-	for _, scenario := range []string{"no PR", "closed PR", "absent checkout", "wrong config", "open PR", "unreadable", "actor denied", "unknown run", "missing reason"} {
+	for _, scenario := range []string{"no PR", "closed PR", "absent checkout", "unbound checkout", "other machine", "wrong config", "open PR", "unreadable", "actor denied", "unknown run", "missing reason"} {
 		t.Run(scenario, func(t *testing.T) {
 			g := NewMockGitHub(t)
 			override := explicit
@@ -71,6 +71,7 @@ func TestCancelCommand(t *testing.T) {
 			}
 			db, d := ownerDB(t, true)
 			d.GH = g
+			d.Get = func(string) string { return "local-machine" }
 			g.EXPECT().Run([]string{"api", "user", "--hostname", gh.ResidualHost, "--jq", ".login"}).Return(actor).Once()
 			if scenario == "actor denied" {
 				code, _, errout := runOwner(t, "cancel", args, d)
@@ -80,7 +81,7 @@ func TestCancelCommand(t *testing.T) {
 			}
 
 			run := fixtureRow[store.PMRun](t, pyjson.O("run_id", testRunID, "status", "blocked", "repository_full_name", "o/r",
-				"source_repository", "upstream/tool", "branch_name", "feat/42", "parent_branch", "main", "worktree_basename", "42"))
+				"source_repository", "upstream/tool", "machine_id", "local-machine", "branch_name", "feat/42", "parent_branch", "main", "worktree_basename", "42"))
 			const closed = `[[{"number":47,"state":"closed","head":{"ref":"feat/42","repo":{"full_name":"o/r"}},"base":{"ref":"main"}}]]`
 			result := gh.Result{Out: "[[]]"}
 			recorded := tree
@@ -94,8 +95,14 @@ func TestCancelCommand(t *testing.T) {
 				result.Out = closed
 				want = "cannot resume with recorded PR #47"
 			case "absent checkout":
-				run.WorktreeBasename, run.Branch, recorded = "43", "feat/43", ""
+				run.WorktreeBasename, run.Branch, recorded = "43", "feat/43", filepath.Join(root, ".worktrees", "43")
 				want = "worktree absent"
+			case "unbound checkout":
+				recorded = ""
+				want = "worktree location unverified"
+			case "other machine":
+				run.MachineID = "assigned-machine"
+				wantCode, want = 1, "run cancel on the assigned machine"
 			case "wrong config":
 				wantCode, want = 1, "differs from the recorded checkout"
 			case "open PR":
@@ -105,8 +112,10 @@ func TestCancelCommand(t *testing.T) {
 				result = gh.Result{Code: 1}
 				wantCode, want = 1, "could not verify the work PR"
 			}
-			g.EXPECT().Run([]string{"api", "-X", "GET", "repos/o/r/pulls", "--hostname", gh.ResidualHost, "--paginate", "--slurp",
-				"-f", "state=all", "-f", "head=o:" + run.Branch, "-f", "per_page=100"}).Return(result).Once()
+			if scenario != "other machine" {
+				g.EXPECT().Run([]string{"api", "-X", "GET", "repos/o/r/pulls", "--hostname", gh.ResidualHost, "--paginate", "--slurp",
+					"-f", "state=all", "-f", "head=o:" + run.Branch, "-f", "per_page=100"}).Return(result).Once()
+			}
 			db.EXPECT().CommandCancel(testRunID, "operator", "stopped", mock.Anything).
 				RunAndReturn(func(_, _, _ string, verify func(*store.PMRun, string) (*int, error)) error {
 					pr, err := verify(run, recorded)
@@ -118,6 +127,10 @@ func TestCancelCommand(t *testing.T) {
 			if wantCode == 0 {
 				require.Contains(t, out, want)
 				require.Contains(t, out, "cancelled by operator")
+				if scenario == "unbound checkout" {
+					require.NotContains(t, out, tree)
+					require.NotContains(t, out, "worktree absent")
+				}
 				require.Equal(t, 1, strings.Count(out, "\n"))
 				require.Empty(t, errout)
 			} else {

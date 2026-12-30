@@ -303,14 +303,17 @@ sushisoup cancel --run RUN_ID --reason 'Owner stopped this work'
 
 If the run is managed with a custom repositories file, pass the same
 `--config /path/to/repositories.yml` used with `sushisoup run` and
-`sushisoup up`. The command verifies the checkout against the run's Git
-worktree and branch before printing its path. If the checkout is absent,
-the confirmation says so.
+`sushisoup up`. Run cancellation on the run's assigned machine. The
+command prints a retained path after matching the recorded location to
+the Git worktree and branch. It reports absence when that recorded path
+is missing. If the launcher never recorded a checkout path, cancellation
+reports the location as unverified.
 
 Cancellation requires a blocked run. Use `mark-blocked` to stop an active
-run first. Close any open work PR before cancelling, and resolve any
-in-flight or uncertain PR preparation. Failed GitHub reads leave the run
-blocked. The command records the authenticated GitHub user and reason in
+run first. Close any open work PR before cancelling. An in-flight PR
+effect or uncertainty about whether its writer exited blocks cancellation.
+Once the writer's exit is recorded, cancellation can proceed after checking
+GitHub. Failed GitHub reads leave the run blocked. The command records the authenticated GitHub user and reason in
 the run history. Cancellation and its ensuing projector pass leave issues
 and PRs untouched. Later changes to sibling runs still project normally.
 

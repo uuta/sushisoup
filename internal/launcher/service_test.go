@@ -184,6 +184,9 @@ fi`)
 						require.NoDirExists(t, r.Worktree(1))
 					}
 				}).Return(snapshotErr).Once()
+				if snapshotErr == nil && state == "OPEN" && (cancel == "" || cancel == "workspace_preparation_failed" || cancel == "starting_head_unavailable" || cancel == "finite_planning_enqueue_failed") {
+					db.EXPECT().RecordRunWorktree(mock.Anything, payload, mock.Anything).Return(nil).Once()
+				}
 			}
 			if cancel != "" && !dry {
 				db.EXPECT().CancelClaim(mock.Anything, payload, cancel).Return(nil).Once()
@@ -391,6 +394,7 @@ func TestLauncherPlanning(t *testing.T) {
 					calls = append(calls, db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(r store.LauncherRun) bool { return r.Repo == repo })).Return(p, nil).Once())
 					github.EXPECT().Run(viewArgs(repo, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready")}).Once()
 					db.EXPECT().RecordIssueSnapshot(mock.Anything, p, mock.Anything).Return(nil).Once()
+					db.EXPECT().RecordRunWorktree(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 					continue
 				}
 				call := db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(r store.LauncherRun) bool { return r.Repo == repo && r.Issue == 1 })).Return(store.LauncherRun{}, errors.New("claim refused")).Once()
@@ -702,6 +706,7 @@ func TestLauncherSkipsCancelledBeforeSelectingNewIssue(t *testing.T) {
 	db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(p store.LauncherRun) bool { return p.Issue == 2 && p.ReadyEvent == "201" })).RunAndReturn(func(_ context.Context, p store.LauncherRun) (store.LauncherRun, error) { return p, nil }).Once()
 	github.EXPECT().Run(viewArgs("o/r", 2)).Return(gh.Result{Out: second}).Times(3)
 	db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
+	db.EXPECT().RecordRunWorktree(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 	db.EXPECT().EnqueuePlanning(mock.Anything, mock.MatchedBy(func(p store.LauncherRun) bool { return p.Issue == 2 }), mock.MatchedBy(func(input map[string]any) bool { return input["issue"] == 2 })).Return(nil).Once()
 	code, err := c.once([]config.Repository{r}, []store.LauncherRun{old}, 0)
 	require.NoError(t, err)
@@ -736,6 +741,7 @@ func TestLauncherSkipsUnreadableDBReadyRun(t *testing.T) {
 		})).Return(payload, nil).Once()
 		github.EXPECT().Run(viewArgs(payload.Repo, payload.Issue)).Return(gh.Result{Out: response}).Times(3)
 		db.EXPECT().RecordIssueSnapshot(mock.Anything, payload, mock.Anything).Return(nil).Once()
+		db.EXPECT().RecordRunWorktree(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 		db.EXPECT().EnqueuePlanning(mock.Anything, payload, mock.Anything).Return(nil).Once()
 	}
 	code, err := c.once([]config.Repository{r, other}, []store.LauncherRun{unreadable}, 0)
@@ -793,6 +799,7 @@ func TestLauncherDBReadyRecoveryWithoutTimeline(t *testing.T) {
 					db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.MatchedBy(func(p store.LauncherRun) bool {
 						return p.Generation() != "" && p.Generation() != old.Generation() && p.PR == old.PR
 					}), mock.Anything).Return(nil).Once()
+					db.EXPECT().RecordRunWorktree(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 					if !pr {
 						db.EXPECT().EnqueuePlanning(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 					}

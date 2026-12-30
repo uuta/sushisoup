@@ -107,6 +107,7 @@ func TestTmpIgnoreWarningDispatch(t *testing.T) {
 				db.EXPECT().AcquireClaim(mock.Anything, mock.Anything).Return(run, nil).Once()
 				github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready")}).Once()
 				db.EXPECT().RecordIssueSnapshot(mock.Anything, run, mock.Anything).Return(nil).Once()
+				db.EXPECT().RecordRunWorktree(mock.Anything, run, mock.Anything).Return(nil).Once()
 			}
 			if name != "legacy" && name != "resumed-pr" && !c.o.dry {
 				db.EXPECT().EnqueuePlanning(mock.Anything, run, mock.Anything).Return(nil).Once()

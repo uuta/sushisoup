@@ -280,6 +280,7 @@ func TestQueuedRunDispatchAfterLabelWithdrawal(t *testing.T) {
 	response := issueJSON("OPEN")
 	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: response}).Once().NotBefore(claim)
 	db.EXPECT().RecordIssueSnapshot(mock.Anything, claimed, mock.Anything).Return(nil).Once()
+	db.EXPECT().RecordRunWorktree(mock.Anything, claimed, mock.Anything).Return(nil).Once()
 	db.EXPECT().RecordTmpIgnoreWarning(mock.Anything, claimed, mock.Anything).Return(true, nil).Once()
 	github.EXPECT().Run([]string{"issue", "comment", "1", "--repo", repo.FullName, "--body", TmpIgnoreWarningBody(repo.FullName, 1)}).
 		Return(gh.Result{}).Once()
@@ -321,6 +322,7 @@ func TestQueuedAlternateBaseResumeAfterFailedSnapshot(t *testing.T) {
 	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(open).Twice()
 	db.EXPECT().ClaimReady(mock.Anything, run, mock.Anything).Return(claimed, nil).Once()
 	db.EXPECT().RecordIssueSnapshot(mock.Anything, claimed, mock.Anything).Return(nil).Once()
+	db.EXPECT().RecordRunWorktree(mock.Anything, claimed, mock.Anything).Return(nil).Once()
 	tree := filepath.Join(repo.WorkspaceRoot, ".worktrees", run.Worktree)
 	db.EXPECT().EnqueuePlanning(mock.Anything, claimed, mock.MatchedBy(func(input map[string]any) bool {
 		return input["parent_branch"] == "release" && input["branch"] == run.Branch && input["worktree"] == tree && input["base_sha"] == tip
@@ -357,6 +359,7 @@ func TestQueuedFirstClaimWithExistingFeature(t *testing.T) {
 			github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN")}).Twice()
 			db.EXPECT().ClaimReady(mock.Anything, run, mock.Anything).Return(claimed, nil).Once()
 			db.EXPECT().RecordIssueSnapshot(mock.Anything, claimed, mock.Anything).Return(nil).Once()
+			db.EXPECT().RecordRunWorktree(mock.Anything, claimed, mock.Anything).Return(nil).Once()
 			if base == "release" {
 				db.EXPECT().CancelClaim(mock.Anything, claimed, "workspace_preparation_failed").Return(nil).Once()
 			} else {
@@ -437,6 +440,7 @@ func TestProjectedReadyLabelDoesNotCreateSibling(t *testing.T) {
 	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready")}).Twice()
 	db.EXPECT().ClaimReady(mock.Anything, run, mock.Anything).Return(claimed, nil).Once()
 	db.EXPECT().RecordIssueSnapshot(mock.Anything, claimed, mock.Anything).Return(nil).Once()
+	db.EXPECT().RecordRunWorktree(mock.Anything, claimed, mock.Anything).Return(nil).Once()
 	db.EXPECT().EnqueuePlanning(mock.Anything, claimed, mock.MatchedBy(func(input map[string]any) bool {
 		return input["branch"] == run.Branch && input["base_sha"] == tip && filepath.Base(input["worktree"].(string)) == run.Worktree
 	})).Return(nil).Once()
@@ -590,6 +594,7 @@ func TestExternalApproval(t *testing.T) {
 	claimed.Status = "claimed"
 	db.EXPECT().ClaimReady(mock.Anything, queued, mock.Anything).Return(claimed, nil).Once()
 	db.EXPECT().RecordIssueSnapshot(mock.Anything, claimed, store.IssueSnapshot{Title: title, Body: body, State: "OPEN"}).Return(nil).Once()
+	db.EXPECT().RecordRunWorktree(mock.Anything, claimed, mock.Anything).Return(nil).Once()
 	db.EXPECT().EnqueuePlanning(mock.Anything, claimed, mock.MatchedBy(func(input map[string]any) bool {
 		return input["run_id"] == queued.ID && input["repository"] == "o/r" && input["parent_branch"] == "release" &&
 			input["issue_contract"] == body && input["issue"] == nil && input["issue_url"] == nil
@@ -632,6 +637,7 @@ func TestExternalClaimAndReclaimUseApprovedTask(t *testing.T) {
 		claimed.Status = "claimed"
 		db.EXPECT().ClaimReady(mock.Anything, run, mock.Anything).Return(claimed, nil).Once()
 		db.EXPECT().RecordIssueSnapshot(mock.Anything, claimed, store.IssueSnapshot{Title: run.ApprovedTask.Title, Body: run.ApprovedTask.Body, State: "OPEN"}).Return(nil).Once()
+		db.EXPECT().RecordRunWorktree(mock.Anything, claimed, mock.Anything).Return(nil).Once()
 		db.EXPECT().EnqueuePlanning(mock.Anything, claimed, mock.MatchedBy(func(input map[string]any) bool {
 			return input["run_id"] == run.ID && input["issue"] == nil && input["issue_url"] == nil &&
 				input["repository"] == repo.FullName && input["parent_branch"] == "main" && input["issue_contract"] == run.ApprovedTask.Body

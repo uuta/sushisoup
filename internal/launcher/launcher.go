@@ -37,6 +37,7 @@ type Store interface {
 	CanResumeRun(context.Context, string) (bool, error)
 	CancelClaim(context.Context, store.LauncherRun, string) error
 	RecordIssueSnapshot(context.Context, store.LauncherRun, store.IssueSnapshot) error
+	RecordRunWorktree(context.Context, store.LauncherRun, string) error
 	RecordTmpIgnoreWarning(context.Context, store.LauncherRun, time.Time) (bool, error)
 	EnqueuePlanning(context.Context, store.LauncherRun, map[string]any) error
 	Close()
@@ -777,7 +778,7 @@ func (c cycle) dispatch(i launchPlan) (int, error) {
 			return 0, c.cancel(run, "github_reverification_failed")
 		}
 	}
-	tree, e := worktree.PrepareRunContext(c.commandContext(), i.Repo, run.Issue, run.Parent, run.Branch, run.Worktree, i.reuse, c.o.dry, c.w, c.environment)
+	tree, e := c.prepareWorktree(i, run)
 	if e != nil {
 		c.log("ERROR: workspace preparation failed for %s: %T: %v\n       Aborting dispatch before GitHub label mutation and terminal work.", i.ref(), e, e)
 		return 2, c.cancel(run, "workspace_preparation_failed")
@@ -833,6 +834,19 @@ func (c cycle) dispatch(i launchPlan) (int, error) {
 	}
 	c.log("OK: queued finite planning for %s; no persistent PM pane was created", i.ref())
 	return 0, nil
+}
+
+func (c cycle) prepareWorktree(i launchPlan, run store.LauncherRun) (string, error) {
+	if !c.o.dry {
+		path, err := pathutil.RealPath(i.Repo.RunWorktree(run.Worktree))
+		if err != nil {
+			return "", err
+		}
+		if err := c.db.RecordRunWorktree(c.ctx, run, path); err != nil {
+			return "", err
+		}
+	}
+	return worktree.PrepareRunContext(c.commandContext(), i.Repo, run.Issue, run.Parent, run.Branch, run.Worktree, i.reuse, c.o.dry, c.w, c.environment)
 }
 
 const requiredOutcome = "Supplement only what is not written in the Issue; do not rewrite Issue content. No supplement is needed when the Issue is complete. Otherwise provide supplements, or a specific human-attention reason for an unresolved product or permission question. Successful work must submit a typed candidate for the pinned assignment and must not choose or start a reviewer."

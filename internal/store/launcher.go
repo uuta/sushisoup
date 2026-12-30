@@ -319,6 +319,30 @@ func (s *Store) ClaimReady(ctx context.Context, r LauncherRun, now time.Time) (L
 	}))
 }
 
+// RecordRunWorktree commits the owned generation's intended path before the
+// launcher can create or reuse the checkout.
+func (s *Store) RecordRunWorktree(ctx context.Context, r LauncherRun, path string) error {
+	tx, err := s.conn.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var id string
+	err = tx.QueryRow(ctx, `SELECT run_id::text FROM agent_runs WHERE run_id=$1 AND status=$2
+		AND runner_id=$3 AND machine_id=$4 AND metadata->>'orchestration_generation'=$5 FOR UPDATE`,
+		r.ID, r.Status, s.Identity.Runner, s.Identity.Machine, r.Generation()).Scan(&id)
+	if err != nil {
+		return err
+	}
+	payload := struct {
+		Path string `json:"path"`
+	}{Path: path}
+	if err := appendTypedRunEvent(ctx, tx, id, RunEventWorktreeAssigned, runEventKinds[RunEventWorktreeAssigned], r.Generation(), payload); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // CancelClaim releases only the acquired pre-dispatch state. A resumed PR may
 // already have progressed in the watcher under the same generation.
 func (s *Store) CancelClaim(ctx context.Context, r LauncherRun, reason string) error {
