@@ -95,7 +95,7 @@ func TestHerdrHandoff(t *testing.T) {
 					} else {
 						h.EXPECT().Rollback(opened).Return(nil).Once()
 					}
-					db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, durable), nil).Once()
+					db.EXPECT().ReadPMRun(fixtureRunID(1)).Return(fixtureRow[store.PMRun](t, durable), nil).Once()
 					_, err := w.handoff(cfg, fixtureRow[store.PMRun](t, run), fixtureRow[store.PMStep](t, job), "instructions")
 					require.ErrorIs(t, err, sentinel)
 					return
@@ -239,9 +239,9 @@ func TestHerdrEffectOutcomes(t *testing.T) {
 			w, db, h, cfg, run, job, id := handoffFixture(t)
 			db.EXPECT().PMExpire().Return(nil).Once()
 			db.EXPECT().PMRuns().Return(fixtureRows[store.PMRun](t, []*pyjson.Object{run}), nil).Once()
-			db.EXPECT().ReadPMRun("o/r", 1).RunAndReturn(func(string, int) (*store.PMRun, error) { return fixtureRow[store.PMRun](t, run), nil }).Times(2)
-			db.EXPECT().PMFailures("o/r", 1).Return(nil, nil).Once()
-			db.EXPECT().PMEffects("o/r", 1).Return(fixtureRows[store.PMStep](t, []*pyjson.Object{job}), nil).Once()
+			db.EXPECT().ReadPMRun(fixtureRunID(1)).RunAndReturn(func(string) (*store.PMRun, error) { return fixtureRow[store.PMRun](t, run), nil }).Times(2)
+			db.EXPECT().PMFailures(fixtureRunID(1)).Return(nil, nil).Once()
+			db.EXPECT().PMEffects(fixtureRunID(1)).Return(fixtureRows[store.PMStep](t, []*pyjson.Object{job}), nil).Once()
 			db.EXPECT().PMBeginEffect(passID).Return(fixtureRow[store.PMStep](t, job), nil).Once()
 			className := map[string]string{"missing": "MissingAgent", "replaced": "ReplacedAgent", "legacy": "LegacyIdentity", "deferred-retry": "ServerAbsent", "pending-receipt": "DeliveryUncertain", "blocked-webhook": "MissingAgent"}[name]
 			if name == "pending-receipt" {
@@ -267,7 +267,7 @@ func TestHerdrEffectOutcomes(t *testing.T) {
 					run.Set("block_reason", reason)
 				}).Return(true, nil).Once()
 				if !uncertain {
-					db.EXPECT().ReadPMRun("o/r", 1).RunAndReturn(func(string, int) (*store.PMRun, error) { return fixtureRow[store.PMRun](t, run), nil }).Once()
+					db.EXPECT().ReadPMRun(fixtureRunID(1)).RunAndReturn(func(string) (*store.PMRun, error) { return fixtureRow[store.PMRun](t, run), nil }).Once()
 					g := NewMockGitHub(t)
 					g.EXPECT().Run(mock.Anything).Return(gh.Result{}).Once()
 					w.d.GH = g
@@ -307,9 +307,9 @@ func TestHerdrSIGTERMEffect(t *testing.T) {
 	db.EXPECT().PMRecover().Return(nil).Once()
 	db.EXPECT().PMExpire().Return(nil).Once()
 	db.EXPECT().PMRuns().Return(fixtureRows[store.PMRun](t, []*pyjson.Object{run}), nil).Once()
-	db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, run), nil).Times(3)
-	db.EXPECT().PMFailures("o/r", 1).Return(nil, nil).Once()
-	db.EXPECT().PMEffects("o/r", 1).Return(fixtureRows[store.PMStep](t, []*pyjson.Object{job}), nil).Once()
+	db.EXPECT().ReadPMRun(fixtureRunID(1)).Return(fixtureRow[store.PMRun](t, run), nil).Times(3)
+	db.EXPECT().PMFailures(fixtureRunID(1)).Return(nil, nil).Once()
+	db.EXPECT().PMEffects(fixtureRunID(1)).Return(fixtureRows[store.PMStep](t, []*pyjson.Object{job}), nil).Once()
 	db.EXPECT().PMBeginEffect(passID).Return(fixtureRow[store.PMStep](t, job), nil).Once()
 	// Inject SIGTERM while the external effect is in flight; the receipt and finish must still commit.
 	delivered := h.EXPECT().DeliverBound(*fixtureRow[herdr.SessionIdentity](t, id), mock.Anything).Run(func(herdr.SessionIdentity, string) { signals <- syscall.SIGTERM }).Return(herdr.Delivery{}, nil).Once()

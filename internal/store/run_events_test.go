@@ -64,11 +64,11 @@ func TestRetiredNotificationKind(t *testing.T) {
 	_, err = s.conn.Exec(ctx, `INSERT INTO run_events (agent_run_id,kind,actor,generation,payload)
         VALUES ($1,$2,'historical-fixture',$3,'{"pr_number":7}')`, run.Get("run_id"), kind, reviewObject(run.Get("metadata")).Get("orchestration_generation"))
 	require.NoError(t, err)
-	recorded, err := s.RecordRunNotification("o/r", 1, kind, fixtureAs[ReadyNotification](payload))
+	recorded, err := s.RecordRunNotification(testRunID(t, s, "o/r", 1), kind, fixtureAs[ReadyNotification](payload))
 	require.ErrorContains(t, err, "unknown run event kind")
 	require.False(t, recorded)
-	require.NoError(t, s.CommandMergeMetadata("o/r", 1, pyjson.O(kind, payload)))
-	recorded, err = s.RunEventRecorded("o/r", 1, kind, fixtureAs[ReadyNotification](payload))
+	require.NoError(t, s.CommandMergeMetadata(testRunID(t, s, "o/r", 1), pyjson.O(kind, payload)))
+	recorded, err = s.RunEventRecorded(testRunID(t, s, "o/r", 1), kind, fixtureAs[ReadyNotification](payload))
 	require.ErrorContains(t, err, "unknown run event kind")
 	require.False(t, recorded)
 	var count int
@@ -117,17 +117,17 @@ func TestRunNotificationEventsAndLegacy(t *testing.T) {
 					payload.Set("entry_count", 1)
 				}
 				if legacy {
-					require.NoError(t, s.CommandMergeMetadata("o/r", 1, pyjson.O(kind, payload)))
+					require.NoError(t, s.CommandMergeMetadata(testRunID(t, s, "o/r", 1), pyjson.O(kind, payload)))
 				}
 				for pass := 0; pass < 2; pass++ {
-					recorded, err := s.RunEventRecorded("o/r", 1, kind, fixtureAs[ReadyNotification](payload))
+					recorded, err := s.RunEventRecorded(testRunID(t, s, "o/r", 1), kind, fixtureAs[ReadyNotification](payload))
 					require.NoError(t, err)
 					require.Equal(t, legacy || pass > 0, recorded)
-					appended, err := s.RecordRunNotification("o/r", 1, kind, fixtureAs[ReadyNotification](payload))
+					appended, err := s.RecordRunNotification(testRunID(t, s, "o/r", 1), kind, fixtureAs[ReadyNotification](payload))
 					require.NoError(t, err)
 					require.Equal(t, !legacy && pass == 0, appended)
 				}
-				other, err := s.RunEventRecorded("o/r", 2, kind, fixtureAs[ReadyNotification](payload))
+				other, err := s.RunEventRecorded(testRunID(t, s, "o/r", 2), kind, fixtureAs[ReadyNotification](payload))
 				require.NoError(t, err)
 				require.False(t, other)
 				var count int
@@ -142,7 +142,7 @@ func TestRunNotificationEventsAndLegacy(t *testing.T) {
 				require.Equal(t, legacy, reviewObject(run.Get("metadata")).Get(kind) != nil)
 				different := payload.Copy()
 				different.Set("pr_number", 8)
-				appended, err := s.RecordRunNotification("o/r", 1, kind, fixtureAs[ReadyNotification](different))
+				appended, err := s.RecordRunNotification(testRunID(t, s, "o/r", 1), kind, fixtureAs[ReadyNotification](different))
 				require.NoError(t, err)
 				require.True(t, appended)
 			})
@@ -155,7 +155,7 @@ func TestRunNotificationEventsAndLegacy(t *testing.T) {
 func TestBlockedRunEventHTTPDedup(t *testing.T) {
 	s, _ := testStore(t)
 	seedCommandRun(t, s, 1)
-	_, err := s.commandMarkBlocked("o/r", 1, "Owner decision required")
+	_, err := s.commandMarkBlocked(testRunID(t, s, "o/r", 1), "Owner decision required")
 	require.NoError(t, err)
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -206,9 +206,9 @@ func TestLegacyBlockedMarkerRemainsReadOnly(t *testing.T) {
 	}
 	apply("down")
 	seedCommandRun(t, s, 1)
-	_, err := s.commandMarkBlocked("o/r", 1, "historical blocked run")
+	_, err := s.commandMarkBlocked(testRunID(t, s, "o/r", 1), "historical blocked run")
 	require.NoError(t, err)
-	require.NoError(t, s.CommandMergeMetadata("o/r", 1, pyjson.O(RunEventSlackBlocked, pyjson.O("generation", 1))))
+	require.NoError(t, s.CommandMergeMetadata(testRunID(t, s, "o/r", 1), pyjson.O(RunEventSlackBlocked, pyjson.O("generation", 1))))
 	apply("up")
 	for range 2 {
 		events, err := s.BlockedMonitorEvents(ctx, []string{"o/r"})
@@ -228,13 +228,13 @@ func TestForeignCommitCheck(t *testing.T) {
 	seedCommandRun(t, s, 2)
 	check := func(issue, pr int, head, base string) (*pyjson.Object, string) {
 		t.Helper()
-		payload, resume, err := s.ForeignCommitCheck("o/r", issue, pr, head, base)
+		payload, resume, err := s.ForeignCommitCheck(testRunID(t, s, "o/r", issue), pr, head, base)
 		require.NoError(t, err)
 		return fixtureJSON(payload), resume
 	}
 	record := func(payload *pyjson.Object) {
 		t.Helper()
-		_, err := s.RecordRunNotification("o/r", 1, RunEventForeignCommitCheck, fixtureAs[ForeignCommitObservation](payload))
+		_, err := s.RecordRunNotification(testRunID(t, s, "o/r", 1), RunEventForeignCommitCheck, fixtureAs[ForeignCommitObservation](payload))
 		require.NoError(t, err)
 	}
 	resume := func() string {
@@ -242,9 +242,9 @@ func TestForeignCommitCheck(t *testing.T) {
 		// A resumed run is reclaimed into PR watching before it can block again.
 		_, err := s.conn.Exec(context.Background(), `UPDATE agent_runs SET status='pr_watching' WHERE github_issue_number=1`)
 		require.NoError(t, err)
-		_, err = s.commandMarkBlocked("o/r", 1, "foreign commits")
+		_, err = s.commandMarkBlocked(testRunID(t, s, "o/r", 1), "foreign commits")
 		require.NoError(t, err)
-		_, err = s.CommandResume("o/r", 1, false, "operator", "base checked")
+		_, err = s.CommandResume(testRunID(t, s, "o/r", 1), false, "operator", "base checked")
 		require.NoError(t, err)
 		var id string
 		require.NoError(t, s.conn.QueryRow(context.Background(), "SELECT max(event_id)::text FROM run_events WHERE kind=$1", RunEventResumed).Scan(&id))
@@ -294,7 +294,7 @@ func TestForeignCommitCheck(t *testing.T) {
 	_, pending = check(1, 7, "abc", "develop")
 	require.Equal(t, third, pending)
 
-	_, _, err := s.ForeignCommitCheck("o/r", 0, 7, "abc", "develop")
+	_, _, err := s.ForeignCommitCheck("bad", 7, "abc", "develop")
 	require.Error(t, err)
 }
 
@@ -312,7 +312,7 @@ func TestReserveObservation(t *testing.T) {
 		return n
 	}
 	// Without an observation the slot stays free.
-	reserved, err := s.reserveObservation("o/r", 1, generation)
+	reserved, err := s.reserveObservation(testRunID(t, s, "o/r", 1), generation)
 	require.NoError(t, err)
 	require.Nil(t, reserved)
 	first := pyjson.O("summary", "first", "location", "a.go", "concern", "c", "benefit", "b")
@@ -323,12 +323,12 @@ func TestReserveObservation(t *testing.T) {
 	launcherExec(t, s, `INSERT INTO pm_step_executions(step_execution_id,agent_run_id,run_generation,step_kind,dedupe_key,input_sha256,input,state,result,result_sha256,completed_at,effect_state,deadline_at) SELECT '5bc248c1-2bf1-420e-b4c5-6b3b7c93d827',run_id,$1::uuid,'planning','claim:second',repeat('0',64),'{}','completed','{"action":"handoff_engineer"}',repeat('0',64),now(),'applied',now()+interval '1 hour' FROM agent_runs`, generation)
 	launcherExec(t, s, `INSERT INTO engineer_submissions(submission_id,agent_run_id,pm_step_execution_id,run_generation,base_sha,submitted_head_sha,result_kind,verification_evidence,details,payload_sha256,submitted_at) SELECT '81990bd6-b087-449a-9be4-540b94275a10',run_id,'5bc248c1-2bf1-420e-b4c5-6b3b7c93d827',$1::uuid,repeat('a',40),repeat('c',40),'candidate','{"commands":["x"]}','{"observation":{"summary":"second","location":"b.go","concern":"c","benefit":"b"}}',repeat('0',64),now()+interval '1 minute' FROM agent_runs`, generation)
 
-	reserved, err = s.reserveObservation("o/r", 1, "00000000-0000-4000-8000-000000000000")
+	reserved, err = s.reserveObservation(testRunID(t, s, "o/r", 1), "00000000-0000-4000-8000-000000000000")
 	require.NoError(t, err)
 	require.Nil(t, reserved, "a superseded generation must not file")
 	require.Zero(t, events())
 
-	reserved, err = s.reserveObservation("o/r", 1, generation)
+	reserved, err = s.reserveObservation(testRunID(t, s, "o/r", 1), generation)
 	require.NoError(t, err)
 	require.True(t, pyjson.Equal(pyjson.O("submission_id", a.IDs[0], "observation", first), reserved))
 	require.Equal(t, 1, events())
@@ -338,7 +338,7 @@ func TestReserveObservation(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, pyjson.Equal(reserved, stored))
 
-	reserved, err = s.reserveObservation("o/r", 1, generation)
+	reserved, err = s.reserveObservation(testRunID(t, s, "o/r", 1), generation)
 	require.NoError(t, err)
 	require.Nil(t, reserved)
 	require.Equal(t, 1, events())

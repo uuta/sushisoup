@@ -13,7 +13,7 @@ import (
 
 func readEvidence(t *testing.T, s *Store, repo string, issue int) []map[string]any {
 	t.Helper()
-	raw, err := s.RunEvidence(context.Background(), repo, issue)
+	raw, err := s.RunEvidence(context.Background(), testRunID(t, s, repo, issue))
 	require.NoError(t, err)
 	var v struct {
 		Generations []map[string]any `json:"generations"`
@@ -28,7 +28,7 @@ func TestRunEvidenceAndUsage(t *testing.T) {
 	a := seedEngineerSubmission(t, s, false)
 	launcherExec(t, s, `UPDATE pm_step_executions SET input=input||jsonb_build_object('head_sha',$1::text)`, a.Head)
 	require.Nil(t, readEvidence(t, s, "o/r", 1)[0]["submitted_head_sha"], "PM input is not an Engineer submission")
-	r, err := s.GetLauncherRun(ctx, "o/r", 1)
+	r, err := s.ResolveRun(ctx, "", "o/r", 1)
 	require.NoError(t, err)
 	require.NoError(t, s.RecordIssueSnapshot(ctx, r, IssueSnapshot{Title: "Captured contract", Body: "Original", State: "OPEN"}))
 	launcherExec(t, s, `INSERT INTO engineer_submissions(submission_id,agent_run_id,pm_step_execution_id,run_generation,base_sha,submitted_head_sha,result_kind,verification_evidence,payload_sha256)

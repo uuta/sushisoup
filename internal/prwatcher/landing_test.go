@@ -87,11 +87,11 @@ func TestLandingBothPaths(t *testing.T) {
 					r.MergeFacts = fixtureAs[store.MergeObservation](landingFacts())
 					done := run.Copy()
 					done.Set("status", "done")
-					db.EXPECT().MarkDone("o/r", 12, mock.Anything, []string{"pr_watching"}).Run(func(_ string, _ int, mdTyped *store.WatcherMetadata, _ []string) {
+					db.EXPECT().MarkDone(fixtureRunID(12), mock.Anything, []string{"pr_watching"}).Run(func(_ string, mdTyped *store.WatcherMetadata, _ []string) {
 						md := fixtureJSON(mdTyped)
 						facts = objectOrEmpty(md.Get("merge_record"))
 					}).Return(fixtureAs[store.WatcherRun](done), nil).Once()
-					n.EXPECT().Done(fixtureMatch[*store.WatcherRun](run)).Return(true, nil).Once()
+
 					s := newReconcileState(fixtureAs[store.WatcherRun](run), r, db, nil, n, &bytes.Buffer{})
 					s.ciClient = *c
 					_, _, err := s.merged()
@@ -128,8 +128,8 @@ func TestMergeFactsRetry(t *testing.T) {
 	expect(g, args, 0, jsonText(t, fixtures[args[4]]), "")
 	done := run.Copy()
 	done.Set("status", "done")
-	db.EXPECT().MarkDone("o/r", 12, mock.Anything, []string{"pr_watching"}).Return(fixtureAs[store.WatcherRun](done), nil).Once()
-	n.EXPECT().Done(fixtureMatch[*store.WatcherRun](run)).Return(true, nil).Once()
+	db.EXPECT().MarkDone(fixtureRunID(12), mock.Anything, []string{"pr_watching"}).Return(fixtureAs[store.WatcherRun](done), nil).Once()
+
 	row, _, err = s.merged()
 	require.NoError(t, err)
 	require.Equal(t, "done", fixtureJSON(row).Get("status"))
@@ -183,7 +183,7 @@ func TestExternalMergeFactsRetry(t *testing.T) {
 	db.EXPECT().CompleteObservedMerge(fixtureMatch[*store.WatcherRun](run), 45, fixturePredicate[*store.MergeObservation](func(f *pyjson.Object) bool {
 		return pyjson.Equal(f.Get("landing_shas"), []string{landedTip}) && pyjson.Equal(f.Get("merge_method"), "merge")
 	})).Return(fixtureAs[store.WatcherRun](done), nil).Once()
-	n.EXPECT().Done(fixtureMatch[*store.WatcherRun](run)).Return(true, nil).Once()
+
 	completed, err = ReconcileMerges(db, repos, observer, n, &warnings)
 	require.NoError(t, err)
 	require.Len(t, completed, 1)
@@ -210,7 +210,7 @@ func TestPassPendingContractCommentOnMergedPR(t *testing.T) {
 			}
 			db.EXPECT().ListPRWatchRuns().Return(fixtureRows[store.WatcherRun]([]*pyjson.Object{run}), nil).Once()
 			fetch.EXPECT().FetchPRReality("o/r", 45, 4).Return(r, nil).Once()
-			db.EXPECT().RecordIssueLabelProjectionObservation("o/r", 12, "pr_watching", 45, "feat/12", mock.Anything, mock.Anything).Return(fixtureAs[store.WatcherRun](run), true, nil).Once()
+			db.EXPECT().RecordIssueLabelProjectionObservation(fixtureRunID(12), "pr_watching", 45, "feat/12", mock.Anything, mock.Anything).Return(fixtureAs[store.WatcherRun](run), true, nil).Once()
 			sent := n.EXPECT().ContractReset(fixtureMatch[*store.WatcherRun](run), contractResetMessage).Return(nil).Once()
 			ack := run.Copy()
 			md := objectOrEmpty(run.Get("metadata")).Copy()
@@ -224,14 +224,14 @@ func TestPassPendingContractCommentOnMergedPR(t *testing.T) {
 				expect(g, []string{"gh", "api", "--method", "GET", "repos/o/r/commits/" + landedTip}, 0, jsonText(t, fixtures["repos/o/r/commits/"+landedTip]), "")
 				want = ack.Copy()
 				want.Set("status", "done")
-				written := db.EXPECT().MarkDone("o/r", 12, mock.Anything, []string{"pr_watching"}).Run(func(_ string, _ int, mdTyped *store.WatcherMetadata, _ []string) {
+				db.EXPECT().MarkDone(fixtureRunID(12), mock.Anything, []string{"pr_watching"}).Run(func(_ string, mdTyped *store.WatcherMetadata, _ []string) {
 					md := fixtureJSON(mdTyped)
 					facts := objectOrEmpty(md.Get("merge_record"))
 					require.Equal(t, "merge", facts.Get("merge_method"))
 					require.Equal(t, shas, fixtureAs[store.MergeObservation](facts).LandingSHAs)
 					require.Equal(t, landedBase, facts.Get("base_sha"))
 				}).Return(fixtureAs[store.WatcherRun](want), nil).Once().NotBefore(acknowledged)
-				n.EXPECT().Done(fixtureMatch[*store.WatcherRun](ack)).Return(true, nil).Once().NotBefore(written)
+
 			}
 			var warnings bytes.Buffer
 			rows, err := CheckOnce(PassDependencies{DB: db, Fetch: fetch, Notifier: n, CIClient: *c, Stderr: &warnings})

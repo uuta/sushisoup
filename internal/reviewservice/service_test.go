@@ -43,8 +43,9 @@ func TestStatusIssueParserAndArguments(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			db := NewMockStore(t)
 			if tc.issue != 0 {
-				db.EXPECT().ReviewRunSnapshot("test/repo", tc.issue).Return(selectedRun(), nil).Once()
-				db.EXPECT().ReviewCurrent("test/repo", tc.issue).Return(&store.ReviewExecution{State: "queued"}, nil).Once()
+				db.EXPECT().ResolveRun(mock.Anything, "", "test/repo", tc.issue).Return(store.LauncherRun{ID: fixtureRunID(tc.issue)}, nil).Once()
+				db.EXPECT().ReviewRunSnapshot(fixtureRunID(tc.issue)).Return(selectedRun(), nil).Once()
+				db.EXPECT().ReviewCurrent(fixtureRunID(tc.issue)).Return(&store.ReviewExecution{State: "queued"}, nil).Once()
 				db.EXPECT().Close().Once()
 			}
 			d, root := isolatedDependencies(t, db)
@@ -143,8 +144,8 @@ func TestLockFileRefusesSecondOwner(t *testing.T) {
 }
 
 func TestCommentFenceAndShellQuote(t *testing.T) {
-	body := BlockedCommentBody("model ~~~~ reason", "owner/repo's", 3)
-	if !strings.Contains(body, "\n~~~~~\nmodel ~~~~ reason\n~~~~~\n") || !strings.Contains(body, "sushisoup resume 'owner/repo'\"'\"'s#3'") {
+	body := BlockedCommentBody("model ~~~~ reason", "run-id")
+	if !strings.Contains(body, "\n~~~~~\nmodel ~~~~ reason\n~~~~~\n") || !strings.Contains(body, "sushisoup resume --run run-id") {
 		t.Fatal(body)
 	}
 }

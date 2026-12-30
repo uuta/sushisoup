@@ -11,10 +11,8 @@ import (
 
 // CommandResume changes a blocked or cancelled run and appends its audit in the same
 // transaction. A losing concurrent caller cannot reset budgets or append history.
-func (s *Store) CommandResume(repo string, issue int, reset bool, actor, reason string) (*ResumeResult, error) {
-	if err := validateCommandCoordinates(repo, issue); err != nil {
-		return nil, err
-	}
+func (s *Store) CommandResume(runID string, reset bool, actor, reason string) (*ResumeResult, error) {
+
 	if pytext.Strip(actor) == "" || pytext.Strip(reason) == "" {
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "resume requires an actor and reason")
 	}
@@ -23,11 +21,11 @@ func (s *Store) CommandResume(repo string, issue int, reset bool, actor, reason 
 		return nil, err
 	}
 	defer tx.Rollback(reviewContext)
-	run, err := readResumeRun(tx, "repository_full_name=$1 AND github_issue_number=$2 FOR UPDATE", repo, issue)
+	run, err := readResumeRun(tx, "run_id=$1 FOR UPDATE", runID)
 	if err != nil {
 		return nil, err
 	}
-	if err := resumeRunEligibility(run, fmt.Sprintf("%s#%d", repo, issue)); err != nil {
+	if err := resumeRunEligibility(run, fmt.Sprintf("%s", runID)); err != nil {
 		return nil, err
 	}
 	cancelled := run.Get("status") == "cancelled"

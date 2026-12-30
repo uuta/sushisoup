@@ -84,7 +84,7 @@ func TestEscapeDoneRunAndMigration(t *testing.T) {
 	apply("up")
 	watcherSeed(t, s, 1)
 	watcherExec(t, s, `INSERT INTO work_records(producer,repository,issue_number,agent_run_id) SELECT 'sushisoup',repository_full_name,github_issue_number,run_id FROM agent_runs`)
-	_, err := s.MarkDone("o/r", 1, fixtureAs[WatcherMetadata](pyjson.O("merge_record", savedMergeFacts("rebase"))), []string{"pr_watching"})
+	_, err := s.MarkDone(testRunID(t, s, "o/r", 1), fixtureAs[WatcherMetadata](pyjson.O("merge_record", savedMergeFacts("rebase"))), []string{"pr_watching"})
 	require.NoError(t, err)
 	before := watcherRun(t, s)
 	rows, err := s.EscapeRecords(ctx, []string{"o/r"})

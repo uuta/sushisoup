@@ -96,3 +96,16 @@ func TestRestoreRejectsUnreservedCommit(t *testing.T) {
 	require.ErrorContains(t, err, "HEAD changed")
 	require.Equal(t, forged, f.git(f.wt, "rev-parse", "HEAD"))
 }
+
+func TestRestoreSuffixedBranch(t *testing.T) {
+	f := newFixture(t, false)
+	branch := "feat/145-71bea99c"
+	f.git(f.wt, "branch", "-m", branch)
+	f.git(f.wt, "branch", "feat/145", f.old)
+	got, err := f.r.RestoreBaseTree(f.wt, "develop", "origin", branch, "main", f.old, f.feature, "suffixed", RestoreOutcome{},
+		func(RestoreOutcome) error { return nil })
+	require.NoError(t, err)
+	require.Equal(t, f.old, got.BaseSHA)
+	require.Empty(t, f.git(f.wt, "diff", f.old, "HEAD"))
+	require.Equal(t, f.old, f.git(f.wt, "rev-parse", "refs/heads/feat/145"))
+}

@@ -152,57 +152,57 @@ func TestReviewCommentLifecycle(t *testing.T) {
 	watcherSeed(t, s, 1)
 	f := commentFields("valid_must_fix")
 	f.OriginalCommitSHA, f.OriginalCreatedAt = new("oldsha"), new(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Format(time.RFC3339))
-	row, err := s.UpsertReviewComment("o/r", 1, f)
+	row, err := s.UpsertReviewComment(testRunID(t, s, "o/r", 1), f)
 	require.NoError(t, err)
 	require.Equal(t, "3409641728:abc", fixtureJSON(row).Get("comment_key"))
 	require.Equal(t, "unresolved", fixtureJSON(row).Get("resolution_status"))
 	require.Equal(t, fixtureJSON(row).Get("original_created_at"), row.Timestamp())
 	key := "3409641728:abc"
-	row, err = s.MarkReviewCommentHandedOff("o/r", 1, key)
+	row, err = s.MarkReviewCommentHandedOff(testRunID(t, s, "o/r", 1), key)
 	require.NoError(t, err)
 	handoff := fixtureJSON(row).Get("handed_off_at")
 	require.NotNil(t, handoff)
-	row, err = s.MarkReviewCommentHandedOff("o/r", 1, key)
+	row, err = s.MarkReviewCommentHandedOff(testRunID(t, s, "o/r", 1), key)
 	require.NoError(t, err)
 	require.Equal(t, handoff, fixtureJSON(row).Get("handed_off_at"))
-	row, err = s.RecordReviewCommentResolution("o/r", 1, key, ReviewCommentResolution{ResolutionStatus: "addressed", PMDecision: "valid_must_fix", AddressedByCommitSHA: "fixsha", VerificationSummary: "tests green", VerificationRefs: []any{"ci/1"}})
+	row, err = s.RecordReviewCommentResolution(testRunID(t, s, "o/r", 1), key, ReviewCommentResolution{ResolutionStatus: "addressed", PMDecision: "valid_must_fix", AddressedByCommitSHA: "fixsha", VerificationSummary: "tests green", VerificationRefs: []any{"ci/1"}})
 	require.NoError(t, err)
 	require.NotNil(t, fixtureJSON(row).Get("resolved_at"))
 	before := row
 	f.WatcherVerdict, f.OriginalCommitSHA, f.OriginalCreatedAt, f.OriginalBody = "valid_optional", nil, nil, new("new finding")
-	row, err = s.UpsertReviewComment("o/r", 1, f)
+	row, err = s.UpsertReviewComment(testRunID(t, s, "o/r", 1), f)
 	require.NoError(t, err)
 	for _, key := range []string{"initial_watcher_verdict", "pm_decision", "resolution_status", "resolved_at", "handed_off_at", "addressed_by_commit_sha", "verification_summary", "verification_refs", "original_commit_sha", "original_created_at", "first_seen_at"} {
 		require.True(t, pyjson.Equal(fixtureJSON(before).Get(key), fixtureJSON(row).Get(key)), key)
 	}
 	require.Equal(t, "new finding", fixtureJSON(row).Get("original_body"))
 	require.Equal(t, "valid_optional", fixtureJSON(row).Get("watcher_verdict"))
-	got, err := s.GetReviewComment("o/r", 1, key)
+	got, err := s.GetReviewComment(testRunID(t, s, "o/r", 1), key)
 	require.NoError(t, err)
 	require.True(t, fixtureEqual(row, got))
 	f.GithubCommentID, f.BodyHash = big.NewInt(-123), "def"
-	second, err := s.UpsertReviewComment("o/r", 1, f)
+	second, err := s.UpsertReviewComment(testRunID(t, s, "o/r", 1), f)
 	require.NoError(t, err)
 	require.Equal(t, fixtureJSON(second).Get("first_seen_at"), second.Timestamp())
 	watcherExec(t, s, "UPDATE review_comments SET first_seen_at='2000-01-01' WHERE comment_key='-123:def'")
-	rows, err := s.ListReviewComments("o/r", 1)
+	rows, err := s.ListReviewComments(testRunID(t, s, "o/r", 1))
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
 	require.Equal(t, "-123:def", fixtureJSON(rows[0]).Get("comment_key"))
-	rows, err = s.ListReviewComments("o/r", 99)
+	rows, err = s.ListReviewComments(testRunID(t, s, "o/r", 99))
 	require.NoError(t, err)
 	require.Empty(t, rows)
 	for _, coords := range []struct {
 		repo  string
 		issue int
 	}{{"o/r", 99}, {"other/repo", 1}} {
-		for _, method := range []func(string, int, string) (*ReviewComment, error){s.GetReviewComment, s.MarkReviewCommentHandedOff} {
-			_, err := method(coords.repo, coords.issue, key)
-			watcherError(t, err, "RuntimeError", fmt.Sprintf("review_comments row '3409641728:abc' not found for %s#%d", coords.repo, coords.issue))
+		for _, method := range []func(string, string) (*ReviewComment, error){s.GetReviewComment, s.MarkReviewCommentHandedOff} {
+			_, err := method(testRunID(t, s, coords.repo, coords.issue), key)
+			watcherError(t, err, "RuntimeError", "review_comments row '3409641728:abc' not found for "+testRunID(t, s, coords.repo, coords.issue))
 		}
 	}
-	_, err = s.UpsertReviewComment("o/r", 99, f)
-	watcherError(t, err, "RuntimeError", "agent_runs row not found for review comment upsert: o/r#99")
+	_, err = s.UpsertReviewComment(testRunID(t, s, "o/r", 99), f)
+	watcherError(t, err, "RuntimeError", "agent_runs row not found for review comment upsert: "+testRunID(t, s, "o/r", 99))
 }
 
 // app.agent_runs.record_review_comment_resolution: both passes and nil refs.
@@ -212,42 +212,42 @@ func TestReviewCommentRecord(t *testing.T) {
 	for _, verdict := range []string{"valid_must_fix", "needs_user_judgment", "valid_optional", "needs_pm_validation"} {
 		f := commentFields(verdict)
 		f.BodyHash = verdict
-		_, err := s.UpsertReviewComment("o/r", 1, f)
+		_, err := s.UpsertReviewComment(testRunID(t, s, "o/r", 1), f)
 		require.NoError(t, err)
 		key := "3409641728:" + verdict
 		resolution := ReviewCommentResolution{ResolutionStatus: "rejected", VerificationSummary: "reason"}
 		if verdict == "valid_must_fix" || verdict == "needs_user_judgment" {
-			_, err = s.RecordReviewCommentResolution("o/r", 1, key, resolution)
+			_, err = s.RecordReviewCommentResolution(testRunID(t, s, "o/r", 1), key, resolution)
 			watcherError(t, err, "ValueError", fmt.Sprintf("resolution_status 'rejected' is not allowed for a comment the watcher judged '%s': record 'addressed' with a verified fix commit, or escalate to a human with resolution_status 'needs_user_judgment'", verdict))
 			continue
 		}
 		resolution.PMDecision, resolution.VerificationRefs = "invalid", []any{"docs"}
 		resolution.RejectionReplyID, resolution.RejectionReplyBodyHash, resolution.RejectionReplyAuthorLogin = 777, "hash", "pm-user"
-		row, err := s.RecordReviewCommentResolution("o/r", 1, key, resolution)
+		row, err := s.RecordReviewCommentResolution(testRunID(t, s, "o/r", 1), key, resolution)
 		require.NoError(t, err)
 		require.Equal(t, "pm-user", fixtureJSON(row).Get("rejection_reply_author_login"))
 		require.True(t, pyjson.Equal(777, fixtureJSON(row).Get("rejection_reply_id")))
 		if verdict == "needs_pm_validation" {
 			resolution.ResolutionStatus, resolution.PMDecision = "unresolved", "valid_must_fix"
-			row, err = s.RecordReviewCommentResolution("o/r", 1, key, resolution)
+			row, err = s.RecordReviewCommentResolution(testRunID(t, s, "o/r", 1), key, resolution)
 			require.NoError(t, err)
 			require.Nil(t, fixtureJSON(row).Get("resolved_at"))
 			resolution.ResolutionStatus, resolution.PMDecision = "rejected", "invalid"
-			_, err = s.RecordReviewCommentResolution("o/r", 1, key, resolution)
+			_, err = s.RecordReviewCommentResolution(testRunID(t, s, "o/r", 1), key, resolution)
 			watcherError(t, err, "ValueError", "resolution_status 'rejected' is not allowed for a comment the watcher judged 'needs_pm_validation': record 'addressed' with a verified fix commit, or escalate to a human with resolution_status 'needs_user_judgment'")
 			continue
 		}
 		resolution.VerificationRefs = nil
-		row, err = s.RecordReviewCommentResolution("o/r", 1, key, resolution)
+		row, err = s.RecordReviewCommentResolution(testRunID(t, s, "o/r", 1), key, resolution)
 		require.NoError(t, err)
 		require.True(t, pyjson.Equal([]any{"docs"}, fixtureJSON(row).Get("verification_refs")))
 		resolution.VerificationRefs = []any{}
-		row, err = s.RecordReviewCommentResolution("o/r", 1, key, resolution)
+		row, err = s.RecordReviewCommentResolution(testRunID(t, s, "o/r", 1), key, resolution)
 		require.NoError(t, err)
 		require.True(t, pyjson.Equal([]any{}, fixtureJSON(row).Get("verification_refs")))
 	}
-	_, err := s.RecordReviewCommentResolution("o/r", 99, "1:abc", ReviewCommentResolution{ResolutionStatus: "rejected", VerificationSummary: "reason"})
-	watcherError(t, err, "RuntimeError", "review_comments row '1:abc' not found for o/r#99")
+	_, err := s.RecordReviewCommentResolution(testRunID(t, s, "o/r", 99), "1:abc", ReviewCommentResolution{ResolutionStatus: "rejected", VerificationSummary: "reason"})
+	watcherError(t, err, "RuntimeError", "review_comments row '1:abc' not found for "+testRunID(t, s, "o/r", 99))
 }
 
 // Invalid evidence must fail before reading a row, even on an unopened Store.
@@ -266,7 +266,7 @@ func TestReviewCommentValidationBeforeDB(t *testing.T) {
 		{ReviewCommentResolution{ResolutionStatus: "bad", PMDecision: "bad", VerificationRefs: "bad"}, "pm_decision must be one of: valid_must_fix, valid_optional, invalid, needs_user_judgment"},
 		{ReviewCommentResolution{ResolutionStatus: "bad", VerificationRefs: "bad"}, "verification_refs must be a JSON array (list)"},
 	} {
-		_, err := s.RecordReviewCommentResolution("o/r", 1, "1:abc", tc.f)
+		_, err := s.RecordReviewCommentResolution(testRunID(t, s, "o/r", 1), "1:abc", tc.f)
 		watcherError(t, err, "ValueError", tc.message)
 	}
 	for _, tc := range []struct {
@@ -281,7 +281,7 @@ func TestReviewCommentValidationBeforeDB(t *testing.T) {
 	} {
 		f := commentFields("invalid")
 		tc.change(&f)
-		_, err := s.UpsertReviewComment("o/r", 1, f)
+		_, err := s.UpsertReviewComment(testRunID(t, s, "o/r", 1), f)
 		watcherError(t, err, "ValueError", tc.message)
 	}
 }
@@ -290,7 +290,7 @@ func TestReviewCommentValidationBeforeDB(t *testing.T) {
 func TestReviewCommentConstraints(t *testing.T) {
 	s, _ := testStore(t)
 	watcherSeed(t, s, 1)
-	_, err := s.UpsertReviewComment("o/r", 1, commentFields("valid_must_fix"))
+	_, err := s.UpsertReviewComment(testRunID(t, s, "o/r", 1), commentFields("valid_must_fix"))
 	require.NoError(t, err)
 	for _, tc := range []struct{ sql, constraint string }{
 		{"UPDATE review_comments SET resolution_status='rejected',resolved_at=now(),verification_summary='reason'", "review_comments_blocking_not_rejectable_check"},
@@ -333,7 +333,7 @@ func TestReviewCommentLegacyNormalization(t *testing.T) {
 			if shape == "top-level" {
 				f.Source = "top_level"
 			}
-			_, err := s.UpsertReviewComment("o/r", 1, f)
+			_, err := s.UpsertReviewComment(testRunID(t, s, "o/r", 1), f)
 			require.NoError(t, err)
 			if constraint != "" {
 				watcherExec(t, s, "ALTER TABLE review_comments DROP CONSTRAINT "+constraint)
@@ -353,9 +353,9 @@ func TestReviewCommentLegacyNormalization(t *testing.T) {
 				sql := "ALTER TABLE review_comments ADD CONSTRAINT " + constraint + strings.SplitN(strings.SplitN(string(raw), "ADD CONSTRAINT "+constraint, 2)[1], "NOT VALID;", 2)[0] + "NOT VALID;"
 				watcherExec(t, s, sql)
 			}
-			before, err := s.GetReviewComment("o/r", 1, "3409641728:abc")
+			before, err := s.GetReviewComment(testRunID(t, s, "o/r", 1), "3409641728:abc")
 			require.NoError(t, err)
-			row, err := s.UpsertReviewComment("o/r", 1, f)
+			row, err := s.UpsertReviewComment(testRunID(t, s, "o/r", 1), f)
 			require.NoError(t, err)
 			if shape == "blocking" || strings.HasPrefix(shape, "actorless") {
 				require.Equal(t, "unresolved", fixtureJSON(row).Get("resolution_status"))
@@ -387,7 +387,7 @@ func TestReviewCommentStaleWrite(t *testing.T) {
 		t.Run(mutation, func(t *testing.T) {
 			s, url := testStore(t)
 			watcherSeed(t, s, 1)
-			_, err := s.UpsertReviewComment("o/r", 1, commentFields("invalid"))
+			_, err := s.UpsertReviewComment(testRunID(t, s, "o/r", 1), commentFields("invalid"))
 			require.NoError(t, err)
 			// PostgreSQL rule changes the stored row between SELECT and fenced UPDATE.
 			// A separate connection owns its table lock; the reader proceeds normally.
@@ -401,7 +401,7 @@ func TestReviewCommentStaleWrite(t *testing.T) {
 			require.NoError(t, err)
 			result := make(chan error, 1)
 			go func() {
-				_, err := s.RecordReviewCommentResolution("o/r", 1, "3409641728:abc", ReviewCommentResolution{ResolutionStatus: "rejected", VerificationSummary: "reason"})
+				_, err := s.RecordReviewCommentResolution(testRunID(t, s, "o/r", 1), "3409641728:abc", ReviewCommentResolution{ResolutionStatus: "rejected", VerificationSummary: "reason"})
 				result <- err
 			}()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -419,7 +419,7 @@ func TestReviewCommentStaleWrite(t *testing.T) {
 			require.NoError(t, tx.Commit(ctx))
 			select {
 			case err = <-result:
-				watcherError(t, err, "RuntimeError", "review_comments row '3409641728:abc' changed identity/verdict or was not found for o/r#1; refusing a stale resolution write")
+				watcherError(t, err, "RuntimeError", "review_comments row '3409641728:abc' changed identity/verdict or was not found for "+testRunID(t, s, "o/r", 1)+"; refusing a stale resolution write")
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}
@@ -431,30 +431,30 @@ func TestReviewQuestionReplyPersistence(t *testing.T) {
 	s, _ := testStore(t)
 	watcherSeed(t, s, 1)
 	f := ReviewCommentFields{GithubCommentID: big.NewInt(1), BodyHash: "abc", PRNumber: 7, Source: "inline_review", WatcherVerdict: "needs_pm_validation"}
-	row, err := s.UpsertReviewComment("o/r", 1, f)
+	row, err := s.UpsertReviewComment(testRunID(t, s, "o/r", 1), f)
 	require.NoError(t, err)
 	key := pyjson.Str(fixtureJSON(row).Get("comment_key"))
 	// Simulate an authenticated rejection written before migration 028.
 	watcherExec(t, s, `UPDATE review_comments SET rejection_reply_id=99,rejection_reply_body_hash='oldhash',rejection_reply_author_login='uuta' WHERE comment_key=$1`, key)
 	question := ReviewCommentResolution{ResolutionStatus: "needs_user_judgment", PMDecision: "needs_user_judgment", VerificationSummary: "policy", UserQuestion: "Which speed?", RejectionReplyID: 2, RejectionReplyBodyHash: "qhash", RejectionReplyAuthorLogin: "uuta"}
-	row, err = s.RecordReviewCommentResolution("o/r", 1, key, question)
+	row, err = s.RecordReviewCommentResolution(testRunID(t, s, "o/r", 1), key, question)
 	require.NoError(t, err)
 	require.True(t, pyjson.Equal(2, fixtureJSON(row).Get("user_question_reply_id")))
 	require.True(t, pyjson.Equal([]any{99, 2}, fixtureJSON(row).Get("runner_reply_ids")))
 	// Refresh preserves the anchor; a later rejection and a new question retain
 	// all runner IDs, including the rejected reply from the previous decision.
-	_, err = s.UpsertReviewComment("o/r", 1, f)
+	_, err = s.UpsertReviewComment(testRunID(t, s, "o/r", 1), f)
 	require.NoError(t, err)
 	rejection := ReviewCommentResolution{ResolutionStatus: "rejected", PMDecision: "invalid", VerificationSummary: "owner accepts speed", VerificationRefs: []any{"reply/3"}, RejectionReplyID: 4, RejectionReplyBodyHash: "rhash", RejectionReplyAuthorLogin: "uuta"}
-	_, err = s.RecordReviewCommentResolution("o/r", 1, key, rejection)
+	_, err = s.RecordReviewCommentResolution(testRunID(t, s, "o/r", 1), key, rejection)
 	require.NoError(t, err)
 	question.RejectionReplyID = 5
-	_, err = s.RecordReviewCommentResolution("o/r", 1, key, question)
+	_, err = s.RecordReviewCommentResolution(testRunID(t, s, "o/r", 1), key, question)
 	require.NoError(t, err)
 	// A subsequent must-fix decision must preserve the answer context anchor.
-	_, err = s.RecordReviewCommentResolution("o/r", 1, key, ReviewCommentResolution{ResolutionStatus: "unresolved", PMDecision: "valid_must_fix", VerificationSummary: "owner requested 250ms", VerificationRefs: []any{"reply/6"}})
+	_, err = s.RecordReviewCommentResolution(testRunID(t, s, "o/r", 1), key, ReviewCommentResolution{ResolutionStatus: "unresolved", PMDecision: "valid_must_fix", VerificationSummary: "owner requested 250ms", VerificationRefs: []any{"reply/6"}})
 	require.NoError(t, err)
-	rows, err := s.ListReviewComments("o/r", 1)
+	rows, err := s.ListReviewComments(testRunID(t, s, "o/r", 1))
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.True(t, pyjson.Equal(5, fixtureJSON(rows[0]).Get("user_question_reply_id")))

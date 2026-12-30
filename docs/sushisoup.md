@@ -49,8 +49,18 @@ and status.
 
 Choose one `base:<branch>` label or pass `--base BRANCH` to `sushisoup run`.
 Using both is refused even if the values match. With no selection, the run uses
-`default_branch` from `repositories.yml`. The chosen branch starts
-`feat/<issue>` from `origin` and becomes the PR target. The launcher refuses
+`default_branch` from `repositories.yml`. The chosen branch on `origin` becomes the PR target. An open issue can have
+one run per base branch. For example, run
+`sushisoup run 'owner/repo#123' --base main` and
+`sushisoup run 'owner/repo#123' --base develop` to start both independently.
+The launcher reserves a branch and worktree name when it queues each run. It uses
+`feat/123` and worktree `123` when available, and appends a short run ID when
+another run already owns those names. Existing runs keep their names. Before
+queuing another base, the launcher checks the existing runs' open PRs for
+references that could close the issue. Replace closing references in PR text
+with ordinary issue references. If an already-published commit can close the
+issue, finish that PR before queuing another base. Follow-up pushes can add
+safe commits to an existing PR with such a commit in its history. The launcher refuses
 multiple `base:` labels, invalid branch names, the issue's own feature branch,
 and explicitly selected branches confirmed missing on origin. Fix the labels
 and leave `status:ready` in place. The launcher logs each refusal and uses the
@@ -123,7 +133,9 @@ are preserved.
 
 The projector loads the shared repositories config, selects only enabled
 repositories owned by its authenticated runner/machine identity, takes a
-PostgreSQL advisory lock per issue, re-reads the row, and then edits GitHub.
+PostgreSQL advisory lock per issue, re-reads all runs for the issue, and then edits GitHub. Among unfinished runs,
+blocked takes precedence. Otherwise the least advanced run determines the
+status label, and an attention label appears when any unfinished run needs it.
 Malformed historical retry timestamps are treated as due rather than aborting
 the batch. Failures only update projection retry metadata. Backoff is
 exponential from 1 second and capped at 60 seconds; a later pass always derives
@@ -227,8 +239,8 @@ creates or starts a replacement terminal.
 `done` runs cannot resume. Relabeling an existing cancelled Issue
 with `status:ready` never authorizes a claim, including pre-work setup failures.
 For a new Issue, `sushisoup run` queues the first claim and `status:ready`
-authorizes the launcher to claim it directly. Choose the command before
-applying `status:ready` if you want to set the base with `--base`.
+authorizes the launcher to claim it directly. Once an issue has a run, the
+label never creates another one. Use `sushisoup run` to queue another base.
 
 ## Blocked and done
 
@@ -236,7 +248,9 @@ A blocked transition commits its reason first. A best-effort issue comment tells
 the operator to resolve the prerequisite and inspect uncertain external effects.
 After confirming retry is safe, run
 `sushisoup resume 'owner/repo#123' --reason 'Block investigated; safe to retry'`.
-It requires exactly one blocked or cancelled row and atomically appends the actor,
+If the issue has multiple runs, the command lists them and requires
+`sushisoup resume --run <id>`. Resume requires a blocked or cancelled run and
+atomically appends the actor,
 timestamp, reason and previous block/budget to `metadata.resume_history`. Use
 `--reset-fix-rounds` only when granting a fresh `pr_review_fix_rounds` allowance;
 other budgets stay unchanged. The committed audit is also posted to the Issue.
@@ -246,9 +260,12 @@ committed. The launcher reclaims runs returned to `ready`. A resumed residual
 preview returns to `reviewing` and continues the original preparation.
 The label projector reflects DB status independently.
 
-After a merged PR, the watcher commits `done` and best-effort closes the issue.
-The projector removes projected labels independently. GitHub failures never
-roll back either DB transition.
+After a merged PR, the watcher commits `done` for that run. The projector
+closes the issue when it has a merged run and every run is done or cancelled.
+A blocked sibling keeps the issue open. PR preparation uses non-closing issue
+references. Preparation and Engineer follow-up pushes check incoming commits
+for closing references to the shared issue. GitHub projection failures leave
+the recorded run transitions intact.
 
 ## Engineer verification and blockers
 

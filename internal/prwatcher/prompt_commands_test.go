@@ -46,7 +46,7 @@ func TestRenderedCommandParsers(t *testing.T) {
 				case "rearm":
 					return markPROpenCommand(binary, fixtureAs[store.WatcherRun](run), r)
 				default:
-					return strings.ReplaceAll(baseSyncCommand(binary, missing, kind, "", "feat/12", "main"), BaseBranchPlaceholder, "release/next")
+					return strings.ReplaceAll(baseSyncCommand(binary, missing, kind, "", "feat/12", "main", fixtureAs[store.WatcherRun](run).RunID), BaseBranchPlaceholder, "release/next")
 				}
 			})
 			var out, stderr bytes.Buffer
@@ -61,7 +61,10 @@ func TestRenderedCommandParsers(t *testing.T) {
 				load := func() (runtimeenv.Environment, error) {
 					return runtimeenv.Resolve(os.Getwd, []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), runtimeenv.FileKey + "="}, runtimeenv.AccountHome)
 				}
-				code := basesync.Command(args[1:], load, &out, &stderr)
+				code := basesync.Command(args[1:], load, &out, &stderr, func(_ runtimeenv.Environment, id string) (basesync.RunIdentity, error) {
+					require.Equal(t, fixtureAs[store.WatcherRun](run).RunID, id)
+					return basesync.RunIdentity{Repo: "o/r", Branch: "feat/12", Issue: 12}, nil
+				})
 				require.Equal(t, 1, code, stderr.String())
 				require.Contains(t, stderr.String(), "ERROR:")
 				require.NotContains(t, stderr.String(), "usage:")

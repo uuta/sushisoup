@@ -267,13 +267,13 @@ timestamps, consecutive failure count, and `next_attempt_at`.
 
 `sushisoup issue-label-projector` is the only issue-label writer. Each pass selects only due
 rows owned by the authenticated runner/machine and enabled configured
-repositories, takes a per-issue PostgreSQL advisory lock, re-reads the current
-row, and reconciles GitHub. Malformed historical `next_attempt_at` values are
+repositories, takes a per-issue PostgreSQL advisory lock, re-reads the runs
+for that issue, and reconciles GitHub. Malformed historical `next_attempt_at` values are
 treated as due instead of aborting the batch. It preserves unmanaged labels,
 emits at most one lifecycle label, and evaluates attention labels independently.
 A failure increments a bounded 1/2/4/8/16/32/60-second backoff and never changes
 lifecycle state; a success clears the failure counter. Competing DB transitions
-therefore converge to the final committed row on a later pass.
+therefore converge to the committed issue state on a later pass.
 
 ## Blocked recovery and completion
 
@@ -365,9 +365,10 @@ restart or adopt an agent. A dialog reported after submission keeps the receipt
 delivered and the effect applied while blocking for inspection, so neither a
 service restart nor a PR watcher status-only re-arm resends that prompt.
 
-When PR watcher verifies a merge it commits `done` and best-effort closes the
-issue. Projected labels are removed by the projector. GitHub API failures do not
-roll back either DB transition.
+When PR watcher verifies a merge it commits `done` for that run. Under the issue
+lock, the projector closes the issue when at least one run has merged and every
+run is done or cancelled. It also removes the projected labels. GitHub API
+failures leave the recorded run transitions intact.
 
 The same watcher also performs completion-only reconciliation outside its normal
 PR review watch set: owned finite/noninteractive runs in `claimed`, `engineering`,
@@ -612,7 +613,8 @@ reasoning is a subset of output, never an additional token charge. No prices or
 costs are stored. Migration 025 has a paired down migration.
 
 `sushisoup run-evidence --repo owner/name --issue 123` reads PostgreSQL only, using
-the runner identity environment. It returns JSON with a `generations` array:
+the runner identity environment. When the issue has multiple runs, select one
+with `sushisoup run-evidence --run <id>`. It returns JSON with a `generations` array:
 issue snapshot and hash, available SHAs, findings grouped by lens with
 manager dispositions as `resolution`, review call events carrying actual model
 policies, watcher resolutions and PM/watcher disagreements, and token totals by
@@ -755,8 +757,7 @@ before applying this migration to the live database.
 ## Finite planning challenger (migration 038)
 
 Migration 038 adds `pm.challenger` to the `model_role_settings` role constraint.
-`sushisoup doctor` expects schema version 38. The migration seeds zero catalog
-entries and overrides. The paired down migration fails while a challenger
+The migration seeds zero catalog entries and overrides. The paired down migration fails while a challenger
 override exists. Reset `pm.challenger` before rolling back.
 
 The launcher resolves both policies in one transaction. It uses the
@@ -773,3 +774,20 @@ records exist. Event payloads contain the step ID, both model triples, candidate
 summaries and touched paths, and final action. `run-evidence` exposes the events
 as `planning_events` for their recorded generation. Generations without a
 competition return an empty array.
+
+## Runs per base branch (migration 039)
+
+Migration 039 makes repository, issue number and base branch unique together.
+Existing run IDs, statuses, bases, branch names and worktrees are preserved.
+The down migration refuses to restore issue-only uniqueness if any issue has
+more than one run.
+
+Rehearse migration and rollback on a copy of the live database. Wait until no
+Engineer is working so that all newly handed-out commands carry a run ID. Stop
+all sushisoup services, back up the live database, migrate, merge and install
+the matching build, run `sushisoup doctor`, then restart the services. The old
+launcher requires the old unique key, so keep it stopped across this cutover.
+
+Verify with one sandbox issue on two bases. Check that each run gets its own
+branch, worktree and PR, that the issue stays open after the first merge, and
+that it closes after the last unfinished run completes.

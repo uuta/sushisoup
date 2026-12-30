@@ -58,7 +58,7 @@ func TestResumeCommand(t *testing.T) {
 				if kind == "cancelled" {
 					status = "cancelled"
 				}
-				read := db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, pyjson.O("status", status)), nil).Once().NotBefore(identity)
+				read := db.EXPECT().ReadPMRun(testRunID).Return(fixtureRow[store.PMRun](t, pyjson.O("status", status)), nil).Once().NotBefore(identity)
 				checked := github.EXPECT().Run([]string{"issue", "view", "1", "--repo", "github.com/o/r", "--json", "state"}).Return(gh.Result{Out: `{"state":"OPEN"}`}).Once().NotBefore(read)
 				event := pyjson.O("previous_status", status, "actor", "operator", "resumed_at", "2026-11-08T00:00:00Z", "reason", reason, "reset_fix_rounds", kind == "reset")
 				var storeErr error
@@ -67,7 +67,7 @@ func TestResumeCommand(t *testing.T) {
 				}
 				resumed := fixtureResume(t, event)
 				resumed.Status = next
-				transition := db.EXPECT().CommandResume("o/r", 1, kind == "reset", "operator", reason).Return(resumed, storeErr).Once().NotBefore(checked)
+				transition := db.EXPECT().CommandResume(testRunID, kind == "reset", "operator", reason).Return(resumed, storeErr).Once().NotBefore(checked)
 				if storeErr == nil {
 					raw, err := pyjson.Encode(event, pyjson.Unicode)
 					require.NoError(t, err)
@@ -109,7 +109,7 @@ func TestResumeExternalEligibility(t *testing.T) {
 				github := NewMockGitHub(t)
 				d.GH = github
 				github.EXPECT().Run([]string{"api", "user", "--hostname", gh.ResidualHost, "--jq", ".login"}).Return(gh.Result{Out: "owner"}).Once()
-				db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, pyjson.O("status", status)), nil).Once()
+				db.EXPECT().ReadPMRun(testRunID).Return(fixtureRow[store.PMRun](t, pyjson.O("status", status)), nil).Once()
 				issue := gh.Result{Out: `{"state":"CLOSED"}`}
 				switch kind {
 				case "issue-read-failed":
@@ -137,10 +137,10 @@ func TestResumePRPolicy(t *testing.T) {
 				github := NewMockGitHub(t)
 				d.GH = github
 				github.EXPECT().Run([]string{"api", "user", "--hostname", gh.ResidualHost, "--jq", ".login"}).Return(gh.Result{Out: "owner"}).Once()
-				db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, pyjson.O("status", status, "pr_number", 7)), nil).Once()
+				db.EXPECT().ReadPMRun(testRunID).Return(fixtureRow[store.PMRun](t, pyjson.O("status", status, "pr_number", 7)), nil).Once()
 				if status == "blocked" {
 					github.EXPECT().Run([]string{"issue", "view", "1", "--repo", "github.com/o/r", "--json", "state"}).Return(gh.Result{Out: `{"state":"OPEN"}`}).Once()
-					db.EXPECT().CommandResume("o/r", 1, reset, "owner", "inspected").Return(fixtureResume(t, pyjson.O("previous_status", status)), nil).Once()
+					db.EXPECT().CommandResume(testRunID, reset, "owner", "inspected").Return(fixtureResume(t, pyjson.O("previous_status", status)), nil).Once()
 					github.EXPECT().Run(mock.MatchedBy(func(a []string) bool { return a[0] == "issue" && a[1] == "comment" })).Return(gh.Result{}).Once()
 				}
 				args := []string{"o/r#1", "--reason", "inspected"}

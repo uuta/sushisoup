@@ -81,20 +81,22 @@ func (c cycle) validateBase(i issue, flag *string) (string, string, error) {
 				baseRefusal(fmt.Sprintf("branch %q is missing on origin", parent))
 		}
 	}
-	if parent != i.Repo.DefaultBranch {
-		kind, path, err := worktree.UnusedFeature(c.commandContext(), i.Repo, i.Number, c.environment)
-		if err != nil {
-			return "", "", fmt.Errorf("could not check existing work: %w", err)
-		}
-		if kind != "" {
-			if path != "" {
-				c.log("Existing feature work for %s at %s", i.ref(), path)
-			}
-			return "", "Relocate the existing work before retrying, or remove the base selection to use the configured default.",
-				baseRefusal(fmt.Sprintf("%s for branch `feat/%d` already exists", kind, i.Number))
-		}
-	}
 	return parent, "", nil
+}
+
+func (c cycle) checkUnused(i issue, branch, basename string) (string, error) {
+	kind, path, err := worktree.UnusedFeature(c.commandContext(), i.Repo, branch, basename, c.environment)
+	if err != nil {
+		return "", fmt.Errorf("could not check existing work: %w", err)
+	}
+	if kind == "" {
+		return "", nil
+	}
+	if path != "" {
+		c.log("Existing feature work for %s at %s", i.ref(), path)
+	}
+	return "Relocate the existing work before retrying, or remove the base selection to use the configured default.",
+		baseRefusal(fmt.Sprintf("%s for branch `%s` already exists", kind, branch))
 }
 
 func (c cycle) selectBase(i issue, run store.LauncherRun) (launchPlan, bool) {
@@ -107,7 +109,7 @@ func (c cycle) selectBase(i issue, run store.LauncherRun) (launchPlan, bool) {
 			c.authorizeReady(&i, true)
 			run.ReadyEvent = i.ReadyEvent
 		}
-		fresh := run.CommandQueued && !run.PreviouslyClaimed && run.Parent != i.Repo.DefaultBranch
+		fresh := run.CommandQueued && !run.PreviouslyClaimed && (run.Parent != i.Repo.DefaultBranch || strings.HasPrefix(run.Branch, fmt.Sprintf("feat/%d-", i.Number)))
 		return launchPlan{issue: i, run: run, reuse: !fresh}, true
 	}
 	if !i.ready() {
@@ -119,6 +121,9 @@ func (c cycle) selectBase(i issue, run store.LauncherRun) (launchPlan, bool) {
 	}
 
 	parent, fix, err := c.validateBase(i, nil)
+	if err == nil && parent != i.Repo.DefaultBranch {
+		fix, err = c.checkUnused(i, fmt.Sprintf("feat/%d", i.Number), fmt.Sprint(i.Number))
+	}
 	if err != nil {
 		var refusal baseRefusal
 		if errors.As(err, &refusal) {

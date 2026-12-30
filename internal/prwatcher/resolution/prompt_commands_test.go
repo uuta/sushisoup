@@ -24,7 +24,7 @@ func renderedResolutionArgv(t *testing.T, key string, fill *strings.Replacer) []
 	require.NoError(t, os.MkdirAll(filepath.Dir(binary), 0700))
 	require.NoError(t, os.WriteFile(binary, []byte("#!/bin/sh\nprintf '%s\\0' \"$@\"\n"), 0700))
 	builder := prwatcher.PromptBuilder{Binary: func() (string, error) { return binary, nil }}
-	run := pyjson.O("repository_full_name", "o/r", "github_issue_number", 12)
+	run := pyjson.O("run_id", testRunID, "repository_full_name", "o/r", "github_issue_number", 12)
 	prompt, e := builder.BuildValidation(fixtureAs[store.WatcherRun](run), prwatcher.PRReality{PRNumber: "45"}, []string{key})
 	require.NoError(t, e)
 	_, command, ok := strings.Cut(prompt, "\n       "+pyshlex.Quote(binary)+" record-review-comment-resolution ")

@@ -1,6 +1,7 @@
 package agentrun
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"regexp"
@@ -14,15 +15,18 @@ import (
 )
 
 func validateResume(o *options) error {
-	if len(o.positionals) != 1 {
-		return fmt.Errorf("expected <owner/repo>#<issue> [--reset-fix-rounds] [--reason <text>]")
+	if reason, present := o.values["reason"]; present && strip(reason) == "" {
+		return fmt.Errorf("--reason must be non-empty when provided")
+	}
+	if len(o.positionals) == 0 && o.values["run"] != "" {
+		return nil
+	}
+	if len(o.positionals) != 1 || o.values["repo"] != "" || o.values["issue"] != "" {
+		return fmt.Errorf("expected <owner/repo>#<issue> or --run <id>")
 	}
 	repo, issue, err := launcher.ParseIssueReference(o.positionals[0])
 	if err != nil {
 		return err
-	}
-	if reason, present := o.values["reason"]; present && strip(reason) == "" {
-		return fmt.Errorf("--reason must be non-empty when provided")
 	}
 	o.values["repo"], o.values["issue"] = repo, fmt.Sprint(issue)
 	return nil
@@ -39,14 +43,20 @@ func resume(db Store, o options, issue int, d Dependencies, out, errout io.Write
 		reason = "Owner requested resumption after investigating the stop."
 	}
 	repo := o.values["repo"]
-	run, err := db.ReadPMRun(repo, issue)
+	ctx := context.Background()
+	issueKey := store.Run{Repo: repo, Issue: issue}
+	if err := db.Lock(ctx, issueKey); err != nil {
+		return fail(err)
+	}
+	defer db.Unlock(ctx, issueKey)
+	run, err := db.ReadPMRun(o.values["run"])
 	if err != nil {
 		return fail(err)
 	}
 	if err = resumeEligibility(d.GH, repo, issue, run); err != nil {
 		return fail(err)
 	}
-	event, err := db.CommandResume(repo, issue, o.values["reset-fix-rounds"] != "", login, reason)
+	event, err := db.CommandResume(o.values["run"], o.values["reset-fix-rounds"] != "", login, reason)
 	if err != nil {
 		return fail(err)
 	}

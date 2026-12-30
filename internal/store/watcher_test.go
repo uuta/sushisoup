@@ -56,7 +56,7 @@ func TestWatcherUpdate(t *testing.T) {
 	watcherExec(t, s, `UPDATE agent_runs SET locked_by='worker',lease_until=now()+interval '1 hour',
  block_reason='old',metadata=metadata || '{"unrelated":{"keep":true},"pr_watcher":{"old":true}}'`)
 	status := "pr_open"
-	row, err := s.UpdatePRFields("o/r", 1, PRFields{Status: &status, IncrementFixRounds: true, Metadata: fixtureAs[WatcherMetadata](pyjson.O("pr_watcher", pyjson.O("verified", true)))})
+	row, err := s.UpdatePRFields(testRunID(t, s, "o/r", 1), PRFields{Status: &status, IncrementFixRounds: true, Metadata: fixtureAs[WatcherMetadata](pyjson.O("pr_watcher", pyjson.O("verified", true)))})
 	require.NoError(t, err)
 	require.Equal(t, "pr_open", fixtureJSON(row).Get("status"))
 	require.Nil(t, fixtureJSON(row).Get("phase"))
@@ -67,34 +67,34 @@ func TestWatcherUpdate(t *testing.T) {
 	require.NotNil(t, fixtureJSON(row).Get("lease_until"))
 	require.True(t, pyjson.Equal(watcherRun(t, s).Get("metadata"), watcherExpectedMetadata("unrelated", pyjson.O("keep", true), "pr_watcher", pyjson.O("verified", true))))
 	pr := 45
-	row, err = s.UpdatePRFields("o/r", 1, PRFields{PRNumber: &pr, AllowedFromStatuses: []string{}})
+	row, err = s.UpdatePRFields(testRunID(t, s, "o/r", 1), PRFields{PRNumber: &pr, AllowedFromStatuses: []string{}})
 	require.NoError(t, err)
 	require.True(t, pyjson.Equal(fixtureJSON(row).Get("pr_number"), 45))
 	require.Equal(t, "pr_open", fixtureJSON(row).Get("status"))
 	require.True(t, pyjson.Equal(fixtureJSON(row).Get("pr_review_fix_rounds"), 1))
 	before := watcherRun(t, s)
-	_, err = s.UpdatePRFields("o/r", 1, PRFields{AllowedFromStatuses: []string{"engineering", "reviewing"}})
-	watcherError(t, err, "RuntimeError", "refusing to move o/r#1 to None: its status is 'pr_open', which is not one of engineering, reviewing")
+	_, err = s.UpdatePRFields(testRunID(t, s, "o/r", 1), PRFields{AllowedFromStatuses: []string{"engineering", "reviewing"}})
+	watcherError(t, err, "RuntimeError", "refusing to move "+testRunID(t, s, "o/r", 1)+" to None: its status is 'pr_open', which is not one of engineering, reviewing")
 	require.True(t, pyjson.Equal(before, watcherRun(t, s)))
-	row, err = s.MarkBlocked("o/r", 1, "reason", fixtureAs[WatcherMetadata](pyjson.O("blocked", true)), []string{"pr_open"})
+	row, err = s.MarkBlocked(testRunID(t, s, "o/r", 1), "reason", fixtureAs[WatcherMetadata](pyjson.O("blocked", true)), []string{"pr_open"})
 	require.NoError(t, err)
 	require.Equal(t, "blocked", fixtureJSON(row).Get("status"))
 	require.Equal(t, "reason", fixtureJSON(row).Get("block_reason"))
 	require.Nil(t, fixtureJSON(row).Get("locked_by"))
 	require.Nil(t, fixtureJSON(row).Get("lease_until"))
-	_, err = s.MarkBlocked("o/r", 1, "again", nil, []string{"pr_open"})
-	watcherError(t, err, "RuntimeError", "refusing to move o/r#1 to 'blocked': its status is 'blocked', which is not one of pr_open")
+	_, err = s.MarkBlocked(testRunID(t, s, "o/r", 1), "again", nil, []string{"pr_open"})
+	watcherError(t, err, "RuntimeError", "refusing to move "+testRunID(t, s, "o/r", 1)+" to 'blocked': its status is 'blocked', which is not one of pr_open")
 	watcherExec(t, s, "UPDATE agent_runs SET locked_by='worker',lease_until=now()+interval '1 hour'")
-	row, err = s.MarkDone("o/r", 1, nil, []string{"blocked"})
+	row, err = s.MarkDone(testRunID(t, s, "o/r", 1), nil, []string{"blocked"})
 	require.NoError(t, err)
 	require.Equal(t, "done", fixtureJSON(row).Get("status"))
 	require.Nil(t, fixtureJSON(row).Get("block_reason"))
 	require.Nil(t, fixtureJSON(row).Get("locked_by"))
 	require.Nil(t, fixtureJSON(row).Get("lease_until"))
-	_, err = s.MarkDone("o/r", 1, nil, []string{"blocked"})
-	watcherError(t, err, "RuntimeError", "refusing to move o/r#1 to 'done': its status is 'done', which is not one of blocked")
+	_, err = s.MarkDone(testRunID(t, s, "o/r", 1), nil, []string{"blocked"})
+	watcherError(t, err, "RuntimeError", "refusing to move "+testRunID(t, s, "o/r", 1)+" to 'done': its status is 'done', which is not one of blocked")
 	for _, allowed := range [][]string{nil, {"pr_open"}} {
-		_, err = s.UpdatePRFields("o/r", 99, PRFields{AllowedFromStatuses: allowed})
+		_, err = s.UpdatePRFields(testRunID(t, s, "o/r", 99), PRFields{AllowedFromStatuses: allowed})
 		watcherError(t, err, "AgentRunNotFound", "agent_runs row was not found")
 	}
 }
@@ -105,7 +105,7 @@ func TestWatcherFixing(t *testing.T) {
 	watcherSeed(t, s, 1)
 	for _, source := range []string{"pr_open", "pr_watching", "ready_to_merge"} {
 		watcherExec(t, s, "UPDATE agent_runs SET status=$1,locked_by='worker',lease_until=now()+interval '1 hour',metadata=metadata - 'pr_watcher_delivery',pr_review_fix_rounds=0", source)
-		row, err := s.MarkPRWatcherFixing("o/r", 1, fixtureInteger(7), PRFields{IncrementFixRounds: true, ClearLease: true, Metadata: fixtureAs[WatcherMetadata](pyjson.O("pr_watcher_delivery", pyjson.O("state", "pending")))})
+		row, err := s.MarkPRWatcherFixing(testRunID(t, s, "o/r", 1), fixtureInteger(7), PRFields{IncrementFixRounds: true, ClearLease: true, Metadata: fixtureAs[WatcherMetadata](pyjson.O("pr_watcher_delivery", pyjson.O("state", "pending")))})
 		require.NoError(t, err)
 		require.Equal(t, "fixing", fixtureJSON(row).Get("status"))
 		require.True(t, pyjson.Equal(fixtureJSON(row).Get("pr_review_fix_rounds"), 1))
@@ -123,7 +123,7 @@ func TestWatcherFixing(t *testing.T) {
 	watcherExec(t, s, "UPDATE agent_runs SET status='pr_open',locked_by='worker',lease_until=now()+interval '1 hour',metadata=metadata || '{\"pr_watcher_delivery\":{\"state\":\"delivered\"}}'")
 	before := watcherRun(t, s)
 	reason := "watcher reason"
-	row, err := s.MarkPRWatcherFixing("o/r", 1, big.NewInt(7), PRFields{BlockReason: &reason})
+	row, err := s.MarkPRWatcherFixing(testRunID(t, s, "o/r", 1), big.NewInt(7), PRFields{BlockReason: &reason})
 	require.NoError(t, err)
 	require.Equal(t, "fixing", fixtureJSON(row).Get("status"))
 	require.Equal(t, "watcher reason", fixtureJSON(row).Get("block_reason"))
@@ -142,12 +142,12 @@ func TestWatcherFixing(t *testing.T) {
 		t.Run(tc.status+"/"+pyjson.Str(tc.pr)+"/"+tc.receipt, func(t *testing.T) {
 			watcherExec(t, s, "UPDATE agent_runs SET status=$1,pr_number=$2,metadata=metadata || jsonb_build_object('pr_watcher_delivery',jsonb_build_object('state',$3::text))", tc.status, tc.pr, tc.receipt)
 			before := watcherRun(t, s)
-			_, err := s.MarkPRWatcherFixing("o/r", 1, fixtureInteger(7), PRFields{IncrementFixRounds: true})
-			watcherError(t, err, "RuntimeError", "refusing PR-watcher fixing transition for o/r#1: expected recorded PR #7 in pr_open, pr_watching, ready_to_merge, found status "+pyjson.Repr(tc.status)+" and pr_number "+pyjson.Repr(tc.pr))
+			_, err := s.MarkPRWatcherFixing(testRunID(t, s, "o/r", 1), fixtureInteger(7), PRFields{IncrementFixRounds: true})
+			watcherError(t, err, "RuntimeError", "refusing PR-watcher fixing transition for "+testRunID(t, s, "o/r", 1)+": expected recorded PR #7 in pr_open, pr_watching, ready_to_merge, found status "+pyjson.Repr(tc.status)+" and pr_number "+pyjson.Repr(tc.pr))
 			require.True(t, pyjson.Equal(before, watcherRun(t, s)))
 		})
 	}
-	_, err = s.MarkPRWatcherFixing("o/r", 99, fixtureInteger(7), PRFields{})
+	_, err = s.MarkPRWatcherFixing(testRunID(t, s, "o/r", 99), fixtureInteger(7), PRFields{})
 	watcherError(t, err, "AgentRunNotFound", "agent_runs row was not found")
 }
 
@@ -157,7 +157,7 @@ func TestWatcherProjection(t *testing.T) {
 	watcherSeed(t, s, 1)
 	watcherExec(t, s, `UPDATE agent_runs SET branch_name='feat/1',metadata=metadata || '{"keep":true,"github_issue_label_projection":"legacy"}'`)
 	apply := func(status string, pr int, branch, at string, obs *pyjson.Object) (*WatcherRun, bool, error) {
-		return s.RecordIssueLabelProjectionObservation("o/r", 1, status, pr, branch, at, *fixtureAs[IssueLabelProjection](obs))
+		return s.RecordIssueLabelProjectionObservation(testRunID(t, s, "o/r", 1), status, pr, branch, at, *fixtureAs[IssueLabelProjection](obs))
 	}
 	_, applied, err := apply("pr_watching", 7, "feat/1", "2026-09-10", pyjson.O("observed_at", "2026-09-10", "head_sha", "a"))
 	require.NoError(t, err)
@@ -182,7 +182,7 @@ func TestWatcherProjection(t *testing.T) {
 		require.False(t, applied)
 		require.True(t, pyjson.Equal(before, watcherRun(t, s)))
 	}
-	_, _, err = s.RecordIssueLabelProjectionObservation("o/r", 99, "pr_open", 7, "feat/1", "z", *fixtureAs[IssueLabelProjection](pyjson.O()))
+	_, _, err = s.RecordIssueLabelProjectionObservation(testRunID(t, s, "o/r", 99), "pr_open", 7, "feat/1", "z", *fixtureAs[IssueLabelProjection](pyjson.O()))
 	watcherError(t, err, "AgentRunNotFound", "agent_runs row was not found")
 }
 
@@ -304,16 +304,16 @@ func TestWatcherValidation(t *testing.T) {
 		repo  string
 		valid bool
 	}{
-		{"o/r", true}, {"所有者/名前", true}, {"所有者/名前\n", true},
+		{"o/r", true}, {"所有者/名前", true}, {"所有者/名前\n", false},
 		{"o/r\n\n", false}, {"o/r\r\n", false}, {"o/r/x", false}, {"/r", false}, {"o/", false},
 		{"o/ r", false}, {"o/r\u0085", false}, {"o/\u3000r", false}, {"o/\x1cr", false},
 		{"o/r\u200b", true}, {"o/ré", true},
 	} {
-		err := validateWatcherCoordinates(tc.repo, 1)
+		err := RunSelection("", tc.repo, 1)
 		if tc.valid {
 			require.NoError(t, err, tc.repo)
 		} else {
-			watcherError(t, err, "ValueError", "repository_full_name must be owner/name with no whitespace")
+			require.Error(t, err)
 		}
 	}
 	s := &Store{} // validation and false generations must never access SQL.
@@ -329,21 +329,19 @@ func TestWatcherValidation(t *testing.T) {
 		{"pr_open", nil, 0, "pr_number must be positive when set"},
 		{"pr_open", nil, -1, "pr_number must be positive when set"},
 	} {
-		_, err := s.UpdatePRFields("o/r", 1, PRFields{Status: &tc.status, PRNumber: &tc.pr, BlockReason: tc.reason})
+		_, err := s.UpdatePRFields(testRunID(t, s, "o/r", 1), PRFields{Status: &tc.status, PRNumber: &tc.pr, BlockReason: tc.reason})
 		watcherError(t, err, "ValueError", tc.message)
 	}
 	for _, reason := range []string{"", " \u3000\x1c"} {
-		_, err := s.MarkBlocked("o/r", 1, reason, nil, nil)
+		_, err := s.MarkBlocked(testRunID(t, s, "o/r", 1), reason, nil, nil)
 		watcherError(t, err, "ValueError", "block_reason is required when status is blocked")
 	}
 	for _, value := range []any{true, false, 0, -1, 7.0, "7", nil} {
-		_, err := s.MarkPRWatcherFixing("o/r", 1, fixtureInteger(value), PRFields{})
+		_, err := s.MarkPRWatcherFixing(testRunID(t, s, "o/r", 1), fixtureInteger(value), PRFields{})
 		watcherError(t, err, "ValueError", "observed_pr_number must be a positive integer")
 	}
-	_, err := s.UpdatePRFields("bad", 1, PRFields{})
-	watcherError(t, err, "ValueError", "repository_full_name must be owner/name with no whitespace")
-	_, err = s.MarkDone("o/r", 0, nil, nil)
-	watcherError(t, err, "ValueError", "github_issue_number must be a positive integer")
+	require.Error(t, RunSelection("", "bad", 1))
+	require.Error(t, RunSelection("", "o/r", 0))
 	for _, tc := range []struct {
 		status          string
 		pr              int
@@ -355,7 +353,7 @@ func TestWatcherValidation(t *testing.T) {
 		{"pr_open", 1, "feat/1\n", "expected_head_branch must be non-empty without whitespace"},
 		{"pr_open", 1, "feat/\u30001", "expected_head_branch must be non-empty without whitespace"},
 	} {
-		_, _, err := s.RecordIssueLabelProjectionObservation("o/r", 1, tc.status, tc.pr, tc.branch, "", *fixtureAs[IssueLabelProjection](pyjson.O()))
+		_, _, err := s.RecordIssueLabelProjectionObservation(testRunID(t, s, "o/r", 1), tc.status, tc.pr, tc.branch, "", *fixtureAs[IssueLabelProjection](pyjson.O()))
 		watcherError(t, err, "ValueError", tc.message)
 	}
 	for _, value := range []any{nil, false, 0, "", []any{}, pyjson.O()} {
@@ -363,17 +361,17 @@ func TestWatcherValidation(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, row)
 	}
-	_, err = s.CompleteObservedMerge(fixtureAs[WatcherRun](pyjson.O()), 0, fixtureAs[MergeObservation](pyjson.O()))
+	_, err := s.CompleteObservedMerge(fixtureAs[WatcherRun](pyjson.O()), 0, fixtureAs[MergeObservation](pyjson.O()))
 	watcherError(t, err, "ValueError", "github_issue_number must be a positive integer")
 }
 
 func TestWatcherFinalNewlineCoordinates(t *testing.T) {
 	s, _ := testStore(t)
 	for _, allowed := range [][]string{nil, {"pr_open"}} {
-		_, err := s.UpdatePRFields("o/r\n", 1, PRFields{AllowedFromStatuses: allowed})
+		_, err := s.UpdatePRFields(testRunID(t, s, "o/r\n", 1), PRFields{AllowedFromStatuses: allowed})
 		watcherError(t, err, "AgentRunNotFound", "agent_runs row was not found")
 	}
-	_, err := s.MarkPRWatcherFixing("o/r\n", 1, fixtureInteger(7), PRFields{})
+	_, err := s.MarkPRWatcherFixing(testRunID(t, s, "o/r\n", 1), fixtureInteger(7), PRFields{})
 	watcherError(t, err, "AgentRunNotFound", "agent_runs row was not found")
 }
 
@@ -393,7 +391,7 @@ func TestWatcherProjectionLock(t *testing.T) {
 	require.NoError(t, err)
 	result := make(chan error, 1)
 	go func() {
-		_, applied, err := s.RecordIssueLabelProjectionObservation("o/r", 1, "pr_watching", 7, "1", "z", *fixtureAs[IssueLabelProjection](pyjson.O("head_sha", "a")))
+		_, applied, err := s.RecordIssueLabelProjectionObservation(testRunID(t, s, "o/r", 1), "pr_watching", 7, "1", "z", *fixtureAs[IssueLabelProjection](pyjson.O("head_sha", "a")))
 		if err == nil && !applied {
 			err = fmt.Errorf("observation refused")
 		}
@@ -460,7 +458,7 @@ func TestWatcherMergeHistory(t *testing.T) {
 		stepRow, err = s.pmClaim(selectionOwner)
 		require.NoError(t, err)
 		require.Nil(t, stepRow)
-		applied, err := s.applyCurrentResult("o/r", 1, selectionExecution, strings.Repeat("a", 40), nil)
+		applied, err := s.applyCurrentResult(testRunID(t, s, "o/r", 1), selectionExecution, strings.Repeat("a", 40), nil)
 		require.NoError(t, err)
 		require.Equal(t, "stale", applied.Get("next_step"))
 		require.Equal(t, "done", watcherRun(t, s).Get("status"))

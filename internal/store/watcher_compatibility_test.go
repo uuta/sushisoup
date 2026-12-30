@@ -51,7 +51,7 @@ func TestWatcherEvidenceCompatibility(t *testing.T) {
 		AddressedUnverifiable: []ReviewDiscrepancy{{CommentKey: "2:hash", Reason: "GitHub read failed"}},
 	}
 	count := new(big.Int).Lsh(big.NewInt(1), 111)
-	updated, err := s.UpdatePRFields("o/r", 1, PRFields{
+	updated, err := s.UpdatePRFields(testRunID(t, s, "o/r", 1), PRFields{
 		Metadata: &WatcherMetadata{Watcher: &PRWatcherObservation{
 			Verified: true, PRNumber: big.NewInt(7), ReadyEntryCount: count, ReviewComments: comments,
 		}},
@@ -69,10 +69,10 @@ func TestWatcherEvidenceCompatibility(t *testing.T) {
 	require.JSONEq(t, string(want), string(got))
 
 	event := &ReadyNotification{PRNumber: 7, EntryCount: count}
-	recorded, err := s.RecordRunNotification("o/r", 1, RunEventSlackReadyToMerge, event)
+	recorded, err := s.RecordRunNotification(testRunID(t, s, "o/r", 1), RunEventSlackReadyToMerge, event)
 	require.NoError(t, err)
 	require.True(t, recorded)
-	recorded, err = s.RecordRunNotification("o/r", 1, RunEventSlackReadyToMerge, event)
+	recorded, err = s.RecordRunNotification(testRunID(t, s, "o/r", 1), RunEventSlackReadyToMerge, event)
 	require.NoError(t, err)
 	require.False(t, recorded)
 	var storedCount string
@@ -83,17 +83,17 @@ func TestWatcherEvidenceCompatibility(t *testing.T) {
 	legacy := &ReadyNotification{PRNumber: 7, EntryCount: legacyCount}
 	watcherExec(t, s, `UPDATE agent_runs SET metadata=metadata || $1::jsonb`,
 		fmt.Sprintf(`{"slack_ready_to_merge_notified":{"pr_number":7,"entry_count":%s}}`, legacyCount))
-	recorded, err = s.RunEventRecorded("o/r", 1, RunEventSlackReadyToMerge, legacy)
+	recorded, err = s.RunEventRecorded(testRunID(t, s, "o/r", 1), RunEventSlackReadyToMerge, legacy)
 	require.NoError(t, err)
 	require.True(t, recorded)
-	current, err := s.WatcherRun("o/r", 1)
+	current, err := s.WatcherRun(testRunID(t, s, "o/r", 1))
 	require.NoError(t, err)
 	require.True(t, current.Metadata.ReadyMarker.Matches(*legacy))
 	require.False(t, current.Metadata.ReadyMarker.Matches(*event))
 
 	for _, historical := range []string{`true`, `"invalid"`, `1.0`, `-1`, `null`} {
 		watcherExec(t, s, `UPDATE agent_runs SET metadata=jsonb_set(metadata,'{pr_watcher,ready_to_merge_entry_count}',$1::jsonb)`, historical)
-		current, err := s.WatcherRun("o/r", 1)
+		current, err := s.WatcherRun(testRunID(t, s, "o/r", 1))
 		require.NoError(t, err)
 		require.Nil(t, current.Metadata.Watcher.ReadyEntryCount)
 	}

@@ -53,7 +53,7 @@ func TestEngineerObservationDetails(t *testing.T) {
 			return pyjson.Equal(pyjson.O("observation", pyjson.O("summary", "s", "location", "l", "concern", "c", "benefit", "b", "existing_issue", 4)), fixtureDecode(a.Details))
 		}), true).Return(fixtureRow[store.EngineerAcknowledgment](t, pyjson.O("submission_id", "accepted", "payload_sha256", "digest", "result_kind", "candidate")), false, nil).Once()
 		var out, errout bytes.Buffer
-		report, err := parseEngineerReport(f.o, 1)
+		report, err := parseTestEngineerReport(f.o, 1)
 		require.NoError(t, err)
 		require.Zero(t, engineer(f.db, report, f.tree, f.d, runnotify.Notifier{}, &out, &errout), errout.String())
 		require.Contains(t, out.String(), `"acknowledged": true`)

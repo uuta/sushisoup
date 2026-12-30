@@ -2,14 +2,10 @@ package prwatcher
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"strconv"
 
 	"github.com/uuta/sushisoup/internal/gh"
-	"github.com/uuta/sushisoup/internal/pyjson"
-	"github.com/uuta/sushisoup/internal/pytext"
-	"github.com/uuta/sushisoup/internal/reviewprotocol"
 	"github.com/uuta/sushisoup/internal/runnotify"
 	"github.com/uuta/sushisoup/internal/slack"
 	"github.com/uuta/sushisoup/internal/store"
@@ -46,51 +42,11 @@ func (n *LiveNotifier) configured() runnotify.Notifier {
 	return shared
 }
 func (n *LiveNotifier) Comment(row *store.WatcherRun, reason string) error {
-	return n.configured().CommentBlocked(row.Repository, row.Issue, &reason)
+	return n.configured().CommentBlocked(row.Repository, row.Issue, row.RunID, &reason)
 }
 
 // Blocked is observed by workflow monitor from committed transition history.
 func (n *LiveNotifier) Blocked(_ *store.WatcherRun, _ bool) error { return nil }
-func (n *LiveNotifier) Done(row *store.WatcherRun) (bool, error) {
-	shared := n.configured()
-	repo := row.Repository
-	issue := strconv.Itoa(row.Issue)
-	r := shared.GH([]string{"issue", "view", issue, "--repo", repo, "--json", "state,labels"})
-	if e := runnotify.DecodeGH(r); e != nil {
-		return false, e
-	}
-	closed := false
-	if r.Code != 0 {
-		fmt.Fprintf(shared.Err, "WARN: done cleanup could not read %s#%s: %s\n      Attempting label removal and close anyway.\n", repo, issue, pytext.Strip(r.Err))
-	} else {
-		v, e := decode(r.Out, "null")
-		if reviewprotocol.IsClass(e, reviewprotocol.ClassJSONDecodeError) {
-			fmt.Fprintf(shared.Err, "WARN: done cleanup got unparseable issue JSON for %s#%s: %s\n", repo, issue, e)
-		} else if e != nil {
-			return false, e
-		} else if o, ok := v.(*pyjson.Object); ok {
-			closed = upper(text(o.Get("state"))) == "CLOSED"
-		} else {
-			fmt.Fprintf(shared.Err, "WARN: done cleanup got %s instead of an issue object for %s#%s\n", pythonType(v), repo, issue)
-		}
-	}
-	if closed {
-		return true, nil
-	}
-	return closeDoneIssue(shared.GH, shared.Err, repo, issue)
-}
-func closeDoneIssue(run func([]string) gh.Result, stderr io.Writer, repo, issue string) (bool, error) {
-	r := run([]string{"issue", "close", issue, "--repo", repo})
-	if e := runnotify.DecodeGH(r); e != nil {
-		return false, e
-	}
-	if r.Code != 0 {
-		fmt.Fprintf(stderr, "WARN: done issue close failed for %s#%s: %s\n      Apply it manually: gh issue close %s --repo %s\n", repo, issue, pytext.Strip(r.Err), issue, repo)
-		return false, nil
-	}
-	return true, nil
-}
-
 func (n *LiveNotifier) ContractReset(row *store.WatcherRun, message string) error {
 	result := n.configured().GH([]string{"issue", "comment", strconv.Itoa(row.Issue), "--repo", row.Repository, "--body", message})
 	if err := runnotify.DecodeGH(result); err != nil {

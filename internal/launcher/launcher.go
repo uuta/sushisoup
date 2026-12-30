@@ -32,8 +32,7 @@ type Store interface {
 	ListActive(context.Context) ([]store.LauncherRun, error)
 	AcquireClaim(context.Context, store.LauncherRun) (store.LauncherRun, error)
 	ClaimReady(context.Context, store.LauncherRun, time.Time) (store.LauncherRun, error)
-	EnqueueRun(context.Context, store.LauncherRun) (store.LauncherRun, error)
-	GetLauncherRun(context.Context, string, int) (store.LauncherRun, error)
+	EnqueueRun(context.Context, store.LauncherRun, ...func(store.LauncherRun, []store.LauncherRun) error) (store.LauncherRun, error)
 	CanResumeRun(context.Context, string) (bool, error)
 	CancelClaim(context.Context, store.LauncherRun, string) error
 	RecordIssueSnapshot(context.Context, store.LauncherRun, store.IssueSnapshot) error
@@ -55,7 +54,7 @@ type Dependencies struct {
 	Post           func(url, text string) *slack.DeliveryError
 }
 type options struct {
-	path, repo, checkout                  string
+	path, repo, checkout, runID           string
 	issue                                 int
 	pathGiven, repoGiven, issueGiven, dry bool
 }
@@ -243,6 +242,7 @@ func Run(args []string, dir string, d Dependencies, out, errout io.Writer) (code
 	flags.StringVar(&o.checkout, "checkout", "", "source checkout for self-update (defaults to SUSHISOUP_SOURCE_CHECKOUT or cwd)")
 	flags.StringVar(&o.path, "config", "", "repositories config path (yaml or json)")
 	flags.StringVar(&o.repo, "repo", "", "restrict to a single repo")
+	flags.StringVar(&o.runID, "run", "", "select a queued run by ID")
 	flags.Func("issue", "restrict to an issue", func(value string) error { var e error; o.issue, e = parseIssueNumber(value); return e })
 	flags.BoolVar(&o.dry, "dry-run", false, "print intended actions")
 	if e := flags.Parse(args); e != nil {
@@ -268,6 +268,17 @@ func Run(args []string, dir string, d Dependencies, out, errout io.Writer) (code
 			o.issueGiven = true
 		}
 	})
+	if o.runID != "" {
+		if o.repoGiven || o.issueGiven {
+			fmt.Fprintln(errout, "use --run or --repo with --issue")
+			return 2
+		}
+		if err := store.RunSelection(o.runID, "", 0); err != nil {
+			fmt.Fprintln(errout, err)
+			return 2
+		}
+	}
+
 	if d.setup != nil {
 		var ok bool
 		if d, ok = d.setup(); !ok {
@@ -361,6 +372,17 @@ func Run(args []string, dir string, d Dependencies, out, errout io.Writer) (code
 		fmt.Fprintf(errout, "ERROR: could not read active agent_runs to compute capacity: %T\n       Aborting cycle without claiming (DB infra gate).\n", e)
 		return 2
 	}
+	if o.runID != "" {
+		index := slices.IndexFunc(known, func(run store.LauncherRun) bool { return strings.EqualFold(run.ID, o.runID) })
+		if index < 0 {
+			fmt.Fprintln(errout, "run was not found in an enabled repository")
+			return 2
+		}
+		selected := known[index]
+		known = []store.LauncherRun{selected}
+		o.repo, o.issue, o.repoGiven, o.issueGiven = selected.Repo, selected.Issue, true, true
+	}
+
 	cycle := cycle{ctx: ctx, cli: cli, db: db, id: id, gh: d.GH, w: errout, o: o, lookup: d.Lookup, post: d.Post, environment: d.Environment}
 	result, e := cycle.once(repos, known, len(active))
 	if e != nil {
@@ -406,9 +428,10 @@ type cycle struct {
 
 func (c cycle) log(format string, args ...any) { fmt.Fprintf(c.w, format+"\n", args...) }
 func (c cycle) once(repos []config.Repository, known []store.LauncherRun, active int) (int, error) {
-	byKey := map[string]store.LauncherRun{}
+	byKey := map[string][]store.LauncherRun{}
 	for _, r := range known {
-		byKey[fmt.Sprintf("%s#%d", r.Repo, r.Issue)] = r
+		key := fmt.Sprintf("%s#%d", r.Repo, r.Issue)
+		byKey[key] = append(byKey[key], r)
 	}
 	if c.o.repoGiven && c.o.issueGiven {
 		var selected *config.Repository
@@ -423,7 +446,16 @@ func (c cycle) once(repos []config.Repository, known []store.LauncherRun, active
 			c.log("ERROR: enabled repo '%s' is not in %s", c.o.repo, c.o.path)
 			return 2, nil
 		}
-		durable, exists := byKey[fmt.Sprintf("%s#%d", selected.FullName, c.o.issue)]
+		runs := byKey[fmt.Sprintf("%s#%d", selected.FullName, c.o.issue)]
+		if len(runs) > 1 {
+			c.log("%s", store.AmbiguousRuns(selected.FullName, c.o.issue, runs))
+			return 2, nil
+		}
+		var durable store.LauncherRun
+		exists := len(runs) == 1
+		if exists {
+			durable = runs[0]
+		}
 		i, e := c.fetch(*selected, c.o.issue)
 		if e != nil {
 			c.log("WARN: pre-claim issue read failed: %v", e)
@@ -472,22 +504,22 @@ func (c cycle) once(repos []config.Repository, known []store.LauncherRun, active
 			if e != nil {
 				return 0, e
 			}
-			var candidates []int
+			var candidates []store.LauncherRun
 			for _, run := range known {
 				if run.Repo == r.FullName && run.Status == "ready" {
-					candidates = append(candidates, run.Issue)
+					candidates = append(candidates, run)
 				}
 			}
 			for _, number := range labeled {
 				if _, exists := byKey[fmt.Sprintf("%s#%d", r.FullName, number)]; !exists {
-					candidates = append(candidates, number)
+					candidates = append(candidates, store.LauncherRun{Run: store.Run{Issue: number}})
 				}
 			}
-			for _, number := range candidates {
+			for _, run := range candidates {
+				number := run.Issue
 				if c.o.issueGiven && number != c.o.issue {
 					continue
 				}
-				run := byKey[fmt.Sprintf("%s#%d", r.FullName, number)]
 				i, err := c.fetch(r, number)
 				if err != nil {
 					c.log("WARN: pre-claim issue read failed for %s#%d: %v; retrying next cycle", r.FullName, number, err)

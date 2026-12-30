@@ -179,7 +179,7 @@ func TestPMRetryBacklog(t *testing.T) {
 	}
 	require.NoError(t, s.PMExpire())
 	for remaining := 3; remaining > 0; remaining-- {
-		failures, err := s.pmFailures("o/r", 1)
+		failures, err := s.pmFailures(testRunID(t, s, "o/r", 1))
 		require.NoError(t, err)
 		require.Len(t, failures, remaining)
 		handled, err := s.PMRetryBeforeStart(pyjson.Str(failures[0].Get("step_execution_id")))
@@ -193,7 +193,7 @@ func TestPMRetryBacklog(t *testing.T) {
 	rows, err := reviewAll(s.conn, `SELECT * FROM pm_step_executions WHERE dedupe_key LIKE '%:retry' AND state='queued'`)
 	require.NoError(t, err)
 	require.Len(t, rows, 3)
-	failures, err := s.pmFailures("o/r", 1)
+	failures, err := s.pmFailures(testRunID(t, s, "o/r", 1))
 	require.NoError(t, err)
 	require.Empty(t, failures)
 }
@@ -206,7 +206,7 @@ func TestPMRetryTriageEnqueue(t *testing.T) {
 	hook := func(tx *ReviewTx, run, _ *pyjson.Object) error {
 		return tx.PMEnqueueReviewTriage(fixturePMRow[PMRun](t, run), selectionExecution, fixtureProtocol(t, input))
 	}
-	_, err := s.applyCurrentResult("o/r", 1, selectionExecution, strings.Repeat("a", 40), hook)
+	_, err := s.applyCurrentResult(testRunID(t, s, "o/r", 1), selectionExecution, strings.Repeat("a", 40), hook)
 	require.NoError(t, err)
 	job, err := reviewOne(s.conn, `UPDATE pm_step_executions SET state='failed',error_code='queue_deadline_exceeded' WHERE step_kind='triage' RETURNING *`)
 	require.NoError(t, err)
@@ -215,7 +215,7 @@ func TestPMRetryTriageEnqueue(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, handled)
 	// Call the enqueue itself again through the evidence-aware InsertFiniteStep path.
-	require.NoError(t, lockReviewRun(s, "o/r", 1, reviewOne, func(tx *ReviewTx, run *pyjson.Object) error {
+	require.NoError(t, lockReviewRun(s, testRunID(t, s, "o/r", 1), reviewOne, func(tx *ReviewTx, run *pyjson.Object) error {
 		return tx.PMEnqueueReviewTriage(fixturePMRow[PMRun](t, run), selectionExecution, fixtureProtocol(t, input))
 	}))
 	var n int

@@ -35,7 +35,7 @@ func TestReadyMessage(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				db := NewMockStore(t)
-				db.EXPECT().RunEventRecorded("o/r", 12, "slack_ready_to_merge_notified", mock.Anything).Return(false, nil).Maybe()
+				db.EXPECT().RunEventRecorded(fixtureRunID(12), "slack_ready_to_merge_notified", mock.Anything).Return(false, nil).Maybe()
 				row := reconcileRun()
 				want := tc.want
 				if external {
@@ -53,7 +53,7 @@ func TestReadyMessage(t *testing.T) {
 					sent = true
 					return nil
 				}}}
-				db.EXPECT().RecordRunNotification("o/r", 12, "slack_ready_to_merge_notified", mock.Anything).Run(func(_ string, _ int, _ string, mdTyped store.WatcherEvent) {
+				db.EXPECT().RecordRunNotification(fixtureRunID(12), "slack_ready_to_merge_notified", mock.Anything).Run(func(_ string, _ string, mdTyped store.WatcherEvent) {
 					md := fixtureJSON(mdTyped)
 					require.True(t, sent, "marker must follow the successful send")
 					require.True(t, pyjson.Equal(pyjson.O("pr_number", 45, "entry_count", 1), md))
@@ -87,7 +87,7 @@ func TestReadyDedup(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := NewMockStore(t)
-			db.EXPECT().RunEventRecorded("o/r", 12, "slack_ready_to_merge_notified", mock.Anything).Return(false, nil).Maybe()
+			db.EXPECT().RunEventRecorded(fixtureRunID(12), "slack_ready_to_merge_notified", mock.Anything).Return(false, nil).Maybe()
 			row := reconcileRun()
 			row.Set("metadata", pyjson.O("slack_ready_to_merge_notified", tc.marker, "review_execution_id", "review-id"))
 			n := &LiveNotifier{Store: db, Notifications: runnotify.Notifier{Get: func(string) string { return "webhook" }}}
@@ -95,7 +95,7 @@ func TestReadyDedup(t *testing.T) {
 			n.Notifications.Post = func(string, string) error { posts++; return nil }
 			if !tc.skip {
 				db.EXPECT().ReviewExternalRequirements("review-id").Return(nil, nil).Once()
-				db.EXPECT().RecordRunNotification("o/r", 12, "slack_ready_to_merge_notified", fixturePredicate[store.WatcherEvent](func(md *pyjson.Object) bool {
+				db.EXPECT().RecordRunNotification(fixtureRunID(12), "slack_ready_to_merge_notified", fixturePredicate[store.WatcherEvent](func(md *pyjson.Object) bool {
 					return pyjson.Equal(md, pyjson.O("pr_number", 45, "entry_count", tc.entry))
 				})).Return(true, nil).Once()
 			}
@@ -144,7 +144,7 @@ func TestReadySkip(t *testing.T) {
 func TestReadyRetry(t *testing.T) {
 	db := NewMockStore(t)
 	recorded := false
-	db.EXPECT().RunEventRecorded("o/r", 12, "slack_ready_to_merge_notified", mock.Anything).RunAndReturn(func(string, int, string, store.WatcherEvent) (bool, error) { return recorded, nil }).Times(3)
+	db.EXPECT().RunEventRecorded(fixtureRunID(12), "slack_ready_to_merge_notified", mock.Anything).RunAndReturn(func(string, string, store.WatcherEvent) (bool, error) { return recorded, nil }).Times(3)
 	row := reconcileRun()
 	oldMarker := pyjson.O("pr_number", 45, "entry_count", 0)
 	row.Set("metadata", pyjson.O("slack_ready_to_merge_notified", oldMarker))
@@ -161,7 +161,7 @@ func TestReadyRetry(t *testing.T) {
 	require.Same(t, oldMarker, objectOrEmpty(row.Get("metadata")).Get("slack_ready_to_merge_notified"))
 	require.Equal(t, "WARN: Slack ready_to_merge notification failed for o/r#12 (PR #45): RuntimeError: slack down\n", buf.String())
 	n.Notifications.Post = func(string, string) error { posts++; return nil }
-	db.EXPECT().RecordRunNotification("o/r", 12, "slack_ready_to_merge_notified", mock.Anything).Run(func(_ string, _ int, _ string, _ store.WatcherEvent) {
+	db.EXPECT().RecordRunNotification(fixtureRunID(12), "slack_ready_to_merge_notified", mock.Anything).Run(func(_ string, _ string, _ store.WatcherEvent) {
 		require.Equal(t, 2, posts)
 		recorded = true
 	}).Return(true, nil).Once()
@@ -179,7 +179,7 @@ func TestReadyFailures(t *testing.T) {
 	for _, kind := range []string{"document", "document_panic", "send_panic", "marker", "marker_panic"} {
 		t.Run(kind, func(t *testing.T) {
 			db := NewMockStore(t)
-			db.EXPECT().RunEventRecorded("o/r", 12, "slack_ready_to_merge_notified", mock.Anything).Return(false, nil).Maybe()
+			db.EXPECT().RunEventRecorded(fixtureRunID(12), "slack_ready_to_merge_notified", mock.Anything).Return(false, nil).Maybe()
 			row := reconcileRun()
 			var buf bytes.Buffer
 			posts := 0
@@ -199,7 +199,7 @@ func TestReadyFailures(t *testing.T) {
 			}
 			want := "WARN: Slack ready_to_merge notification failed for o/r#12 (PR #45): RuntimeError: failed\n"
 			if kind == "marker" || kind == "marker_panic" {
-				call := db.EXPECT().RecordRunNotification("o/r", 12, "slack_ready_to_merge_notified", mock.Anything).Run(func(string, int, string, store.WatcherEvent) { require.Equal(t, 1, posts) }).Return(false, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "failed")).Once()
+				call := db.EXPECT().RecordRunNotification(fixtureRunID(12), "slack_ready_to_merge_notified", mock.Anything).Run(func(string, string, store.WatcherEvent) { require.Equal(t, 1, posts) }).Return(false, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "failed")).Once()
 				if kind == "marker_panic" {
 					call.Run(func(mock.Arguments) { panic("failed") })
 				}
@@ -236,7 +236,7 @@ func TestReadyExternalLookup(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := NewMockStore(t)
-			db.EXPECT().RunEventRecorded("o/r", 12, "slack_ready_to_merge_notified", mock.Anything).Return(false, nil).Maybe()
+			db.EXPECT().RunEventRecorded(fixtureRunID(12), "slack_ready_to_merge_notified", mock.Anything).Return(false, nil).Maybe()
 			row := reconcileRun()
 			row.Set("metadata", pyjson.O("review_execution_id", tc.execution))
 			if tc.document != nil {
@@ -246,7 +246,7 @@ func TestReadyExternalLookup(t *testing.T) {
 				require.Equal(t, "sushisoup PR ready to merge\no/r#12 -> PR #45\nhttps://github.com/o/r/pull/45\nready to merge — no unresolved non-blocking comments", message)
 				return nil
 			}}}
-			db.EXPECT().RecordRunNotification("o/r", 12, "slack_ready_to_merge_notified", mock.Anything).Return(true, nil).Once()
+			db.EXPECT().RecordRunNotification(fixtureRunID(12), "slack_ready_to_merge_notified", mock.Anything).Return(true, nil).Once()
 			ok, err := n.Ready(fixtureAs[store.WatcherRun](row), big.NewInt(1), 0)
 			require.NoError(t, err)
 			require.True(t, ok)
@@ -272,11 +272,11 @@ func TestReadyDefaultPoster(t *testing.T) {
 			defer server.Close()
 			t.Setenv("SUSHISOUP_SLACK_WEBHOOK_URL", "\u0085"+server.URL+" ")
 			db := NewMockStore(t)
-			db.EXPECT().RunEventRecorded("o/r", 12, "slack_ready_to_merge_notified", mock.Anything).Return(false, nil).Maybe()
+			db.EXPECT().RunEventRecorded(fixtureRunID(12), "slack_ready_to_merge_notified", mock.Anything).Return(false, nil).Maybe()
 			var buf bytes.Buffer
 			n := &LiveNotifier{Store: db, Notifications: runnotify.Notifier{Err: &buf}}
 			if status == http.StatusOK {
-				db.EXPECT().RecordRunNotification("o/r", 12, "slack_ready_to_merge_notified", mock.Anything).Run(func(string, int, string, store.WatcherEvent) { require.True(t, posted) }).Return(true, nil).Once()
+				db.EXPECT().RecordRunNotification(fixtureRunID(12), "slack_ready_to_merge_notified", mock.Anything).Run(func(string, string, store.WatcherEvent) { require.True(t, posted) }).Return(true, nil).Once()
 			}
 			ok, err := n.Ready(fixtureAs[store.WatcherRun](reconcileRun()), big.NewInt(1), 0)
 			require.NoError(t, err)

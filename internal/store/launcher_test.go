@@ -145,11 +145,11 @@ func TestLauncherClaims(t *testing.T) {
 				require.Equal(t, "kept/pr-branch", got.Branch)
 			}
 			require.NoError(t, s.CancelClaim(ctx, r, "stale-process"))
-			current, e := s.GetLauncherRun(ctx, "o/r", 1)
+			current, e := s.ResolveRun(ctx, "", "o/r", 1)
 			require.NoError(t, e)
 			require.Equal(t, got, current)
 			require.NoError(t, s.CancelClaim(ctx, got, "github_reverification_failed"))
-			current, e = s.GetLauncherRun(ctx, "o/r", 1)
+			current, e = s.ResolveRun(ctx, "", "o/r", 1)
 			require.NoError(t, e)
 			require.Equal(t, "cancelled", current.Status)
 			require.Nil(t, current.LockedBy)
@@ -287,7 +287,7 @@ func TestRecordTmpIgnoreWarning(t *testing.T) {
 			if name == "key-present" {
 				launcherExec(t, s, `UPDATE agent_runs SET metadata=metadata||'{"tmp_ignore_warning":null}'`)
 			}
-			before, err := s.GetLauncherRun(ctx, run.Repo, run.Issue)
+			before, err := s.ResolveRun(ctx, "", run.Repo, run.Issue)
 			require.NoError(t, err)
 			if name == "stale-generation" {
 				run.Metadata["orchestration_generation"] = "00000000-0000-4000-8000-000000000000"
@@ -296,7 +296,7 @@ func TestRecordTmpIgnoreWarning(t *testing.T) {
 			recorded, err := s.RecordTmpIgnoreWarning(ctx, run, at)
 			require.NoError(t, err)
 			require.Equal(t, name == "record", recorded)
-			after, err := s.GetLauncherRun(ctx, run.Repo, run.Issue)
+			after, err := s.ResolveRun(ctx, "", run.Repo, run.Issue)
 			require.NoError(t, err)
 			if name != "record" {
 				require.Equal(t, before, after)
@@ -329,7 +329,7 @@ func TestReclaimKeepsFirstClaimBase(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "release", first.Parent)
 	require.NoError(t, s.CancelClaim(ctx, first, "finite_planning_enqueue_failed"))
-	_, err = s.CommandResume("o/r", 1, false, "test-owner", "retry preparation")
+	_, err = s.CommandResume(testRunID(t, s, "o/r", 1), false, "test-owner", "retry preparation")
 	require.NoError(t, err)
 	known, err := s.ListClaimCandidates(ctx, []string{"o/r"})
 	require.NoError(t, err)
@@ -356,7 +356,7 @@ func TestLauncherCancelledNeedsExplicitResume(t *testing.T) {
 				_, err = s.AcquireClaim(ctx, payload)
 				require.Error(t, err, "labels cannot resume cancelled runs")
 			}
-			_, err = s.CommandResume("o/r", 1, false, "owner", "setup investigated")
+			_, err = s.CommandResume(testRunID(t, s, "o/r", 1), false, "owner", "setup investigated")
 			require.NoError(t, err)
 			reclaimed, err := s.ClaimReady(ctx, original, time.Now())
 			require.NoError(t, err)
@@ -404,7 +404,7 @@ func TestCommandAndLabelCompeteForInitialInsert(t *testing.T) {
 			require.NoError(t, err)
 
 			command := launcherClaim(t, first, 1)
-			command.Parent = "release"
+			command.Parent = "main"
 			label := launcherClaim(t, first, 1)
 			label.ReadyEvent = "101"
 			insertCommand := func(s *Store) (LauncherRun, error) { return s.EnqueueRun(ctx, command) }
@@ -458,7 +458,7 @@ func TestCommandAndLabelCompeteForInitialInsert(t *testing.T) {
 			var conflict *ExistingRunError
 			require.ErrorAs(t, lost.err, &conflict)
 			require.Equal(t, winner, conflict.Run)
-			current, err := first.GetLauncherRun(ctx, winner.Repo, winner.Issue)
+			current, err := first.ResolveRun(ctx, "", winner.Repo, winner.Issue)
 			require.NoError(t, err)
 			require.Equal(t, winner, current)
 			candidates, err := first.ListClaimCandidates(ctx, []string{winner.Repo})
@@ -520,7 +520,7 @@ func TestQueuedClaimHistory(t *testing.T) {
 	require.NotNil(t, claimed.Lease)
 	require.NotContains(t, claimed.Metadata, "reclaimed")
 	require.NoError(t, s.CancelClaim(ctx, claimed, "issue_snapshot_read_failed"))
-	_, err = s.CommandResume(queued.Repo, queued.Issue, false, "operator", "read recovered")
+	_, err = s.CommandResume(testRunID(t, s, queued.Repo, queued.Issue), false, "operator", "read recovered")
 	require.NoError(t, err)
 	_, err = s.ClaimReady(ctx, first, time.Now())
 	require.Error(t, err, "a stale first-claim candidate cannot reclaim a resumed run")

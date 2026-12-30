@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/uuta/sushisoup/internal/pyjson"
-	"github.com/uuta/sushisoup/internal/pytext"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
 )
 
@@ -139,27 +138,14 @@ func ReviewGeneration(metadata *pyjson.Object) any {
 	return 0
 }
 
-const reviewRunQuery = "SELECT * FROM agent_runs WHERE repository_full_name=$1 AND github_issue_number=$2"
+const reviewRunQuery = "SELECT * FROM agent_runs WHERE run_id=$1"
 
-func (s *Store) ReviewRunSnapshot(repo string, issue int) (*ReviewRunSnapshot, error) {
-	return readReviewRun(reviewTyped[ReviewRunSnapshot], s.conn, repo, issue)
+func (s *Store) ReviewRunSnapshot(runID string) (*ReviewRunSnapshot, error) {
+	return readReviewRun(reviewTyped[ReviewRunSnapshot], s.conn, runID)
 }
 
-func readReviewRun[T any](read func(reviewDB, string, ...any) (*T, error), db reviewDB, repo string, issue int) (*T, error) {
-	parts := strings.Split(repo, "/")
-	valid := len(parts) == 2 && parts[0] != "" && parts[1] != ""
-	for _, r := range repo {
-		if pytext.Space(r) {
-			valid = false
-		}
-	}
-	if !valid {
-		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "repository_full_name must be owner/name with no whitespace")
-	}
-	if issue <= 0 {
-		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "github_issue_number must be a positive integer")
-	}
-	run, err := read(db, reviewRunQuery, repo, issue)
+func readReviewRun[T any](read func(reviewDB, string, ...any) (*T, error), db reviewDB, runID string) (*T, error) {
+	run, err := read(db, reviewRunQuery, runID)
 	if err == nil && run == nil {
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassAgentRunNotFound, "agent_runs row was not found")
 	}
@@ -185,11 +171,11 @@ func (s *Store) ReviewActive() ([]*ReviewRunSnapshot, error) {
 	return result, rows.Err()
 }
 
-func (s *Store) ReviewCurrent(repo string, issue int) (*ReviewExecution, error) {
+func (s *Store) ReviewCurrent(runID string) (*ReviewExecution, error) {
 	return reviewTyped[ReviewExecution](s.conn, `SELECT e.*,r.local_review_budget_cycle,r.local_review_fix_rounds_used
 	FROM review_executions e JOIN agent_runs r ON r.run_id=e.agent_run_id
-	WHERE r.repository_full_name=$1 AND r.github_issue_number=$2
-	AND e.generation=(r.metadata->>'local_review_generation')::bigint`, repo, issue)
+	WHERE r.run_id=$1
+	AND e.generation=(r.metadata->>'local_review_generation')::bigint`, runID)
 }
 
 func (s *Store) ReviewSelected(executionID string, submissionID *string) (*ReviewSelection, error) {
@@ -214,17 +200,17 @@ func (s *Store) ReviewRecover(owner string) error {
 
 type ReviewTx struct{ tx pgx.Tx }
 
-func (s *Store) ReviewLockedSnapshot(repo string, issue int, fn func(*ReviewTx, *ReviewRunSnapshot) error) error {
-	return lockReviewRun(s, repo, issue, reviewTyped[ReviewRunSnapshot], fn)
+func (s *Store) ReviewLockedSnapshot(runID string, fn func(*ReviewTx, *ReviewRunSnapshot) error) error {
+	return lockReviewRun(s, runID, reviewTyped[ReviewRunSnapshot], fn)
 }
 
-func lockReviewRun[T any](s *Store, repo string, issue int, read func(reviewDB, string, ...any) (*T, error), fn func(*ReviewTx, *T) error) error {
+func lockReviewRun[T any](s *Store, runID string, read func(reviewDB, string, ...any) (*T, error), fn func(*ReviewTx, *T) error) error {
 	tx, err := s.conn.Begin(reviewContext)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(reviewContext)
-	run, err := read(tx, reviewRunQuery+" FOR UPDATE", repo, issue)
+	run, err := read(tx, reviewRunQuery+" FOR UPDATE", runID)
 	if err != nil {
 		return err
 	}
@@ -236,8 +222,8 @@ func lockReviewRun[T any](s *Store, repo string, issue int, read func(reviewDB, 
 	}
 	return tx.Commit(reviewContext)
 }
-func (s *Store) ReviewClaim(repo string, issue int, owner string) (job *ReviewExecution, err error) {
-	err = s.ReviewLockedSnapshot(repo, issue, func(tx *ReviewTx, run *ReviewRunSnapshot) error {
+func (s *Store) ReviewClaim(runID string, owner string) (job *ReviewExecution, err error) {
+	err = s.ReviewLockedSnapshot(runID, func(tx *ReviewTx, run *ReviewRunSnapshot) error {
 		if !run.Dispatchable() || run.MachineID != s.Identity.Machine || run.RunnerID != s.Identity.Runner || run.Status != "reviewing" || run.PRNumber != nil {
 			return nil
 		}
@@ -294,8 +280,8 @@ const (
 	ReviewRetryAttemptExhausted  = "attempt_exhausted"
 )
 
-func (s *Store) ReviewRetry(repo string, issue int, id, owner, code, head, sha string) (job *ReviewExecution, reason string, err error) {
-	err = s.ReviewLockedSnapshot(repo, issue, func(tx *ReviewTx, run *ReviewRunSnapshot) error {
+func (s *Store) ReviewRetry(runID string, id, owner, code, head, sha string) (job *ReviewExecution, reason string, err error) {
+	err = s.ReviewLockedSnapshot(runID, func(tx *ReviewTx, run *ReviewRunSnapshot) error {
 		e, err := reviewTyped[struct {
 			ReviewExecution
 			Now time.Time `json:"database_now"`
@@ -346,8 +332,8 @@ func reviewMember(value any, choices ...string) bool {
 	}
 	return false
 }
-func (s *Store) ReviewBlockFailed(repo string, issue int) (reason string, err error) {
-	err = s.ReviewLockedSnapshot(repo, issue, func(tx *ReviewTx, run *ReviewRunSnapshot) error {
+func (s *Store) ReviewBlockFailed(runID string) (reason string, err error) {
+	err = s.ReviewLockedSnapshot(runID, func(tx *ReviewTx, run *ReviewRunSnapshot) error {
 		if run.Status != "reviewing" {
 			return nil
 		}
@@ -379,8 +365,8 @@ func (s *Store) ReviewBlockFailed(repo string, issue int) (reason string, err er
 	})
 	return
 }
-func (s *Store) ReviewContinue(repo string, issue int) error {
-	return s.ReviewLockedSnapshot(repo, issue, func(tx *ReviewTx, run *ReviewRunSnapshot) error {
+func (s *Store) ReviewContinue(runID string) error {
+	return s.ReviewLockedSnapshot(runID, func(tx *ReviewTx, run *ReviewRunSnapshot) error {
 		if run.Status != "reviewing" {
 			return nil
 		}
@@ -410,14 +396,14 @@ func (tx *ReviewTx) PublishComplete(id string) error {
 	return err
 }
 
-func (s *Store) ReadPMRun(repo string, issue int) (*PMRun, error) {
+func (s *Store) ReadPMRun(runID string) (*PMRun, error) {
 	return readReviewRun(func(db reviewDB, _ string, args ...any) (*PMRun, error) {
 		return reviewTyped[PMRun](db, `SELECT r.*, (SELECT w.payload FROM run_events w WHERE `+rewriteForRun+`
 		  ORDER BY w.event_id DESC LIMIT 1) AS local_review_rewrite
-		  FROM agent_runs r WHERE r.repository_full_name=$1 AND r.github_issue_number=$2`, args...)
-	}, s.conn, repo, issue)
+		  FROM agent_runs r WHERE r.run_id=$1`, args...)
+	}, s.conn, runID)
 }
 
-func (s *Store) LockPMRun(repo string, issue int, fn func(*ReviewTx, *PMRun) error) error {
-	return lockReviewRun(s, repo, issue, reviewTyped[PMRun], fn)
+func (s *Store) LockPMRun(runID string, fn func(*ReviewTx, *PMRun) error) error {
+	return lockReviewRun(s, runID, reviewTyped[PMRun], fn)
 }

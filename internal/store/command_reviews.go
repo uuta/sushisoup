@@ -8,8 +8,8 @@ import (
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
 )
 
-func (s *Store) CommandCurrentResult(repo string, issue int) (*CurrentReviewResult, error) {
-	return reviewTyped[CurrentReviewResult](s.conn, `SELECT rr.*,e.generation,e.head_sha,e.state,e.consumed_at,e.agent_run_id,e.candidate_submission_id,s.verification_evidence AS submission_evidence,r.local_review_budget_cycle,r.local_review_fix_rounds_used FROM review_results rr JOIN review_executions e USING(execution_id) JOIN agent_runs r ON r.run_id=e.agent_run_id LEFT JOIN engineer_submissions s ON s.submission_id=e.candidate_submission_id AND s.agent_run_id=e.agent_run_id AND s.submitted_head_sha=e.head_sha WHERE r.repository_full_name=$1 AND r.github_issue_number=$2 AND e.generation=(r.metadata->>'local_review_generation')::bigint AND r.metadata->>'review_execution_id'=e.execution_id::text`, repo, issue)
+func (s *Store) CommandCurrentResult(runID string) (*CurrentReviewResult, error) {
+	return reviewTyped[CurrentReviewResult](s.conn, `SELECT rr.*,e.generation,e.head_sha,e.state,e.consumed_at,e.agent_run_id,e.candidate_submission_id,s.verification_evidence AS submission_evidence,r.local_review_budget_cycle,r.local_review_fix_rounds_used FROM review_results rr JOIN review_executions e USING(execution_id) JOIN agent_runs r ON r.run_id=e.agent_run_id LEFT JOIN engineer_submissions s ON s.submission_id=e.candidate_submission_id AND s.agent_run_id=e.agent_run_id AND s.submitted_head_sha=e.head_sha WHERE r.run_id=$1 AND e.generation=(r.metadata->>'local_review_generation')::bigint AND r.metadata->>'review_execution_id'=e.execution_id::text`, runID)
 }
 
 func validatedResultDocument(result *pyjson.Object, findings, verification []*pyjson.Object) (*pyjson.Object, error) {
@@ -141,14 +141,14 @@ func (s *Store) ReviewExternalRequirements(id string) ([]string, error) {
 	return requirements, nil
 }
 
-func (s *Store) reviewDispositionHistory(repo string, issue int, exclude string) ([]any, error) {
-	rows, err := reviewAll(s.conn, `SELECT e.* FROM review_executions e JOIN agent_runs r ON r.run_id=e.agent_run_id JOIN review_results rr USING(execution_id) WHERE r.repository_full_name=$1 AND r.github_issue_number=$2 AND e.state='completed' AND ($3::uuid IS NULL OR e.execution_id<>$3::uuid) AND NOT EXISTS (
+func (s *Store) reviewDispositionHistory(runID string, exclude string) ([]any, error) {
+	rows, err := reviewAll(s.conn, `SELECT e.* FROM review_executions e JOIN agent_runs r ON r.run_id=e.agent_run_id JOIN review_results rr USING(execution_id) WHERE r.run_id=$1 AND e.state='completed' AND ($2::uuid IS NULL OR e.execution_id<>$2::uuid) AND NOT EXISTS (
     SELECT 1 FROM run_events w
     JOIN engineer_submissions origin ON origin.pm_step_execution_id::text=w.payload->>'step_id'
       AND origin.run_generation=w.generation AND origin.agent_run_id=w.agent_run_id
     JOIN review_executions after_rewrite ON after_rewrite.candidate_submission_id=origin.submission_id
     WHERE `+rewriteForRun+` AND e.generation<after_rewrite.generation)
-  AND EXISTS(SELECT 1 FROM review_finding_dispositions d WHERE d.execution_id=e.execution_id) ORDER BY e.generation DESC LIMIT 5`, repo, issue, nullableString(exclude))
+  AND EXISTS(SELECT 1 FROM review_finding_dispositions d WHERE d.execution_id=e.execution_id) ORDER BY e.generation DESC LIMIT 5`, runID, nullableString(exclude))
 	if err != nil {
 		return nil, err
 	}
@@ -186,12 +186,12 @@ func nullableString(value string) any {
 	}
 	return value
 }
-func (s *Store) ReviewLatestCompleted(repo string, issue int, exclude string) (*ReviewExecution, error) {
-	return reviewTyped[ReviewExecution](s.conn, `SELECT e.* FROM review_executions e JOIN agent_runs r ON r.run_id=e.agent_run_id WHERE r.repository_full_name=$1 AND r.github_issue_number=$2 AND e.state='completed' AND ($3::uuid IS NULL OR e.execution_id<>$3::uuid) ORDER BY e.generation DESC LIMIT 1`, repo, issue, nullableString(exclude))
+func (s *Store) ReviewLatestCompleted(runID string, exclude string) (*ReviewExecution, error) {
+	return reviewTyped[ReviewExecution](s.conn, `SELECT e.* FROM review_executions e JOIN agent_runs r ON r.run_id=e.agent_run_id WHERE r.run_id=$1 AND e.state='completed' AND ($2::uuid IS NULL OR e.execution_id<>$2::uuid) ORDER BY e.generation DESC LIMIT 1`, runID, nullableString(exclude))
 }
-func (s *Store) ReviewLineageStandard(repo string, issue int) (bool, error) {
+func (s *Store) ReviewLineageStandard(runID string) (bool, error) {
 	var required bool
-	err := s.conn.QueryRow(reviewContext, `SELECT EXISTS(SELECT 1 FROM review_workflow_selections s JOIN agent_runs r ON r.run_id=s.agent_run_id WHERE r.repository_full_name=$1 AND r.github_issue_number=$2 AND (s.review_input->'profile_assessment'->>'profile'=$3 OR (s.selected_at IS NOT NULL AND COALESCE(s.workflow_configuration->>'profile',$3)=$3)))`, repo, issue, reviewprotocol.Standard).Scan(&required)
+	err := s.conn.QueryRow(reviewContext, `SELECT EXISTS(SELECT 1 FROM review_workflow_selections s JOIN agent_runs r ON r.run_id=s.agent_run_id WHERE r.run_id=$1 AND (s.review_input->'profile_assessment'->>'profile'=$2 OR (s.selected_at IS NOT NULL AND COALESCE(s.workflow_configuration->>'profile',$2)=$2)))`, runID, reviewprotocol.Standard).Scan(&required)
 	return required, err
 }
 
@@ -199,8 +199,8 @@ func (s *Store) ReviewLineageStandard(repo string, issue int) (bool, error) {
 // current replay supplies the locked pre-update run and recorded result; first
 // application supplies the re-read run and applied result. Hook errors roll
 // back every application write, including consumption and budget changes.
-func (s *Store) applyCurrentResult(repo string, issue int, id, head string, onApplied func(*ReviewTx, *pyjson.Object, *pyjson.Object) error, growth ...MeasureReviewGrowth) (applied *pyjson.Object, err error) {
-	err = lockReviewRun(s, repo, issue, reviewOne, func(tx *ReviewTx, run *pyjson.Object) error {
+func (s *Store) applyCurrentResult(runID string, id, head string, onApplied func(*ReviewTx, *pyjson.Object, *pyjson.Object) error, growth ...MeasureReviewGrowth) (applied *pyjson.Object, err error) {
+	err = lockReviewRun(s, runID, reviewOne, func(tx *ReviewTx, run *pyjson.Object) error {
 		result, e := reviewOne(tx.tx, `SELECT e.*,rr.status AS result_status,rr.review_mode,rr.applied_at,rr.next_step AS result_next_step FROM review_executions e JOIN review_results rr USING(execution_id) WHERE e.execution_id=$1 FOR UPDATE OF e,rr`, id)
 		if e != nil {
 			return e
@@ -294,7 +294,7 @@ func (s *Store) ReviewResultDocument(id string) (json.RawMessage, error) {
 	return pyjson.EncodeEvidence(doc, pyjson.Unicode)
 }
 
-func (s *Store) ApplyCurrentResult(repo string, issue int, id, head string, hook func(*ReviewTx, *PMRun, *AppliedReviewResult) error, growth ...MeasureReviewGrowth) (*AppliedReviewResult, error) {
+func (s *Store) ApplyCurrentResult(runID string, id, head string, hook func(*ReviewTx, *PMRun, *AppliedReviewResult) error, growth ...MeasureReviewGrowth) (*AppliedReviewResult, error) {
 	var onApplied func(*ReviewTx, *pyjson.Object, *pyjson.Object) error
 	if hook != nil {
 		onApplied = func(tx *ReviewTx, run, applied *pyjson.Object) error {
@@ -309,11 +309,11 @@ func (s *Store) ApplyCurrentResult(repo string, issue int, id, head string, hook
 			return hook(tx, current, result)
 		}
 	}
-	return convertRow[AppliedReviewResult](s.applyCurrentResult(repo, issue, id, head, onApplied, growth...))
+	return convertRow[AppliedReviewResult](s.applyCurrentResult(runID, id, head, onApplied, growth...))
 }
 
-func (s *Store) ReviewDispositionHistory(repo string, issue int, exclude string) (json.RawMessage, error) {
-	history, err := s.reviewDispositionHistory(repo, issue, exclude)
+func (s *Store) ReviewDispositionHistory(runID string, exclude string) (json.RawMessage, error) {
+	history, err := s.reviewDispositionHistory(runID, exclude)
 	if err != nil {
 		return nil, err
 	}

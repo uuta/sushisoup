@@ -205,7 +205,7 @@ func TestRestartWaitsForBothReviewsInPass(t *testing.T) {
 	runs := []*store.ReviewRunSnapshot{}
 	for issue := 1; issue <= 2; issue++ {
 		run := selectedRun()
-		run.Issue, run.WorktreeBasename = issue, "case"
+		run.RunID, run.Issue, run.WorktreeBasename = fixtureRunID(issue), issue, "case"
 		runs = append(runs, run)
 		clone := *job
 		current := &clone
@@ -216,9 +216,9 @@ func TestRestartWaitsForBothReviewsInPass(t *testing.T) {
 		require.NoError(t, os.MkdirAll(dir, 0700))
 		saveRequest(t, dir, current, request)
 		queued := &store.ReviewExecution{State: "queued", DeadlineAt: current.DeadlineAt}
-		db.EXPECT().ReviewCurrent("o/r", issue).Return(queued, nil).Once()
+		db.EXPECT().ReviewCurrent(fixtureRunID(issue)).Return(queued, nil).Once()
 		d.GH.(*MockGitHub).EXPECT().Run([]string{"issue", "view", []string{"1", "2"}[issue-1], "--repo", "o/r", "--json", "state"}).Return(gh.Result{Out: `{"state":"OPEN"}`}).Once()
-		db.EXPECT().ReviewClaim("o/r", issue, mock.Anything).Return(current, nil).Once()
+		db.EXPECT().ReviewClaim(fixtureRunID(issue), mock.Anything).Return(current, nil).Once()
 		db.EXPECT().ReviewTransition(id, "owner", "running", "publishing", mock.Anything).RunAndReturn(func(_, _, _, _ string, f store.ReviewTransition) (*store.ReviewExecution, error) {
 			current.State = "publishing"
 			current.ResultSHA256 = f.SHA
@@ -226,7 +226,7 @@ func TestRestartWaitsForBothReviewsInPass(t *testing.T) {
 			return current, nil
 		}).Once()
 		tx := NewMockPublishTx(t)
-		db.EXPECT().ReviewLockedRun("o/r", issue, mock.Anything).RunAndReturn(func(_ string, _ int, fn func(PublishTx, *store.ReviewRunSnapshot) error) error {
+		db.EXPECT().ReviewLockedRun(fixtureRunID(issue), mock.Anything).RunAndReturn(func(_ string, fn func(PublishTx, *store.ReviewRunSnapshot) error) error {
 			return fn(tx, &store.ReviewRunSnapshot{Status: "reviewing", Metadata: store.ReviewRunMetadata{ExecutionID: pointer(id), Generation: 1}})
 		}).Once()
 		tx.EXPECT().ExecutionForUpdate(id).Return(current, nil).Once()
@@ -234,8 +234,8 @@ func TestRestartWaitsForBothReviewsInPass(t *testing.T) {
 			return p.ExecutionID == current.ExecutionID && deref(p.ResultSHA256) == deref(current.ResultSHA256)
 		})).Return(nil).Once()
 		tx.EXPECT().PublishComplete(id).Return(nil).Once()
-		db.EXPECT().ReviewBlockFailed("o/r", issue).Return("", nil).Once()
-		db.EXPECT().ReviewContinue("o/r", issue).Return(nil).Once()
+		db.EXPECT().ReviewBlockFailed(fixtureRunID(issue)).Return("", nil).Once()
+		db.EXPECT().ReviewContinue(fixtureRunID(issue)).Return(nil).Once()
 	}
 	db.EXPECT().ReviewActive().Return(runs, nil).Once()
 	db.EXPECT().ReviewCallEvent(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)

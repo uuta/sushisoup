@@ -111,6 +111,7 @@ func splitlines(s string) []string {
 
 // Runner owns each git process session. Zero Timeout retains the Python limit.
 type Runner struct {
+	resolveRun  func(string) (RunIdentity, error)
 	Git         string
 	Environment []string
 	Timeout     time.Duration

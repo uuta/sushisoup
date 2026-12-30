@@ -54,18 +54,18 @@ func member(value any, choices ...string) bool {
 }
 
 type execution struct {
-	w                                    *worker
-	repo, worktree, directory, id, owner string
-	issue, attempt                       int
-	job                                  *store.ReviewExecution
-	request, profile, metrics            *pyjson.Object
-	artifactHashes                       map[string]string
-	deadline, started                    time.Time
-	mu                                   sync.Mutex
-	cancel                               atomic.Bool
+	w                                     *worker
+	runID, worktree, directory, id, owner string
+	attempt                               int
+	job                                   *store.ReviewExecution
+	request, profile, metrics             *pyjson.Object
+	artifactHashes                        map[string]string
+	deadline, started                     time.Time
+	mu                                    sync.Mutex
+	cancel                                atomic.Bool
 }
 
-func (w *worker) execute(repo string, issue int, worktree string, job *store.ReviewExecution) error {
+func (w *worker) execute(runID string, worktree string, job *store.ReviewExecution) error {
 	directory, err := reviewprocess.ExecutionArtifactDir(worktree, job.ExecutionID, job.ArtifactRelativePath)
 	if err != nil {
 		return err
@@ -74,7 +74,7 @@ func (w *worker) execute(repo string, issue int, worktree string, job *store.Rev
 	if err != nil {
 		return err
 	}
-	e := &execution{w: w, repo: repo, issue: issue, worktree: worktree, directory: directory, id: job.ExecutionID, owner: deref(job.OwnerToken), attempt: job.AttemptCount, job: job, deadline: time.Now().Add(time.Until(deadline)), started: time.Now()}
+	e := &execution{w: w, runID: runID, worktree: worktree, directory: directory, id: job.ExecutionID, owner: deref(job.OwnerToken), attempt: job.AttemptCount, job: job, deadline: time.Now().Add(time.Until(deadline)), started: time.Now()}
 	if e.attempt == 0 {
 		e.attempt = 1
 	}
@@ -123,7 +123,7 @@ func (w *worker) execute(repo string, issue int, worktree string, job *store.Rev
 		} else if head != job.HeadSHA {
 			transitionErr = transition("obsolete", "stale", "obsolete", nil)
 		} else {
-			retry, reason, retryErr := w.db.ReviewRetry(repo, issue, e.id, e.owner, code, job.HeadSHA, job.RequestSHA256)
+			retry, reason, retryErr := w.db.ReviewRetry(runID, e.id, e.owner, code, job.HeadSHA, job.RequestSHA256)
 			transitionErr = retryErr
 			if retryErr != nil && w.d.cliContext().Done() != nil {
 				if !store.StatementTimedOut(retryErr) {
@@ -199,7 +199,7 @@ func (e *execution) call(name string, policy []any, prompt, stage, schema string
 	if e.job.Events.ManagerFormatRetried || e.w.stopping() || e.cancel.Load() {
 		return result, err
 	}
-	run, checkErr := e.w.db.ReviewRunSnapshot(e.repo, e.issue)
+	run, checkErr := e.w.db.ReviewRunSnapshot(e.runID)
 	if checkErr != nil {
 		return nil, checkErr
 	}
@@ -706,5 +706,5 @@ func (e *execution) run() error {
 		return executionError(reviewprotocol.CodeExecutionOwnershipChanged)
 	}
 	_ = reviewprocess.PersistMetrics(e.directory, e.metrics, e.attempt)
-	return e.w.finishPublication(e.repo, e.issue, e.worktree, job)
+	return e.w.finishPublication(e.runID, e.worktree, job)
 }

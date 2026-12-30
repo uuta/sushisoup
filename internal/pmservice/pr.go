@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/uuta/sushisoup/internal/basesync"
 	"github.com/uuta/sushisoup/internal/config"
 	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/gittext"
@@ -168,6 +169,13 @@ func (w *worker) matchingPR(run *store.PMRun, head string, hostArgs ...string) (
 	if mismatch {
 		return nil, prePR(prCoordinatesMismatch, "existing PR does not match reviewed head/base/repository coordinates")
 	}
+	for _, key := range []string{"title", "body"} {
+		original := text(row, key)
+		if basesync.NonClosingIssueReferences(original, repo, run.Issue) != original {
+			return nil, prePR(prCoordinatesMismatch, "the existing PR contains a closing reference to the shared issue; replace it with a non-closing reference before resuming")
+		}
+	}
+
 	value, exists := row.Lookup("number")
 	if !exists {
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassKeyError, "'number'")
@@ -250,11 +258,14 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 		if e != nil {
 			return e
 		}
+		stage = prBranchPublicationFailed
 		if existing == nil {
-			stage = prBranchPublicationFailed
-			if e = w.push(wt, cfg.DefaultBranch, run, head); e != nil {
-				return e
-			}
+			e = w.push(wt, cfg.DefaultBranch, run, head)
+		} else {
+			e = w.checkIssueCommits(wt, run, head)
+		}
+		if e != nil {
+			return e
 		}
 		stage = prRemoteHeadVerificationFailed
 		if e = w.verifyPRRemoteHead(run, head, hostArgs...); e != nil {
@@ -288,7 +299,8 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 	}
 	section := pmprotocol.ResidualIssueSection(links)
 	result := protocolDocument(job.Result)
-	body := text(result, "body")
+	body := basesync.NonClosingIssueReferences(text(result, "body"), repo, run.Issue)
+	title := basesync.NonClosingIssueReferences(text(result, "title"), repo, run.Issue)
 	proof := gh.ResidualPR{Repository: repo, HeadSHA: head,
 		HeadBranch: run.Branch, BaseBranch: run.ParentBranch, Section: section}
 	if section != "" {
@@ -331,7 +343,7 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 			return 0, err
 		}
 	}
-	command := runtimeenv.Command(context.Background(), w.d.Environment, "gh", "pr", "create", "--repo", writerRepo, "--base", run.ParentBranch, "--head", strings.SplitN(repo, "/", 2)[0]+":"+run.Branch, "--title", text(result, "title"), "--body", body)
+	command := runtimeenv.Command(context.Background(), w.d.Environment, "gh", "pr", "create", "--repo", writerRepo, "--base", run.ParentBranch, "--head", strings.SplitN(repo, "/", 2)[0]+":"+run.Branch, "--title", title, "--body", body)
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout

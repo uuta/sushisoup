@@ -7,12 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/uuta/sushisoup/internal/pyjson"
+	"github.com/uuta/sushisoup/internal/pytext"
+	"github.com/uuta/sushisoup/internal/pyuuid"
+	"github.com/uuta/sushisoup/internal/reviewprotocol"
 )
 
 type LauncherRun struct {
@@ -47,7 +51,7 @@ func scanLauncher(row pgx.Row) (r LauncherRun, e error) {
 }
 func validRepository(repo string) error {
 	parts := strings.Split(repo, "/")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" || strings.ContainsFunc(repo, unicode.IsSpace) {
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" || strings.ContainsFunc(repo, pytext.Space) {
 		return errors.New("repository_full_name must be owner/name with no whitespace")
 	}
 	return nil
@@ -92,14 +96,79 @@ func (s *Store) ListActive(ctx context.Context) ([]LauncherRun, error) {
 	}
 	return out, rows.Err()
 }
-func (s *Store) GetLauncherRun(ctx context.Context, repo string, issue int) (LauncherRun, error) {
-	if e := validRepository(repo); e != nil {
-		return LauncherRun{}, e
+
+// RunSelection accepts one explicit run or an issue reference.
+func RunSelection(id, repo string, issue int) error {
+	if id != "" {
+		if repo != "" || issue != 0 {
+			return fmt.Errorf("use --run or --repo with --issue")
+		}
+		if _, err := pyuuid.Parse(id); err != nil {
+			return fmt.Errorf("--run must be a UUID")
+		}
+		return nil
+	}
+	if repo == "" {
+		return fmt.Errorf("--repo is required without --run")
 	}
 	if issue <= 0 {
-		return LauncherRun{}, errors.New("github_issue_number must be a positive integer")
+		return fmt.Errorf("--issue is required without --run and must be positive")
 	}
-	return scanLauncher(s.conn.QueryRow(ctx, "SELECT "+launcherColumns+" FROM agent_runs WHERE repository_full_name=$1 AND github_issue_number=$2", repo, issue))
+	if err := validRepository(repo); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Store) ResolveRun(ctx context.Context, id, repo string, issue int) (LauncherRun, error) {
+	if err := RunSelection(id, repo, issue); err != nil {
+		return LauncherRun{}, reviewprotocol.NewError(reviewprotocol.ClassValueError, err.Error())
+	}
+	if id != "" {
+		normal, _ := pyuuid.Parse(id)
+		run, err := scanLauncher(s.conn.QueryRow(ctx, "SELECT "+launcherColumns+" FROM agent_runs WHERE run_id=$1", normal))
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = reviewprotocol.NewError(reviewprotocol.ClassAgentRunNotFound, "agent_runs row was not found")
+		}
+		return run, err
+	}
+	runs, err := issueRuns(ctx, s.conn, repo, issue)
+	if err != nil {
+		return LauncherRun{}, err
+	}
+	switch len(runs) {
+	case 0:
+		return LauncherRun{}, reviewprotocol.NewError(reviewprotocol.ClassAgentRunNotFound, "agent_runs row was not found")
+	case 1:
+		return runs[0], nil
+	default:
+		return LauncherRun{}, AmbiguousRuns(repo, issue, runs)
+	}
+}
+
+func AmbiguousRuns(repo string, issue int, runs []LauncherRun) error {
+	choices := make([]string, 0, len(runs))
+	for _, run := range runs {
+		choices = append(choices, fmt.Sprintf("  %s  %s  (%s)", run.ID, run.Parent, run.Status))
+	}
+	return reviewprotocol.NewError(reviewprotocol.ClassValueError, fmt.Sprintf("%s#%d has several runs. Select one with --run <id>:\n%s", repo, issue, strings.Join(choices, "\n")))
+}
+
+func issueRuns(ctx context.Context, db reviewDB, repo string, issue int) ([]LauncherRun, error) {
+	rows, err := db.Query(ctx, "SELECT "+launcherColumns+" FROM agent_runs WHERE repository_full_name=$1 AND github_issue_number=$2 ORDER BY parent_branch", repo, issue)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var runs []LauncherRun
+	for rows.Next() {
+		run, err := scanLauncher(rows)
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, run)
+	}
+	return runs, rows.Err()
 }
 func UUID() (string, error) {
 	var b [16]byte
@@ -144,45 +213,75 @@ func (e *ExistingRunError) Error() string {
 	return fmt.Sprintf("run %s already exists for %s#%d (status %s)", e.Run.ID, e.Run.Repo, e.Run.Issue, e.Run.Status)
 }
 
-func insertLauncherRun(ctx context.Context, db reviewDB, r LauncherRun) (LauncherRun, error) {
-	metadata := maps.Clone(r.Metadata)
-	metadata["ready_label_event"] = r.ReadyEvent
-	run, err := scanLauncher(db.QueryRow(ctx, insertLauncherSQL, pgx.NamedArgs{
-		"repo": r.Repo, "issue": r.Issue, "parent": r.Parent, "branch": r.Branch,
-		"status": r.Status, "runner": r.Runner, "machine": r.Machine, "locked_by": r.LockedBy,
-		"lease_until": r.Lease, "worktree": r.Worktree, "window": r.Window, "metadata": metadata,
-	}))
-	if errors.Is(err, pgx.ErrNoRows) {
-		// A separate statement sees the winner even when INSERT waited for an
-		// uncommitted row at the unique key.
-		existing, err := scanLauncher(db.QueryRow(ctx, "SELECT "+launcherColumns+" FROM agent_runs WHERE repository_full_name=$1 AND github_issue_number=$2", r.Repo, r.Issue))
-		if err != nil {
-			return LauncherRun{}, err
-		}
-		return LauncherRun{}, &ExistingRunError{Run: existing}
-	}
-	return run, err
-}
-
 func (s *Store) AcquireClaim(ctx context.Context, r LauncherRun) (LauncherRun, error) {
 	r.Status = "claimed"
-	return insertLauncherRun(ctx, s.conn, r)
+	return s.createLauncherRun(ctx, r, nil)
 }
 
-func (s *Store) EnqueueRun(ctx context.Context, r LauncherRun) (LauncherRun, error) {
+func (s *Store) EnqueueRun(ctx context.Context, r LauncherRun, validate ...func(LauncherRun, []LauncherRun) error) (LauncherRun, error) {
 	r.Status, r.LockedBy, r.Lease = "ready", nil, nil
+	return s.createLauncherRun(ctx, r, validate)
+}
+
+func (s *Store) createLauncherRun(ctx context.Context, r LauncherRun, validate []func(LauncherRun, []LauncherRun) error) (LauncherRun, error) {
 	tx, err := s.conn.Begin(ctx)
 	if err != nil {
 		return LauncherRun{}, err
 	}
 	defer tx.Rollback(ctx)
-	run, err := insertLauncherRun(ctx, tx, r)
+	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", fmt.Sprintf("%s#%d", r.Repo, r.Issue)); err != nil {
+		return LauncherRun{}, err
+	}
+	runs, err := issueRuns(ctx, tx, r.Repo, r.Issue)
 	if err != nil {
 		return LauncherRun{}, err
 	}
-	err = appendTypedRunEvent(ctx, tx, run.ID, RunEventEnqueued, runEventKinds[RunEventEnqueued], run.Generation(), struct{}{})
+	for _, existing := range runs {
+		// A label can only create the issue's initial run.
+		if r.Status == "claimed" || existing.Parent == r.Parent {
+			return LauncherRun{}, &ExistingRunError{Run: existing}
+		}
+		if existing.Branch == r.Parent {
+			return LauncherRun{}, fmt.Errorf("branch %q is a feature branch of this issue", r.Parent)
+		}
+	}
+	r.ID, err = UUID()
 	if err != nil {
 		return LauncherRun{}, err
+	}
+	taken := func(branch, worktree string) bool {
+		return slices.ContainsFunc(runs, func(other LauncherRun) bool {
+			return other.Branch == branch || other.Worktree == worktree
+		})
+	}
+	if taken(r.Branch, r.Worktree) {
+		suffix := "-" + r.ID[:8]
+		if taken(r.Branch+suffix, r.Worktree+suffix) {
+			suffix = "-" + r.ID
+		}
+		r.Branch += suffix
+		r.Worktree += suffix
+		r.Window += suffix
+	}
+	for _, check := range validate {
+		if err = check(r, runs); err != nil {
+			return LauncherRun{}, err
+		}
+	}
+	metadata := maps.Clone(r.Metadata)
+	metadata["ready_label_event"] = r.ReadyEvent
+	run, err := scanLauncher(tx.QueryRow(ctx, insertLauncherSQL, pgx.NamedArgs{
+		"id": r.ID, "repo": r.Repo, "issue": r.Issue, "parent": r.Parent, "branch": r.Branch,
+		"status": r.Status, "runner": r.Runner, "machine": r.Machine, "locked_by": r.LockedBy,
+		"lease_until": r.Lease, "worktree": r.Worktree, "window": r.Window, "metadata": metadata,
+	}))
+	if err != nil {
+		return LauncherRun{}, err
+	}
+	if r.Status == "ready" {
+		if err = appendTypedRunEvent(ctx, tx, run.ID, RunEventEnqueued, runEventKinds[RunEventEnqueued], run.Generation(), struct{}{}); err != nil {
+			return LauncherRun{}, err
+		}
 	}
 	return run, tx.Commit(ctx)
 }

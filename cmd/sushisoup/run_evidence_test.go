@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/uuta/sushisoup/internal/store"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -32,7 +33,8 @@ func TestRunEvidenceOffline(t *testing.T) {
 	t.Cleanup(func() { http.DefaultTransport = previous })
 	db := newMockevidenceStore(t)
 	raw := json.RawMessage(`{"repository":"o/r","issue_number":1,"generations":[{"issue_snapshot":null,"planning_events":[{"kind":"planning_competition","payload":{"final_action":"handoff_engineer"}}],"submitted_head_sha":"submitted","merged_head_sha":"merged","window_closed":false}]}`)
-	db.EXPECT().RunEvidence(mock.Anything, "o/r", 1).Return(raw, nil).Once()
+	db.EXPECT().ResolveRun(mock.Anything, "", "o/r", 1).Return(store.LauncherRun{ID: "id"}, nil).Once()
+	db.EXPECT().RunEvidence(mock.Anything, "id").Return(raw, nil).Once()
 	db.EXPECT().Close().Once()
 	var out, errout bytes.Buffer
 	code := runEvidence([]string{"--repo", "o/r", "--issue", "1"}, &out, &errout, func() (openEvidenceStore, bool) {

@@ -28,10 +28,10 @@ func TestReadCIFailuresHistoricalEvidence(t *testing.T) {
  $2::jsonb, 'obsolete', 'obsolete', 'superseded by new HEAD', '["old CI log"]'::jsonb
  FROM agent_runs WHERE repository_full_name='o/r' AND github_issue_number=1`, historicalKey, historicalEvidence)
 	current := ciObservation("1123456789abcdef")
-	_, err := s.UpsertRequiredCheckFailure("o/r", 1, current)
+	_, err := s.UpsertRequiredCheckFailure(testRunID(t, s, "o/r", 1), current)
 	require.NoError(t, err)
 
-	rows, err := s.ReadCIFailures("o/r", 1)
+	rows, err := s.ReadCIFailures(testRunID(t, s, "o/r", 1))
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
 	require.Equal(t, historicalKey, rows[0].Key)
@@ -51,10 +51,10 @@ func TestRequiredCheckFailures(t *testing.T) {
 	s, _ := testStore(t)
 	watcherSeed(t, s, 1)
 	f := ciObservation("0123456789abcdef")
-	first, err := s.UpsertRequiredCheckFailure("o/r", 1, f)
+	first, err := s.UpsertRequiredCheckFailure(testRunID(t, s, "o/r", 1), f)
 	require.NoError(t, err)
 	require.Equal(t, "unresolved", fixtureJSON(first).Get("resolution_status"))
-	_, err = s.CommandClassifyCI("o/r", 1, f.FailureKey, "valid_must_fix", "fix it", []string{"log"}, "")
+	_, err = s.CommandClassifyCI(testRunID(t, s, "o/r", 1), f.FailureKey, "valid_must_fix", "fix it", []string{"log"}, "")
 	require.NoError(t, err)
 	f.HeadSHA = "bbbbbbb"
 	f.PRNumber = 8
@@ -65,7 +65,7 @@ func TestRequiredCheckFailures(t *testing.T) {
 	workflow := "workflow"
 	f.WorkflowName = &workflow
 	f.Evidence = []CheckFailureEvidence{}
-	updated, err := s.UpsertRequiredCheckFailure("o/r", 1, f)
+	updated, err := s.UpsertRequiredCheckFailure(testRunID(t, s, "o/r", 1), f)
 	require.NoError(t, err)
 	for _, key := range []string{"head_sha", "pr_number", "check_name", "check_url", "first_seen_at"} {
 		require.True(t, pyjson.Equal(fixtureJSON(first).Get(key), fixtureJSON(updated).Get(key)), key)
@@ -76,22 +76,22 @@ func TestRequiredCheckFailures(t *testing.T) {
 	require.Equal(t, workflow, fixtureJSON(updated).Get("workflow_name"))
 	require.True(t, pyjson.Equal([]any{}, fixtureJSON(updated).Get("evidence")))
 	for _, delivered := range []bool{false, false, true, true} {
-		updated, err = s.RecordRequiredCheckHandoffAttempt("o/r", 1, f.FailureKey, delivered)
+		updated, err = s.RecordRequiredCheckHandoffAttempt(testRunID(t, s, "o/r", 1), f.FailureKey, delivered)
 		require.NoError(t, err)
 		require.True(t, pyjson.Equal(fixtureJSON(updated).Get("handoff_attempts"), 2) || !delivered)
 	}
 	at := fixtureJSON(updated).Get("handed_off_at")
-	updated, err = s.RecordRequiredCheckHandoffAttempt("o/r", 1, f.FailureKey, true)
+	updated, err = s.RecordRequiredCheckHandoffAttempt(testRunID(t, s, "o/r", 1), f.FailureKey, true)
 	require.NoError(t, err)
 	require.Equal(t, at, fixtureJSON(updated).Get("handed_off_at"))
 	other := ciObservation("1123456789abcdef")
-	_, err = s.UpsertRequiredCheckFailure("o/r", 1, other)
+	_, err = s.UpsertRequiredCheckFailure(testRunID(t, s, "o/r", 1), other)
 	require.NoError(t, err)
 	current := ciObservation("2123456789abcdef")
 	current.HeadSHA = "bbbbbbb"
-	_, err = s.UpsertRequiredCheckFailure("o/r", 1, current)
+	_, err = s.UpsertRequiredCheckFailure(testRunID(t, s, "o/r", 1), current)
 	require.NoError(t, err)
-	rows, err := s.MarkRequiredCheckFailuresObsolete("o/r", 1, 7, "bbbbbbb")
+	rows, err := s.MarkRequiredCheckFailuresObsolete(testRunID(t, s, "o/r", 1), 7, "bbbbbbb")
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
 	for _, row := range rows {
@@ -107,12 +107,12 @@ func TestRequiredCheckFailures(t *testing.T) {
 			require.True(t, pyjson.Equal([]any{"log"}, fixtureJSON(row).Get("decision_refs")))
 		}
 	}
-	rows, err = s.MarkRequiredCheckFailuresObsolete("o/r", 1, 7, "bbbbbbb")
+	rows, err = s.MarkRequiredCheckFailuresObsolete(testRunID(t, s, "o/r", 1), 7, "bbbbbbb")
 	require.NoError(t, err)
 	require.Empty(t, rows)
-	_, err = s.UpsertRequiredCheckFailure("o/r", 99, other)
+	_, err = s.UpsertRequiredCheckFailure(testRunID(t, s, "o/r", 99), other)
 	watcherError(t, err, "AgentRunNotFound", "agent_runs row was not found for CI failure upsert")
-	_, err = s.RecordRequiredCheckHandoffAttempt("o/r", 1, "ffffffffffffffff", false)
+	_, err = s.RecordRequiredCheckHandoffAttempt(testRunID(t, s, "o/r", 1), "ffffffffffffffff", false)
 	watcherError(t, err, "RuntimeError", "required-check failure 'ffffffffffffffff' not found")
 }
 
@@ -128,25 +128,25 @@ func TestBeginCIRemediation(t *testing.T) {
 			}
 			key, unclassified := "0123456789abcdef", "1123456789abcdef"
 			for _, k := range []string{key, unclassified} {
-				_, err := s.UpsertRequiredCheckFailure("o/r", 1, ciObservation(k))
+				_, err := s.UpsertRequiredCheckFailure(testRunID(t, s, "o/r", 1), ciObservation(k))
 				require.NoError(t, err)
 			}
-			_, err := s.CommandClassifyCI("o/r", 1, key, classification, "decision", []string{"log"}, "")
+			_, err := s.CommandClassifyCI(testRunID(t, s, "o/r", 1), key, classification, "decision", []string{"log"}, "")
 			require.NoError(t, err)
-			_, err = s.BeginCIRemediation("o/r", 1, []string{key, unclassified}, kind, 2)
+			_, err = s.BeginCIRemediation(testRunID(t, s, "o/r", 1), []string{key, unclassified}, kind, 2)
 			watcherError(t, err, "RuntimeError", "CI "+kind+" allowance exhausted or failures are stale/unclassified")
 			require.True(t, pyjson.Equal(watcherRun(t, s).Get(counter), 0))
-			row, err := s.BeginCIRemediation("o/r", 1, []string{key, key}, kind, 1)
+			row, err := s.BeginCIRemediation(testRunID(t, s, "o/r", 1), []string{key, key}, kind, 1)
 			require.NoError(t, err)
 			require.True(t, pyjson.Equal(fixtureJSON(row).Get(counter), 1))
 			require.True(t, pyjson.Equal(fixtureJSON(row).Get("pr_review_fix_rounds"), 0))
-			failures, err := s.ReadCIFailures("o/r", 1)
+			failures, err := s.ReadCIFailures(testRunID(t, s, "o/r", 1))
 			require.NoError(t, err)
 			require.Equal(t, resolution, fixtureJSON(failures[0]).Get("resolution_status"))
 			require.True(t, pyjson.Equal(fixtureJSON(failures[0]).Get("attempt_count"), 1))
 			require.True(t, pyjson.Equal(fixtureJSON(failures[1]).Get("attempt_count"), 0))
 			watcherExec(t, s, "UPDATE required_check_failures SET resolution_status='classified' WHERE failure_key=$1", key)
-			_, err = s.BeginCIRemediation("o/r", 1, []string{key}, kind, 1)
+			_, err = s.BeginCIRemediation(testRunID(t, s, "o/r", 1), []string{key}, kind, 1)
 			watcherError(t, err, "RuntimeError", "CI "+kind+" allowance exhausted or failures are stale/unclassified")
 		})
 	}
@@ -169,23 +169,23 @@ func TestCIIdentifiers(t *testing.T) {
 		s := &Store{}
 		f := ciRetry()
 		f.ActionsRunID = id
-		_, err = s.RecordCIRetryValidationUnavailable("o/r", 1, f)
+		_, err = s.RecordCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), f)
 		watcherError(t, err, "ValueError", "actions_run_id must be a positive decimal id")
-		_, err = s.PruneCIRetryValidationUnavailable("o/r", 1, CIRetryPrune{PRNumber: 7, CurrentHeadSHA: ciHead, CurrentActionsRunIDs: []string{id}})
+		_, err = s.PruneCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), CIRetryPrune{PRNumber: 7, CurrentHeadSHA: ciHead, CurrentActionsRunIDs: []string{id}})
 		watcherError(t, err, "ValueError", "current_actions_run_ids must contain positive decimal ids")
 	}
 	for _, status := range []string{"blocked", "done", "cancelled"} {
 		s := &Store{}
 		f := ciRetry()
 		f.ExpectedStatus = status
-		_, err := s.RecordCIRetryValidationUnavailable("o/r", 1, f)
+		_, err := s.RecordCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), f)
 		require.Error(t, err)
-		_, err = s.PruneCIRetryValidationUnavailable("o/r", 1, CIRetryPrune{PRNumber: 7, CurrentHeadSHA: ciHead, ExpectedStatus: status})
+		_, err = s.PruneCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), CIRetryPrune{PRNumber: 7, CurrentHeadSHA: ciHead, ExpectedStatus: status})
 		require.Error(t, err)
 	}
 	for _, key := range []string{"0123456789abcde", "0123456789abcdef0", "0123456789abcdeF", "0123456789abcdef\n", "é0123456789abcdef", "0123456789abcdefé"} {
 		f := ciObservation(key)
-		_, err := (&Store{}).UpsertRequiredCheckFailure("o/r", 1, f)
+		_, err := (&Store{}).UpsertRequiredCheckFailure(testRunID(t, (&Store{}), "o/r", 1), f)
 		watcherError(t, err, "ValueError", "failure_key must be 16 lowercase hexadecimal characters")
 	}
 }
@@ -215,7 +215,7 @@ func TestCIRetryAttempts(t *testing.T) {
 	f.Metadata = &WatcherMetadata{Watcher: &PRWatcherObservation{Verified: true}}
 	key, _ := CIRetryValidationEpisodeKey(7, ciHead, "1")
 	ciSeedEpisodes(t, s, pyjson.O(key, ciEpisode(7, ciHead, "1", 1)))
-	result, err := s.RecordCIRetryValidationUnavailable("o/r", 1, f)
+	result, err := s.RecordCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), f)
 	require.NoError(t, err)
 	require.True(t, result.Applied)
 	require.False(t, result.EnteredBlocked)
@@ -227,7 +227,7 @@ func TestCIRetryAttempts(t *testing.T) {
 	require.True(t, pyjson.Equal(entry.Get("attempts"), 2))
 	require.True(t, result.Run.Metadata.Watcher.Verified)
 	require.Equal(t, "preserve", reviewObject(watcherRun(t, s).Get("metadata")).Get("unmanaged"))
-	result, err = s.RecordCIRetryValidationUnavailable("o/r", 1, f)
+	result, err = s.RecordCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), f)
 	require.NoError(t, err)
 	require.True(t, result.Applied)
 	require.True(t, result.EnteredBlocked)
@@ -236,16 +236,16 @@ func TestCIRetryAttempts(t *testing.T) {
 	require.Nil(t, fixtureJSON(result.Run).Get("lease_until"))
 	require.True(t, pyjson.Equal(reviewObject(ciEpisodes(watcherRun(t, s)).Get(key)).Get("attempts"), 3))
 	before := result.Run
-	result, err = s.RecordCIRetryValidationUnavailable("o/r", 1, f)
+	result, err = s.RecordCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), f)
 	require.NoError(t, err)
 	require.False(t, result.Applied)
 	require.False(t, result.EnteredBlocked)
 	require.True(t, fixtureEqual(before, result.Run))
-	result, err = s.PruneCIRetryValidationUnavailable("o/r", 1, CIRetryPrune{PRNumber: 7, CurrentHeadSHA: ciHead})
+	result, err = s.PruneCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), CIRetryPrune{PRNumber: 7, CurrentHeadSHA: ciHead})
 	require.NoError(t, err)
 	require.False(t, result.Applied)
 	require.True(t, fixtureEqual(before, result.Run))
-	row, err := s.ClearCIRetryValidationUnavailable("o/r", 1, 7, strings.ToUpper(ciHead), "1")
+	row, err := s.ClearCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), 7, strings.ToUpper(ciHead), "1")
 	require.NoError(t, err)
 	require.Empty(t, ciEpisodes(watcherRun(t, s)).Fields)
 	require.Equal(t, "blocked", fixtureJSON(row).Get("status"))
@@ -273,9 +273,9 @@ func TestCIRetryRetention(t *testing.T) {
 				if method == "record" {
 					f := ciRetry()
 					f.Maximum = 9
-					result, err = s.RecordCIRetryValidationUnavailable("o/r", 1, f)
+					result, err = s.RecordCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), f)
 				} else {
-					result, err = s.PruneCIRetryValidationUnavailable("o/r", 1, CIRetryPrune{PRNumber: 7, CurrentHeadSHA: strings.ToUpper(ciHead), CurrentActionsRunIDs: append(ids, "1")})
+					result, err = s.PruneCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), CIRetryPrune{PRNumber: 7, CurrentHeadSHA: strings.ToUpper(ciHead), CurrentActionsRunIDs: append(ids, "1")})
 				}
 				require.NoError(t, err)
 				require.True(t, result.Applied)
@@ -329,9 +329,9 @@ func TestCIRetrySelectivePrune(t *testing.T) {
 				f := ciRetry()
 				f.Maximum = 99
 				f.RetainedCap = new(5)
-				_, err = s.RecordCIRetryValidationUnavailable("o/r", 1, f)
+				_, err = s.RecordCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), f)
 			} else {
-				_, err = s.PruneCIRetryValidationUnavailable("o/r", 1, CIRetryPrune{PRNumber: 7, CurrentHeadSHA: ciHead, CurrentActionsRunIDs: []string{"1", "1"}, RetainedCap: new(3)})
+				_, err = s.PruneCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), CIRetryPrune{PRNumber: 7, CurrentHeadSHA: ciHead, CurrentActionsRunIDs: []string{"1", "1"}, RetainedCap: new(3)})
 			}
 			require.NoError(t, err)
 			retained := ciEpisodes(watcherRun(t, s))
@@ -367,7 +367,7 @@ func TestCIInputValidation(t *testing.T) {
 	} {
 		f := ciObservation("0123456789abcdef")
 		tc.change(&f)
-		_, err := s.UpsertRequiredCheckFailure("o/r", 1, f)
+		_, err := s.UpsertRequiredCheckFailure(testRunID(t, s, "o/r", 1), f)
 		watcherError(t, err, "ValueError", tc.message)
 	}
 	for _, key := range []string{"0123456789abcdef", "aaaaaaaaaaaaaaaa", "0000000000000000"} {
@@ -376,22 +376,22 @@ func TestCIInputValidation(t *testing.T) {
 	for _, bad := range []int{-1, 0} {
 		f := ciRetry()
 		f.Maximum = bad
-		_, err := s.RecordCIRetryValidationUnavailable("o/r", 1, f)
+		_, err := s.RecordCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), f)
 		watcherError(t, err, "ValueError", "maximum must be an integer > 0")
 		f = ciRetry()
 		f.RetainedCap = new(bad)
-		_, err = s.RecordCIRetryValidationUnavailable("o/r", 1, f)
+		_, err = s.RecordCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), f)
 		watcherError(t, err, "ValueError", "retained_cap must be an integer > 0")
-		_, err = s.PruneCIRetryValidationUnavailable("o/r", 1, CIRetryPrune{PRNumber: 7, CurrentHeadSHA: ciHead, RetainedCap: new(bad)})
+		_, err = s.PruneCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), CIRetryPrune{PRNumber: 7, CurrentHeadSHA: ciHead, RetainedCap: new(bad)})
 		watcherError(t, err, "ValueError", "retained_cap must be an integer > 0")
 		if !pyjson.Equal(bad, 0) {
-			_, err = s.BeginCIRemediation("o/r", 1, []string{"0123456789abcdef"}, "fix", bad)
+			_, err = s.BeginCIRemediation(testRunID(t, s, "o/r", 1), []string{"0123456789abcdef"}, "fix", bad)
 			watcherError(t, err, "ValueError", "maximum must be an integer >= 0")
 		}
 	}
-	_, err := s.BeginCIRemediation("o/r", 1, nil, "other", 1)
+	_, err := s.BeginCIRemediation(testRunID(t, s, "o/r", 1), nil, "other", 1)
 	watcherError(t, err, "ValueError", "kind must be fix or retry")
-	_, err = s.BeginCIRemediation("o/r", 1, nil, "fix", 0)
+	_, err = s.BeginCIRemediation(testRunID(t, s, "o/r", 1), nil, "fix", 0)
 	watcherError(t, err, "ValueError", "at least one failure_key is required")
 	for _, field := range []string{"last_error", "block_reason"} {
 		f := ciRetry()
@@ -400,11 +400,11 @@ func TestCIInputValidation(t *testing.T) {
 		} else {
 			f.BlockReason = "\u3000\x1c"
 		}
-		_, err = s.RecordCIRetryValidationUnavailable("o/r", 1, f)
+		_, err = s.RecordCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), f)
 		watcherError(t, err, "ValueError", "last_error and block_reason must be non-empty")
 	}
 	for _, head := range []string{"abcdefg", "abcdef", "abcdef0\n", "éabcdef0", "abcdef0é"} {
-		_, err = s.PruneCIRetryValidationUnavailable("o/r", 1, CIRetryPrune{PRNumber: 7, CurrentHeadSHA: head})
+		_, err = s.PruneCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), CIRetryPrune{PRNumber: 7, CurrentHeadSHA: head})
 		watcherError(t, err, "ValueError", "current_head_sha must be a 7-64 character hexadecimal SHA")
 	}
 }
@@ -442,9 +442,9 @@ func TestCIRetryMalformedEntries(t *testing.T) {
 			ciSeedEpisodes(t, s, episodes)
 			var err error
 			if method == "record" {
-				_, err = s.RecordCIRetryValidationUnavailable("o/r", 1, ciRetry())
+				_, err = s.RecordCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), ciRetry())
 			} else {
-				_, err = s.PruneCIRetryValidationUnavailable("o/r", 1, CIRetryPrune{PRNumber: 7, CurrentHeadSHA: ciHead})
+				_, err = s.PruneCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), CIRetryPrune{PRNumber: 7, CurrentHeadSHA: ciHead})
 			}
 			require.NoError(t, err)
 			require.NotNil(t, ciEpisodes(watcherRun(t, s)).Get(validKey))
@@ -464,27 +464,27 @@ func TestCIRetryMapRecoveryAndClear(t *testing.T) {
 	key, _ := CIRetryValidationEpisodeKey(7, ciHead, "1")
 	for _, old := range []any{nil, "broken", []any{}, pyjson.O(key, pyjson.O("attempts", "bad")), pyjson.O(key, pyjson.O("attempts", 1000000000))} {
 		ciSeedEpisodes(t, s, old)
-		_, err := s.RecordCIRetryValidationUnavailable("o/r", 1, ciRetry())
+		_, err := s.RecordCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), ciRetry())
 		require.NoError(t, err)
 		require.True(t, pyjson.Equal(reviewObject(ciEpisodes(watcherRun(t, s)).Get(key)).Get("attempts"), 1))
 	}
 	f := ciRetry()
 	f.ActionsRunID = "2"
-	_, err := s.RecordCIRetryValidationUnavailable("o/r", 1, f)
+	_, err := s.RecordCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), f)
 	require.NoError(t, err)
-	_, err = s.ClearCIRetryValidationUnavailable("o/r", 1, 7, ciHead, "1")
+	_, err = s.ClearCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), 7, ciHead, "1")
 	require.NoError(t, err)
 	require.Len(t, ciEpisodes(watcherRun(t, s)).Fields, 1)
 	require.Nil(t, ciEpisodes(watcherRun(t, s)).Get(key))
-	_, err = s.ClearCIRetryValidationUnavailable("o/r", 1, 7, ciHead, "1")
+	_, err = s.ClearCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), 7, ciHead, "1")
 	require.NoError(t, err)
 	require.Len(t, ciEpisodes(watcherRun(t, s)).Fields, 1)
 	ciSeedEpisodes(t, s, "broken")
-	_, err = s.ClearCIRetryValidationUnavailable("o/r", 1, 7, ciHead, "1")
+	_, err = s.ClearCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), 7, ciHead, "1")
 	require.NoError(t, err)
 	require.Empty(t, ciEpisodes(watcherRun(t, s)).Fields)
 	ciSeedEpisodes(t, s, "broken")
-	result, err := s.PruneCIRetryValidationUnavailable("o/r", 1, CIRetryPrune{PRNumber: 7, CurrentHeadSHA: ciHead})
+	result, err := s.PruneCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), CIRetryPrune{PRNumber: 7, CurrentHeadSHA: ciHead})
 	require.NoError(t, err)
 	require.True(t, result.Applied)
 	require.Empty(t, ciEpisodes(watcherRun(t, s)).Fields)
@@ -492,16 +492,16 @@ func TestCIRetryMapRecoveryAndClear(t *testing.T) {
 		watcherExec(t, s, "UPDATE agent_runs SET status=$1", status)
 		f := ciRetry()
 		f.ExpectedStatus = status
-		result, err := s.RecordCIRetryValidationUnavailable("o/r", 1, f)
+		result, err := s.RecordCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), f)
 		require.NoError(t, err)
 		require.True(t, result.Applied)
-		_, err = s.ClearCIRetryValidationUnavailable("o/r", 1, 7, ciHead, "1")
+		_, err = s.ClearCIRetryValidationUnavailable(testRunID(t, s, "o/r", 1), 7, ciHead, "1")
 		require.NoError(t, err)
 	}
-	_, err = s.RecordCIRetryValidationUnavailable("o/r", 99, ciRetry())
+	_, err = s.RecordCIRetryValidationUnavailable(testRunID(t, s, "o/r", 99), ciRetry())
 	watcherError(t, err, "AgentRunNotFound", "agent_runs row was not found")
-	_, err = s.PruneCIRetryValidationUnavailable("o/r", 99, CIRetryPrune{PRNumber: 7, CurrentHeadSHA: ciHead})
+	_, err = s.PruneCIRetryValidationUnavailable(testRunID(t, s, "o/r", 99), CIRetryPrune{PRNumber: 7, CurrentHeadSHA: ciHead})
 	watcherError(t, err, "AgentRunNotFound", "agent_runs row was not found")
-	_, err = s.ClearCIRetryValidationUnavailable("o/r", 99, 7, ciHead, "1")
+	_, err = s.ClearCIRetryValidationUnavailable(testRunID(t, s, "o/r", 99), 7, ciHead, "1")
 	watcherError(t, err, "AgentRunNotFound", "agent_runs row was not found")
 }

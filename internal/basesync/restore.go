@@ -13,14 +13,13 @@ type RestoreOutcome struct {
 	RestoreSHA string `json:"restore_sha"`
 }
 
-var issueFeature = regexp.MustCompile(`^feat/[1-9][0-9]*$`)
 var commitID = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 
 // RestoreBaseTree discards the reviewed implementation with one forward
 // commit. Git's fast-forward updates the branch and tracked worktree together,
 // with its own index and overwrite checks after the snapshot/refusal preflight.
 func (w *Runner) RestoreBaseTree(wt, parent, remote, branch, managed, initial, reviewed, step string, reserved RestoreOutcome, reserve func(RestoreOutcome) error) (out RestoreOutcome, err error) {
-	if !issueFeature.MatchString(branch) || !commitID.MatchString(initial) || !commitID.MatchString(reviewed) {
+	if !commitID.MatchString(initial) || !commitID.MatchString(reviewed) {
 		return out, baseError("base restore requires the issue branch and exact assignment and reviewed commits")
 	}
 	if _, err = w.assertBranch(wt, branch, "restore the base tree", managed, remote, true); err != nil {
