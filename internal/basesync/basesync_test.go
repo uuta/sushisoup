@@ -500,6 +500,15 @@ func TestRunner(t *testing.T) {
 	}
 }
 
+func TestDiagnoseFetchesBranchWithSameNameAsTag(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, false)
+	f.git(f.origin, "tag", "develop", f.old)
+
+	d := f.diagnose("develop", true)
+	requireEqual(t, d.Base.FetchedSHA, f.new)
+}
+
 // Every argv in base_sync.diagnose, including guard duplication and FETCH_HEAD.
 func TestDiagnoseArgv(t *testing.T) {
 	t.Parallel()
@@ -511,7 +520,7 @@ func TestDiagnoseArgv(t *testing.T) {
 	}
 	expected := [][]string{
 		{"check-ref-format", "refs/heads/develop"}, {"check-ref-format", "refs/heads/feat/145"}, {"check-ref-format", "refs/heads/develop"}, {"ls-remote", "--symref", "--", "origin", "HEAD"}, {"check-ref-format", "refs/heads/main"}, {"rev-parse", "--abbrev-ref", "HEAD"},
-		{"check-ref-format", "refs/heads/develop"}, {"rev-parse", "--verify", "--quiet", "refs/remotes/origin/develop^{commit}"}, {"fetch", "origin", "--", "develop"}, {"rev-parse", "--verify", "--quiet", "FETCH_HEAD^{commit}"}, {"merge-base", "HEAD", f.new}, {"rev-list", "--left-right", "--count", f.new + "...HEAD"}, {"diff", "--name-only", "-z", f.old, f.new, "--"}, {"merge-tree", "--write-tree", "-z", "HEAD", f.new}, {"status", "--porcelain", "-z", "--untracked-files=all"}, {"diff", "--cached", "--name-only", "--no-renames", "-z"}, {"ls-files", "-z", "--", "doc", "second"},
+		{"check-ref-format", "refs/heads/develop"}, {"rev-parse", "--verify", "--quiet", "refs/remotes/origin/develop^{commit}"}, {"fetch", "origin", "--", "refs/heads/develop"}, {"rev-parse", "--verify", "--quiet", "FETCH_HEAD^{commit}"}, {"merge-base", "HEAD", f.new}, {"rev-list", "--left-right", "--count", f.new + "...HEAD"}, {"diff", "--name-only", "-z", f.old, f.new, "--"}, {"merge-tree", "--write-tree", "-z", "HEAD", f.new}, {"status", "--porcelain", "-z", "--untracked-files=all"}, {"diff", "--cached", "--name-only", "--no-renames", "-z"}, {"ls-files", "-z", "--", "doc", "second"},
 	}
 	for i := range expected {
 		expected[i] = append([]string{"-C", f.wt}, expected[i]...)

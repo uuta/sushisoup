@@ -156,9 +156,10 @@ func PrepareContext(ctx context.Context, repo config.Repository, number int, bas
 	}
 	tracking := "refs/remotes/origin/" + base
 	baseRef := "refs/heads/" + base
-	fetched := git(main, "fetch", "origin", baseRef)
+	refspec := "+" + baseRef + ":" + tracking
+	fetched := git(main, "fetch", "origin", refspec)
 	if fetched.Code != 0 {
-		return "", fmt.Errorf("git fetch origin %s failed in %s: %s", baseRef, main, strings.TrimSpace(fetched.Err))
+		return "", fmt.Errorf("git fetch origin %s failed in %s: %s", refspec, main, strings.TrimSpace(fetched.Err))
 	}
 	if !reuse {
 		// A worktree add can attach an existing empty directory. Check for late

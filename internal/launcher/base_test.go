@@ -74,8 +74,10 @@ func TestBaseSelectionContinuesWithinRepository(t *testing.T) {
 	for _, name := range []string{"multiple labels", "missing branch", "failed read", "truncated labels", "unavailable remote", "empty success", "suffix only", "exact on second line", "malformed after exact", "bad object ID", "bad ref"} {
 		t.Run(name, func(t *testing.T) {
 			repo := launcherRepo(t)
-			tip := publishAlternate(t, repo, "release")
 			main := repo.MainCheckout()
+			launcherGit(t, main, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+			tip := publishAlternate(t, repo, "release")
+			require.Equal(t, 1, git(main, "show-ref", "--verify", "--quiet", "refs/remotes/origin/release").Code)
 			db, github := NewMockStore(t), launcherGitHub(t)
 			var log bytes.Buffer
 			c := baseCycle(t, repo, db, github, &log)
@@ -121,8 +123,8 @@ func TestBaseSelectionContinuesWithinRepository(t *testing.T) {
 				first.Out = issueJSON("OPEN", "status:ready", "base:"+probe)
 			}
 			wrapBaseGit(t, &c, fmt.Sprintf(`
-if [ "$3" = fetch ] && [ "$5" != refs/heads/release ]; then
-  printf 'expected full release ref, got %%s\n' "$5" >&2
+if [ "$3" = fetch ] && [ "$5" != +refs/heads/release:refs/remotes/origin/release ]; then
+  printf 'expected release refspec, got %%s\n' "$5" >&2
   exit 1
 fi
 if [ "$3" = ls-remote ] && [ "$8" = refs/heads/%s ]; then
@@ -356,7 +358,7 @@ func TestAlternateBaseFetchReportsStaleTrackingRef(t *testing.T) {
 	publishAlternate(t, repo, "release/next")
 	main := repo.MainCheckout()
 	launcherGit(t, main, "update-ref", "refs/remotes/origin/release", "HEAD")
-	direct := git(main, "fetch", "origin", "refs/heads/release/next")
+	direct := git(main, "fetch", "origin", "+refs/heads/release/next:refs/remotes/origin/release/next")
 	require.NotZero(t, direct.Code)
 	require.Contains(t, direct.Err, "cannot lock ref 'refs/remotes/origin/release/next'")
 	refs := launcherGit(t, main, "show-ref")
