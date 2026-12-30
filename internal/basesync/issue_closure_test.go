@@ -59,11 +59,19 @@ func TestExternalPublicationGuard(t *testing.T) {
 		"[original](https://github.com/upstream/tool/issues/145#details)",
 		"[source](/Upstream/Tool/issues/145)", "[fork](/o/r/issues/145)",
 		"[source](https://github.com/upstream/tool/issues/&#49;45)", "[fork](/o/r/issues/14&#x35;)",
+		`[source](https://github.com/upstream/tool/issues\/145)`,
+		`[fork](/o/r/issues\/14&#x35;)`,
 		"Fixes #8", "Closed: other/project#7", "Resolve https://github.com/other/project/issues/7",
 	} {
 		require.Error(t, run.ValidatePublication(text), text)
 	}
-	require.NoError(t, run.ValidatePublication("Task run-id. Fix the behavior. See other/project#145 and #1450."))
+	for _, text := range []string{
+		"Task run-id. Fix the behavior. See other/project#145 and #1450.",
+		`[digit](/upstream/tool/issues/\145)`,
+		`[literal backslash](/upstream/tool/issues\\/145)`,
+	} {
+		require.NoError(t, run.ValidatePublication(text), text)
+	}
 }
 
 func TestExternalCommitsRequireAttributionBeforeEitherPush(t *testing.T) {

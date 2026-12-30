@@ -627,7 +627,11 @@ func TestExternalPRPublicationGuardsAndRepositoryIdentity(t *testing.T) {
 	g := NewMockGitHub(t)
 	w := worker{d: Dependencies{GH: g}}
 	head := strings.Repeat("a", 40)
-	for _, body := range []string{"Reference #1", "[source](/upstream/tool/issues/1)", "[fork](/O/R/issues/1)", "[rendered source](https://github.com/upstream/tool/issues/&#49;)", "Fixes #50"} {
+	for _, body := range []string{
+		"Reference #1", "[source](/upstream/tool/issues/1)", "[fork](/O/R/issues/1)",
+		"[rendered source](https://github.com/upstream/tool/issues/&#49;)",
+		`[escaped source](/upstream/tool/issues\/1)`, "Fixes #50",
+	} {
 		job := &store.PMStep{Input: fixtureJSON(t, pyjson.O("head_sha", head)),
 			Result: fixtureJSON(t, pyjson.O("title", "Implement task", "body", body))}
 		_, err := w.preparePR(config.Repository{}, run, job)

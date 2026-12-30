@@ -5,6 +5,8 @@ import (
 	"html"
 	"regexp"
 	"strings"
+
+	"github.com/yuin/goldmark/util"
 )
 
 const closingKeyword = `\b(?:clos(?:e|es|ed)|fix(?:es|ed)?|resolv(?:e|es|ed))(:?[[:space:]]+)`
@@ -21,7 +23,9 @@ func (r RunIdentity) ValidatePublication(text string) error {
 	}
 	number := fmt.Sprint(r.Issue)
 	source, work := strings.ToLower(r.SourceRepository), strings.ToLower(r.Repo)
-	for _, match := range publicationReference.FindAllStringSubmatch(html.UnescapeString(text), -1) {
+	// Match the order used for Markdown destinations: unescape punctuation, then decode entities.
+	normalized := html.UnescapeString(string(util.UnescapePunctuations([]byte(text))))
+	for _, match := range publicationReference.FindAllStringSubmatch(normalized, -1) {
 		ref := strings.ToLower(match[2])
 		ref = strings.TrimPrefix(strings.TrimPrefix(ref, "https://github.com"), "http://github.com")
 		switch ref {
