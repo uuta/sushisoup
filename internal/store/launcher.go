@@ -18,7 +18,6 @@ import (
 type LauncherRun struct {
 	Run
 	Parent, Branch, Worktree, Window, ID string
-	WorktreePrepared                     bool
 	LockedBy                             *string
 	Lease                                *time.Time
 	// ReadyEvent identifies the status:ready label-add event authorizing this claim.
@@ -37,7 +36,7 @@ func (r LauncherRun) Mode() string {
 	return v
 }
 func scanLauncher(row pgx.Row) (r LauncherRun, e error) {
-	e = row.Scan(&r.Repo, &r.Issue, &r.Status, &r.Runner, &r.Machine, &r.PR, &r.Metadata, &r.Parent, &r.Branch, &r.LockedBy, &r.Lease, &r.Worktree, &r.Window, &r.ID, &r.WorktreePrepared)
+	e = row.Scan(&r.Repo, &r.Issue, &r.Status, &r.Runner, &r.Machine, &r.PR, &r.Metadata, &r.Parent, &r.Branch, &r.LockedBy, &r.Lease, &r.Worktree, &r.Window, &r.ID)
 	return
 }
 func validRepository(repo string) error {
@@ -151,27 +150,6 @@ func (s *Store) CancelClaim(ctx context.Context, r LauncherRun, reason string) e
 		_, e = s.GetLauncherRun(ctx, r.Repo, r.Issue)
 	}
 	return e
-}
-
-// RecordLauncherWorktree makes successful creation reusable by later claims.
-func (s *Store) RecordLauncherWorktree(ctx context.Context, run LauncherRun) error {
-	tx, err := s.conn.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	var runID string
-	err = tx.QueryRow(ctx, `SELECT run_id FROM agent_runs WHERE run_id=$1 AND status='claimed'
-		AND metadata->>'orchestration_generation'=$2 AND runner_id=$3 AND machine_id=$4 AND parent_branch=$5 FOR UPDATE`,
-		run.ID, run.Generation(), run.Runner, run.Machine, run.Parent).Scan(&runID)
-	if err != nil {
-		return err
-	}
-	kind := RunEventWorktreePrepared
-	if err := appendTypedRunEvent(ctx, tx, runID, kind, runEventKinds[kind], run.Generation(), map[string]string{"base": run.Parent}); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
 }
 
 // RecordTmpIgnoreWarning reserves the notice before either external delivery.

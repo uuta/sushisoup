@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -87,7 +88,7 @@ func (c cycle) selectBase(i issue, run store.LauncherRun) (launchPlan, bool) {
 			}
 		}
 	}
-	reuse := parent == i.Repo.DefaultBranch || run.PR != nil || run.WorktreePrepared
+	reuse := parent == i.Repo.DefaultBranch || dbReady
 	if !reuse {
 		existing, err := worktree.UnusedFeature(c.commandContext(), i.Repo, i.Number, c.environment)
 		if err != nil {
@@ -95,11 +96,7 @@ func (c cycle) selectBase(i issue, run store.LauncherRun) (launchPlan, bool) {
 			return launchPlan{}, false
 		}
 		if existing != "" {
-			fix := "Relocate the existing work before retrying, or remove the `base:` label to use the configured default."
-			if dbReady {
-				fix = "Relocate the existing work before retrying with the run's recorded base."
-			}
-			c.refuseBase(i, fmt.Sprintf("%s already exists for feature branch feat/%d", existing, i.Number), fix)
+			c.refuseBase(i, fmt.Sprintf("%s already exists for feature branch feat/%d", existing, i.Number), "Relocate the existing work before retrying, or remove the `base:` label to use the configured default.")
 			return launchPlan{}, false
 		}
 	}
@@ -108,4 +105,50 @@ func (c cycle) selectBase(i issue, run store.LauncherRun) (launchPlan, bool) {
 
 func (c cycle) refuseBase(i issue, reason, fix string) {
 	c.log("REFUSED: %s: %s. %s", i.ref(), reason, fix)
+	if c.o.dry || i.ReadyEvent == "" {
+		return
+	}
+	marker := "<!-- sushisoup:base-refused:" + i.ReadyEvent + " -->"
+	endpoint := fmt.Sprintf("repos/%s/issues/%d/comments", i.Repo.FullName, i.Number)
+	result := c.gh.Run([]string{"api", endpoint, "--paginate", "--slurp"})
+	if result.Code != 0 {
+		c.log("WARN: %s refusal notice comments read failed (exit %d): %s; retrying next cycle", i.ref(), result.Code, strings.TrimSpace(result.Err))
+		return
+	}
+	found, err := hasRefusalMarker(result.Out, marker)
+	if err != nil {
+		c.log("WARN: %s refusal notice got invalid comment JSON: %v; retrying next cycle", i.ref(), err)
+		return
+	}
+	if found {
+		return
+	}
+	body := fmt.Sprintf("The launcher refused to start this issue (%s).\n\n%s\n\n%s", reason, fix, marker)
+	result = c.gh.Run([]string{"issue", "comment", fmt.Sprint(i.Number), "--repo", i.Repo.FullName, "--body", body})
+	if result.Code != 0 {
+		c.log("WARN: %s refusal notice post failed (exit %d): %s", i.ref(), result.Code, strings.TrimSpace(result.Err))
+	}
+}
+
+func hasRefusalMarker(raw, marker string) (bool, error) {
+	var pages [][]struct{ Body *string }
+	if err := json.Unmarshal([]byte(raw), &pages); err != nil {
+		return false, err
+	}
+	if pages == nil {
+		return false, errors.New("missing comment pages")
+	}
+	found := false
+	for _, page := range pages {
+		if page == nil {
+			return false, errors.New("missing comment page")
+		}
+		for _, comment := range page {
+			if comment.Body == nil {
+				return false, errors.New("missing comment body")
+			}
+			found = found || strings.Contains(*comment.Body, marker)
+		}
+	}
+	return found, nil
 }

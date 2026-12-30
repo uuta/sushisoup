@@ -68,7 +68,9 @@ func readyEventArgs(repo string, number int) []string {
 }
 func launcherGitHub(t *testing.T) *MockGitHub {
 	github := NewMockGitHub(t)
-	github.EXPECT().Run(mock.MatchedBy(func(args []string) bool { return len(args) > 1 && args[0] == "api" && args[1] != "graphql" })).Return(gh.Result{Out: "101\n"}).Maybe()
+	github.EXPECT().Run(mock.MatchedBy(func(args []string) bool {
+		return len(args) > 1 && args[0] == "api" && strings.HasSuffix(args[1], "/timeline?per_page=100")
+	})).Return(gh.Result{Out: "101\n"}).Maybe()
 	return github
 }
 

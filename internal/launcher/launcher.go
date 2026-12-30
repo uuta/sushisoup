@@ -33,7 +33,6 @@ type Store interface {
 	AcquireClaim(context.Context, store.LauncherRun) (store.LauncherRun, error)
 	CancelClaim(context.Context, store.LauncherRun, string) error
 	RecordIssueSnapshot(context.Context, store.LauncherRun, store.IssueSnapshot) error
-	RecordLauncherWorktree(context.Context, store.LauncherRun) error
 	RecordTmpIgnoreWarning(context.Context, store.LauncherRun, time.Time) (bool, error)
 	EnqueuePlanning(context.Context, store.LauncherRun, map[string]any) error
 	Close()
@@ -723,11 +722,6 @@ func (c cycle) dispatch(i launchPlan) (int, error) {
 		return 0, nil
 	}
 	if !c.o.dry {
-		if !i.reuse {
-			if err := c.db.RecordLauncherWorktree(c.ctx, run); err != nil {
-				return 2, fmt.Errorf("recording prepared worktree for %s: %w", i.ref(), err)
-			}
-		}
 		c.warnTmpIgnore(run, tree)
 	}
 	head := worktree.RunGitContext(c.commandContext(), c.environment, tree, "merge-base", "refs/remotes/origin/"+run.Parent, "HEAD")

@@ -146,15 +146,7 @@ func PrepareContext(ctx context.Context, repo config.Repository, number int, bas
 		}
 	}
 	tracking := "refs/remotes/origin/" + base
-	fetchArgs := []string{"fetch", "origin", base}
-	if base != repo.DefaultBranch {
-		symbolic := git(main, "symbolic-ref", "--quiet", tracking)
-		if symbolic.Code != 1 {
-			return "", fmt.Errorf("cannot fetch origin/%s: %s is symbolic or could not be inspected: %s", base, tracking, strings.TrimSpace(symbolic.Err))
-		}
-		fetchArgs = []string{"fetch", "--no-tags", "--no-prune", "--no-prune-tags", "--refmap=", "--", "origin", "+refs/heads/" + base + ":" + tracking}
-	}
-	fetched := git(main, fetchArgs...)
+	fetched := git(main, "fetch", "origin", base)
 	if fetched.Code != 0 {
 		return "", fmt.Errorf("git fetch origin %s failed in %s: %s", base, main, strings.TrimSpace(fetched.Err))
 	}

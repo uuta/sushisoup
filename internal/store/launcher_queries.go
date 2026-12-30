@@ -2,8 +2,7 @@ package store
 
 const supersededGeneration = "superseded_generation"
 
-const launcherColumns = `repository_full_name,github_issue_number,status,runner_id,machine_id,pr_number,metadata,parent_branch,branch_name,locked_by,lease_until,worktree_basename,tmux_window,run_id::text,
-    EXISTS (SELECT 1 FROM run_events WHERE agent_run_id=run_id AND kind='` + RunEventWorktreePrepared + `' AND payload->>'base'=parent_branch)`
+const launcherColumns = `repository_full_name,github_issue_number,status,runner_id,machine_id,pr_number,metadata,parent_branch,branch_name,locked_by,lease_until,worktree_basename,tmux_window,run_id::text`
 
 // acquireClaimSQL mirrors app.agent_runs.AgentRunsClient.acquire_claim.
 var acquireClaimSQL = `

@@ -32,8 +32,10 @@ from that branch on `origin` and target it in the PR. Without a `base:` label,
 the run uses `default_branch` from `repositories.yml`. The launcher refuses
 multiple `base:` labels, invalid branch names, the issue's own feature branch,
 and explicitly selected branches confirmed missing on origin. Fix the labels
-and leave `status:ready` in place. A read or remote check that cannot be
-confirmed is retried on a later cycle.
+and leave `status:ready` in place. The launcher logs each refusal and uses the
+ready-event marker in issue comments to avoid repeating the notice. Dry runs
+only log refusals. A read or remote check that cannot be confirmed is retried
+on a later cycle.
 
 An alternate-base run needs a free feature branch and worktree path before its
 first claim. Relocate any existing work before retrying. Once claimed, the
