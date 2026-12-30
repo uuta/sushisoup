@@ -2,10 +2,6 @@ package cleanup
 
 import (
 	"bytes"
-	"context"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/mock"
@@ -46,54 +42,6 @@ func TestFinishedWorkspaceSweep(t *testing.T) {
 			require.Equal(t, state == "mismatch", logs.Len() > 0)
 		})
 	}
-}
-
-func TestCancelledWorkspaceSweepRetainsGitWork(t *testing.T) {
-	root := t.TempDir()
-	git := func(args ...string) string {
-		t.Helper()
-		out, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput()
-		require.NoError(t, err, string(out))
-		return string(out)
-	}
-	git("init", "-q")
-	git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.org", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "base")
-	tree := filepath.Join(root, ".worktrees", "12")
-	git("worktree", "add", "-qb", "feat/12", tree)
-	before := git("rev-parse", "refs/heads/feat/12")
-	file := filepath.Join(tree, "uncommitted.txt")
-	require.NoError(t, os.WriteFile(file, []byte("work in progress"), 0600))
-
-	db, h := NewMockStore(t), NewMockHerdr(t)
-	run := finishedWorkspaceRun()
-	run.Set("status", "cancelled")
-	run.Set("branch_name", "feat/12")
-	run.Set("pr_number", 7)
-	run.Set("metadata", pyjson.O("cancel_reason", "Work is no longer needed"))
-	row := fixtureAs[store.WatcherRun](run)
-	identity, err := row.Binding.Identity()
-	require.NoError(t, err)
-	snapshot := &herdr.WorkspaceSnapshot{}
-	db.EXPECT().ListFinishedWorkspaceRuns().Return([]*store.WatcherRun{row}, nil).Once()
-	h.EXPECT().WorkspaceSnapshot().Return(snapshot, nil).Once()
-	closed := h.EXPECT().CloseBoundWorkspace(identity, tree, snapshot).Return("closed", "finished", nil).Once()
-	saved := db.EXPECT().RecordWorkspaceClose(row, mock.MatchedBy(func(marker store.WorkspaceClose) bool {
-		return marker.State == "closed" && marker.WorkspaceID == identity.WorkspaceID
-	})).Return(row, nil).Once().NotBefore(closed)
-	db.EXPECT().ListWorktreeCleanupRuns().Return(nil, nil).Once().NotBefore(saved)
-
-	repos := map[string]config.Repository{"o/r": {Enabled: true, WorkspaceRoot: root}}
-	var logs bytes.Buffer
-	SweepFinishedWorkspaces(db, repos, func(session, _ string) (Herdr, error) {
-		require.Equal(t, identity.Session, session)
-		return h, nil
-	}, &logs)
-	SweepFinishedWorktrees(context.Background(), db, repos, NewMockMergeObserver(t), &logs, nil)
-	require.Empty(t, logs.String())
-	content, err := os.ReadFile(file)
-	require.NoError(t, err)
-	require.Equal(t, "work in progress", string(content))
-	require.Equal(t, before, git("rev-parse", "refs/heads/feat/12"))
 }
 
 func TestWorkspaceSnapshotFailureRetriesWholeSweep(t *testing.T) {

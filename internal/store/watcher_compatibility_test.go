@@ -38,19 +38,6 @@ func NewWatcherProjectionTestStore(t *testing.T) *Store {
 	return s
 }
 
-func NewCancelProjectionTestStore(t *testing.T, siblingStatus string) (*Store, *PMRun) {
-	t.Helper()
-	s, _ := testStore(t)
-	run := seedCancelRun(t, s, nil)
-	if siblingStatus != "" {
-		watcherExec(t, s, `INSERT INTO agent_runs
- (repository_full_name,github_issue_number,parent_branch,branch_name,status,runner_id,machine_id,worktree_basename,tmux_window,metadata)
- SELECT repository_full_name,github_issue_number,'release','feat/1-release',$1,runner_id,machine_id,'1-release','audit',metadata
- FROM agent_runs WHERE run_id=$2`, siblingStatus, run.RunID)
-	}
-	return s, run
-}
-
 func TestWatcherEvidenceCompatibility(t *testing.T) {
 	ctx := context.Background()
 	s, _ := testStore(t)
