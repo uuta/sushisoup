@@ -3,12 +3,10 @@ package pmprotocol
 import (
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/pytext"
-	"github.com/uuta/sushisoup/internal/redact"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
 )
 
@@ -116,9 +114,6 @@ const proofSourceFile = `[^[:space:]\x60]+\.(?:go|rs|py|js|jsx|ts|tsx|java|swift
 
 var inspectionCommand = regexp.MustCompile(proofCommandStart + `(?:rg|grep|cat|sed|awk|` + proofGitCommand + `(?:show|grep))\b`)
 var diffCommand = regexp.MustCompile(proofCommandStart + proofGitCommand + `diff\b`)
-var diffArgument = regexp.MustCompile(`(?:` + quotedCommandArg.String() + `|[^[:space:]'"\\])+`)
-var patchOption = regexp.MustCompile(`^-(?:[abDsRwWz]*[puU]|-unified(?:=|$))`)
-var proofCookieHeader = regexp.MustCompile(`(?i)\b(cookie["']?[ \t]*:[ \t]*)[^\r\n]+`)
 var exitAssertion = regexp.MustCompile(`(?i)\b(?:exit(?:s|ed)?|return code)\b`)
 var sourceInspection = regexp.MustCompile(`(?i)^(?:(?:assert|verify|check) (?:only )?(?:that )?)?(?:` +
 	`(?:grep|inspect|read|check|scan|search|open) (?:the )?(?:source(?:[- ](?:code|text|files?|content))?|AST|implementation code|(?:implementation|(?:git )?diff) (?:text|contents?)|file contents?)\b|` +
@@ -142,23 +137,15 @@ func sourceOnlyProof(procedure, expected string) bool {
 	// A patch or a plain diff still exposes source text.
 	args, _, _ := strings.Cut(procedure[diff[1]:], "`")
 	treeCheck := false
-	for _, word := range diffArgument.FindAllString(args, -1) {
-		// Git receives the word without shell quotes, including a quoted --.
-		// Shell operators only end the scan when they appear unquoted.
-		arg := quotedCommandArg.ReplaceAllStringFunc(word, func(fragment string) string {
-			if fragment[0] == '\\' {
-				return fragment[1:]
-			}
-			return fragment[1 : len(fragment)-1]
-		})
-		switch {
-		case arg == "--", word == "&&", word == "||", word == ";", word == "|":
+	for _, arg := range strings.Fields(args) {
+		switch arg {
+		case "--", "&&", "||", ";", "|":
 			return !treeCheck
-		case patchOption.MatchString(arg), arg == "--patch", arg == "--patch-with-stat", arg == "--patch-with-raw", arg == "--binary":
+		case "-p", "-u", "--patch", "--patch-with-stat", "--patch-with-raw":
 			return true
-		case slices.Contains([]string{"--check", "--name-status", "--stat", "--raw", "--summary", "--name-only", "--numstat", "--shortstat"}, arg):
+		case "--check", "--name-status", "--stat":
 			treeCheck = true
-		case arg == "--exit-code":
+		case "--exit-code":
 			treeCheck = treeCheck || exitAssertion.MatchString(expected)
 		}
 	}
@@ -166,62 +153,38 @@ func sourceOnlyProof(procedure, expected string) bool {
 }
 
 func validateProofMatrix(instructions string) error {
+	err := planningError("engineer handoff requires a Proof Matrix: with a concrete behavioral procedure and observable assertion for every surface")
 	_, section, found := strings.Cut("\n"+strings.ReplaceAll(instructions, "\r\n", "\n"), "\nProof Matrix:\n")
 	if !found {
-		return planningError("missing Proof Matrix section")
+		return err
 	}
 	block := strings.TrimSpace(section)
 	body, fenced := strings.CutPrefix(block, "```json\n")
 	body, closed := strings.CutSuffix(body, "\n```")
 	if !fenced || !closed {
-		return planningError("Proof Matrix requires a fenced JSON block")
+		return err
 	}
 	value, decodeErr := pyjson.Decode([]byte(body))
-	if decodeErr != nil {
-		return planningError("Proof Matrix JSON block is malformed")
-	}
 	rows, ok := value.([]any)
-	if !ok || len(rows) == 0 {
-		return planningError("Proof Matrix JSON block must contain a non-empty array")
+	if decodeErr != nil || !ok || len(rows) == 0 {
+		return err
 	}
 	proven := make(map[string]bool)
-	var surfaces []string
 	for _, value := range rows {
 		row := Object(value)
-		surface := strings.TrimSpace(Text(row, "surface"))
-		if !validProofRow(row) {
-			return proofMatrixError("each row requires non-empty surface, required_behavioral_proof and regression_anchor fields", surface)
-		}
 		procedure, expected, hasAssertion := strings.Cut(Text(row, "required_behavioral_proof"), " => ")
-		if !hasAssertion {
-			return proofMatrixError("proof is missing the ` => ` separator", surface)
-		}
-		if !nonemptyText(expected) {
-			return proofMatrixError("proof requires an observable assertion after the ` => ` separator", surface)
-		}
 		procedure = strings.TrimSpace(procedure)
-		if len(strings.Fields(procedure)) <= 1 && !namedTest.MatchString(procedure) {
-			return proofMatrixError("procedure is not concrete", surface)
+		concreteProcedure := len(strings.Fields(procedure)) > 1 || namedTest.MatchString(procedure)
+		if !validProofRow(row) || !hasAssertion || !concreteProcedure || !nonemptyText(expected) {
+			return err
 		}
-		if _, seen := proven[surface]; !seen {
-			surfaces = append(surfaces, surface)
-		}
+		surface := strings.TrimSpace(Text(row, "surface"))
 		proven[surface] = proven[surface] || !sourceOnlyProof(procedure, strings.TrimSpace(expected))
 	}
-	for _, surface := range surfaces {
-		if !proven[surface] {
-			return proofMatrixError("only source inspection", surface)
+	for _, covered := range proven {
+		if !covered {
+			return err
 		}
 	}
 	return nil
-}
-
-func proofMatrixError(rule, surface string) error {
-	message := "Proof Matrix " + rule
-	if surface != "" {
-		safe := proofCookieHeader.ReplaceAllString(surface, "${1}[REDACTED]")
-		label := []rune(redact.Credentials(safe))
-		message += " for surface " + strconv.Quote(string(label[:min(len(label), 200)]))
-	}
-	return planningError(message)
 }

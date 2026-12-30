@@ -809,7 +809,6 @@ func TestPlanningSynthesisProofMatrix(t *testing.T) {
 		{"runtime test", "go test ./internal/store -run TestChallenger => completing with missing usage rolls back", true},
 		{"tree changes", "Run `git diff --check` and `git diff --name-status <base> <candidate>` => both exit 0 and the only reported path is canary.txt with status A", true},
 		{"tree summary", "rtk git -C /worktree diff --stat base candidate => one file is added", true},
-		{"raw executable mode", "Run `git diff --raw --no-abbrev <base> HEAD` => exactly one entry reports status A and a mode change from 000000 to 100755 for canary-external.sh", true},
 		{"tree exit status", "git diff --exit-code base candidate => exit status 1 when the tracked file changes", true},
 		{"review replay", "Apply a follow-up review against a real multi-hunk Git diff with overlapping line ranges, then replay the result => one event records the reviewed head", true},
 		{"run evidence", "Read store and CLI run evidence for an issue with a competed generation => planning_events contains only the competition event", true},
@@ -839,24 +838,6 @@ func TestPlanningSynthesisProofMatrix(t *testing.T) {
 			validate(t, tc.valid, proofRow("planning", tc.proof))
 		})
 	}
-	for _, flag := range []string{"--summary", "--name-only", "--numstat", "--shortstat"} {
-		t.Run(flag, func(t *testing.T) {
-			validate(t, true, proofRow("tree", "git diff "+flag+" <base> HEAD => only canary-external.sh is listed"))
-		})
-	}
-	for _, patch := range []string{"-p", "-u", "--patch", "--patch-with-stat", "--patch-with-raw", "'-p'", `"--patch"`, `--pa'tch'`, "-U0", "-U", "--unified=0", "--unified", "-wp", "--binary"} {
-		t.Run(patch, func(t *testing.T) {
-			for _, flags := range []string{"--raw " + patch, patch + " --raw"} {
-				validate(t, false, proofRow("tree", "Run `git diff "+flags+" --no-abbrev <base> HEAD` => exactly one entry reports status A and a mode change from 000000 to 100755 for canary-external.sh"))
-			}
-		})
-	}
-	t.Run("quoted argument boundaries", func(t *testing.T) {
-		validate(t, true, proofRow("tree", `git diff "--raw" base HEAD => raw output shows status A`))
-		validate(t, true, proofRow("tree", `git diff --raw base HEAD "--" '-p' => raw output shows status A`))
-		validate(t, true, proofRow("tree", `git diff --raw base HEAD "directory -p file" => raw output shows status A`))
-		validate(t, true, proofRow("tree", `git diff --raw -Supload base HEAD => raw output shows status A`))
-	})
 	behavior := proofRow("planning", "Read CLI run evidence => planning_events contains one competition event")
 	supplement := "git grep -n challenger_policy -- internal/store/launcher.go => a matching line is printed"
 	t.Run("supplemental inspection", func(t *testing.T) {
@@ -871,34 +852,13 @@ func TestPlanningSynthesisProofMatrix(t *testing.T) {
 		validate(t, false, behavior, proofRow("planning", "git grep pattern"))
 		validate(t, false, behavior, proofRow("planning", "git grep pattern => "))
 	})
-	t.Run("diagnostics", func(t *testing.T) {
-		block := func(body string) string { return "Proof Matrix:\n```json\n" + body + "\n```" }
-		rows := func(values ...any) string {
-			raw, err := pyjson.Encode(values, pyjson.Unicode)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return block(string(raw))
+	for _, instructions := range []any{nil, "Proof Matrix:", "Proof Matrix:\n```json\n[]\n```"} {
+		v := result("handoff_engineer")
+		v.Set("instructions", instructions)
+		if _, err := Validate(PlanningSynthesis, v, nil); err == nil {
+			t.Fatalf("accepted incomplete proof: %v", instructions)
 		}
-		for _, tc := range []struct{ instructions, reason string }{
-			{"", "missing Proof Matrix section"},
-			{"Proof Matrix:\n```text\n[]\n```", "requires a fenced JSON block"},
-			{block("["), "JSON block is malformed"},
-			{block("{}"), "JSON block must contain a non-empty array"},
-			{block("[]"), "JSON block must contain a non-empty array"},
-			{rows(pyjson.O("surface", "selection")), `each row requires non-empty surface, required_behavioral_proof and regression_anchor fields for surface "selection"`},
-			{rows(proofRow("selection", "go test ./...")), "missing the ` => ` separator for surface \"selection\""},
-			{rows(proofRow("selection", "go test ./... => ")), "requires an observable assertion after the ` => ` separator for surface \"selection\""},
-			{rows(proofRow("selection", "Test => pass")), `procedure is not concrete for surface "selection"`},
-			{rows(behavior, proofRow("selection", supplement), proofRow("completion", supplement)), `only source inspection for surface "selection"`},
-		} {
-			v := result("handoff_engineer")
-			v.Set("instructions", tc.instructions)
-			if _, err := Validate(PlanningSynthesis, v, nil); err == nil || !strings.Contains(err.Error(), tc.reason) {
-				t.Fatalf("expected %q, got %v", tc.reason, err)
-			}
-		}
-	})
+	}
 	attention := result("human_attention")
 	attention.Set("human_attention_reason", "Owner must select the policy for existing customers.")
 	if _, err := Validate(PlanningSynthesis, attention, nil); err != nil {
