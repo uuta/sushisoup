@@ -182,8 +182,18 @@ func (e *execution) call(name string, policy []any, prompt, stage, schema string
 	if err != nil {
 		return nil, err
 	}
-	result, err := e.callPrepared(name, policy, prompt, stage, schema, validate)
-	if name != "manager" || errorCode(err) != string(reviewprotocol.CodeInvalidFinalResult) {
+	if name != "manager" {
+		return e.callPrepared(name, policy, prompt, stage, schema, validate)
+	}
+	var validationErr error
+	result, err := e.callPrepared(name, policy, prompt, stage, schema, func(value any) (any, error) {
+		result, err := validate(value)
+		if err != nil && validationErr == nil {
+			validationErr = err
+		}
+		return result, err
+	})
+	if errorCode(err) != string(reviewprotocol.CodeInvalidFinalResult) {
 		return result, err
 	}
 	if e.job.Events.ManagerFormatRetried || e.w.stopping() || e.cancel.Load() {
@@ -216,6 +226,11 @@ func (e *execution) call(name string, policy []any, prompt, stage, schema string
 	if checkErr = e.w.db.ReviewCallEvent(e.id, e.owner, "manager_format_retry", store.ReviewCall{ErrorCode: string(reviewprotocol.CodeInvalidFinalResult), Attempt: e.attempt}); checkErr != nil {
 		return nil, checkErr
 	}
+	diagnostic := string(reviewprotocol.CodeInvalidFinalResult)
+	if validationErr != nil {
+		diagnostic = validationErr.Error()
+	}
+	prompt += fmt.Sprintf("\nPrevious manager response failed validation: %q", diagnostic)
 	return e.callPrepared("manager-format-retry", policy, prompt, "manager", schema, validate)
 }
 
@@ -383,6 +398,46 @@ func (e *execution) saveCallArtifact(name string, raw []byte, saveAttempt bool) 
 func lensValidator(value any) (any, error) {
 	return reviewprotocol.ValidateReviewResult(value, "tmp/review-result.json", true)
 }
+
+func managerValidator(lenses *pyjson.Object, candidates []any, canonicalIDs map[string]string) func(any) (any, error) {
+	return func(value any) (any, error) {
+		manager, ok := value.(*pyjson.Object)
+		if !ok || manager == nil {
+			return nil, reviewprotocol.NewError(reviewprotocol.ClassTypeError, "manager result is not an object")
+		}
+		// The provider and artifact validators can receive the same raw object.
+		manager = manager.Copy()
+		if dispositions, ok := manager.Get("dispositions").([]any); ok {
+			translated := make([]any, len(dispositions))
+			for i, value := range dispositions {
+				translated[i] = value
+				disposition, _ := value.(*pyjson.Object)
+				rawID, present := disposition.Lookup("candidate_id")
+				if !present {
+					continue
+				}
+				alias, ok := rawID.(string)
+				if !ok {
+					return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "manager disposition candidate_id must be a short ID such as C1")
+				}
+				id, ok := canonicalIDs[alias]
+				if !ok {
+					return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "manager dispositions contain an unknown candidate")
+				}
+				translatedDisposition := disposition.Copy()
+				translatedDisposition.Set("candidate_id", id)
+				translated[i] = translatedDisposition
+			}
+			manager.Set("dispositions", translated)
+		}
+		normalized, err := reviewprotocol.NormalizeReviewResult(lenses, manager)
+		if err != nil {
+			return nil, err
+		}
+		return reviewprotocol.ValidateManagerResult(normalized, candidates, false)
+	}
+}
+
 func (e *execution) parallel(lenses []string, results *pyjson.Object, common, stage, schema string) error {
 	started := time.Now()
 	type completion struct {
@@ -598,18 +653,17 @@ func (e *execution) run() error {
 		return err
 	}
 	started := time.Now()
-	prompt := render(asset("manager.txt"), map[string]string{"common": common, "optional_decisions": ascii(decisions), "candidates": ascii(candidates), "results": ascii(results)})
-	value, err = e.call("manager", policy, prompt, "manager", managerSchema, func(value any) (any, error) {
-		manager, ok := value.(*pyjson.Object)
-		if !ok {
-			return nil, reviewprotocol.NewError(reviewprotocol.ClassTypeError, "manager result is not an object")
-		}
-		normalized, err := reviewprotocol.NormalizeReviewResult(results, manager)
-		if err != nil {
-			return nil, err
-		}
-		return reviewprotocol.ValidateManagerResult(normalized, candidates, false)
-	})
+	promptCandidates := make([]any, len(candidates))
+	canonicalIDs := make(map[string]string, len(candidates))
+	for i, value := range candidates {
+		candidate := value.(*pyjson.Object).Copy()
+		alias := fmt.Sprintf("C%d", i+1)
+		canonicalIDs[alias] = text(candidate, "candidate_id")
+		candidate.Set("candidate_id", alias)
+		promptCandidates[i] = candidate
+	}
+	prompt := render(asset("manager.txt"), map[string]string{"common": common, "optional_decisions": ascii(decisions), "candidates": ascii(promptCandidates), "results": ascii(results)})
+	value, err = e.call("manager", policy, prompt, "manager", managerSchema, managerValidator(results, candidates, canonicalIDs))
 	if err != nil {
 		return err
 	}

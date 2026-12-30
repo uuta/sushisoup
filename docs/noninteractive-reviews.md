@@ -168,10 +168,12 @@ Execution outcomes distinguish completed, stale, retryable,
 verification-required, human-attention, and uncertain-writer states. Only a
 confirmed-dead read-only transient attempt may use the bounded retry. The final
 manager also retries once per execution on `invalid_final_result`, using the same
-lens results, prepared prompt, recorded policy, HEAD, request, generation and
-deadline, with more than two seconds remaining. Lenses and optional routing do
-not use this format retry. A second invalid result retains the existing failure
-and blocking behavior, including must-fix details from that second result.
+lens results, recorded policy, HEAD, request, generation and deadline, with more
+than two seconds remaining. The retry appends one line to the prepared prompt
+with the quoted validation error or `invalid_final_result` if decoding failed.
+Lenses and optional routing do not use this format retry. A second invalid
+result retains the existing failure and blocking behavior, including must-fix
+details from that second result.
 Execution events retain the first failure and `manager_format_retry`; model usage
 records distinguish the `manager` and `manager-format-retry` calls. Stale work
 returns to engineering; uncertainty blocks with a concrete reason and is never
