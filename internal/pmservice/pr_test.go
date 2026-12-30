@@ -65,6 +65,9 @@ func TestPMPR(t *testing.T) {
 			base := "main"
 			if name == "alternate-base" {
 				base = "release"
+				setupGit(wt, "push", "--quiet", bare, "HEAD:refs/heads/release")
+				setupGit(wt, "config", "remote.origin.fetch", "+refs/heads/release:refs/remotes/origin/release")
+				setupGit(wt, "update-ref", "-d", "refs/remotes/origin/main")
 			}
 			run.Set("parent_branch", base)
 			job := passJob("pr_preparation", "pending")
@@ -101,6 +104,7 @@ func TestPMPR(t *testing.T) {
 				require.Equal(t, body, text(result, "body"))
 			}
 			job.Set("result", result)
+			body = strings.Replace(body, "Closes #1", "Refs #1", 1)
 			command := prCommandConfig{Root: root, Git: git, Bare: bare, Mode: name}
 			shellQuote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 			script := "#!/bin/sh\nexec " + shellQuote(binary) + " -test.run=^TestPRCommandChild$ -- git \"$@\"\n"
@@ -436,16 +440,16 @@ Outcome: passed
 			}
 			db.EXPECT().PMExpire().Return(nil).Once()
 			db.EXPECT().PMRuns().Return(fixtureRows[store.PMRun](t, []*pyjson.Object{run}), nil).Once()
-			db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, run), nil).Times(2)
-			db.EXPECT().CommandCurrentResult("o/r", 1).Return(nil, nil).Once()
-			db.EXPECT().PMFailures("o/r", 1).Return(nil, nil).Once()
+			db.EXPECT().ReadPMRun(fixtureRunID(1)).Return(fixtureRow[store.PMRun](t, run), nil).Times(2)
+			db.EXPECT().CommandCurrentResult(fixtureRunID(1)).Return(nil, nil).Once()
+			db.EXPECT().PMFailures(fixtureRunID(1)).Return(nil, nil).Once()
 			if name == "residual-replay" {
 				job.Set("effect_state", "applying")
 				db.EXPECT().PMRecoverResidualPR(mock.Anything, mock.Anything).Return(nil, nil).Once()
 			} else {
 				db.EXPECT().PMBeginEffect(passID).Return(fixtureRow[store.PMStep](t, job), nil).Once()
 			}
-			db.EXPECT().PMEffects("o/r", 1).Return(fixtureRows[store.PMStep](t, []*pyjson.Object{job}), nil).Once()
+			db.EXPECT().PMEffects(fixtureRunID(1)).Return(fixtureRows[store.PMStep](t, []*pyjson.Object{job}), nil).Once()
 			if code == "" {
 				db.EXPECT().PMFinishPR(passID, number).Return(nil).Once()
 				var reserved *pyjson.Object
@@ -454,7 +458,7 @@ Outcome: passed
 					reserved = pyjson.O("submission_id", "s", "observation", pyjson.O("summary", "Merge parsers", "location", "a.go", "concern", "copies", "benefit", "one owner"))
 					g.EXPECT().Run(mock.MatchedBy(func(args []string) bool { return len(args) > 1 && args[0] == "issue" && args[1] == "create" })).Return(gh.Result{Code: 1, Err: "label not found"}).Once()
 				}
-				db.EXPECT().ReserveObservation("o/r", 1, text(object(run.Get("metadata")), "orchestration_generation")).Return(fixtureRow[store.ReservedObservation](t, reserved), nil).Once()
+				db.EXPECT().ReserveObservation(fixtureRunID(1), text(object(run.Get("metadata")), "orchestration_generation")).Return(fixtureRow[store.ReservedObservation](t, reserved), nil).Once()
 				db.EXPECT().PMClaim("").Return(nil, nil).Once()
 			} else {
 				persisted := code
@@ -473,7 +477,19 @@ Outcome: passed
 			require.NoError(t, err)
 			require.Less(t, time.Since(started), 10*time.Second, "short timers must not wait for production deadlines")
 			var expected [][]string
-			for _, args := range gitArgs[:gitCount] {
+			scan := [][]string{
+				{"check-ref-format", "refs/heads/" + base},
+				{"rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + base + "^{commit}"},
+				{"fetch", "origin", "--", "refs/heads/" + base},
+				{"rev-parse", "--verify", "--quiet", "FETCH_HEAD^{commit}"},
+				{"log", "--format=%B%x00", head, "^" + head, "--"},
+			}
+			for index, args := range gitArgs[:gitCount] {
+				if len(args) > 0 && (args[0] == "push" && len(args) > 2 || index == 2 && strings.HasPrefix(name, "existing")) {
+					for _, check := range scan {
+						expected = append(expected, append([]string{"git", "-C", wt}, check...))
+					}
+				}
 				expected = append(expected, append([]string{"git", "-C", wt}, args...))
 			}
 			require.Equal(t, expected, prCalls(t, root))
@@ -555,7 +571,7 @@ func TestWorkerRevalidatesResidualPRProof(t *testing.T) {
 			}
 			if scenario == "current" {
 				db.EXPECT().PMFinishPR(job.ID, 7).Return(nil).Once()
-				db.EXPECT().ReserveObservation(run.Repository, run.Issue, run.Metadata.Generation).Return(nil, nil).Once()
+				db.EXPECT().ReserveObservation(fixtureRunID(run.Issue), run.Metadata.Generation).Return(nil, nil).Once()
 			}
 			w := worker{db: db, d: Dependencies{Git: git, GH: github}}
 			applied, err := w.apply(cfg, run, job)

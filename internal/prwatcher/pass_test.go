@@ -23,7 +23,7 @@ func TestPassObservedAt(t *testing.T) {
 	now := time.Date(2026, 9, 10, 12, 0, 0, 123000000, time.UTC)
 	earlier := store.PythonTimestamp(now)
 	fetch.EXPECT().FetchPRReality("o/r", 45, 4).Run(func(string, int, int) { now = now.Add(time.Hour) }).Return(reconcileReality(), nil).Once()
-	db.EXPECT().RecordIssueLabelProjectionObservation("o/r", 12, "pr_watching", 45, "feat/12", earlier, fixturePredicate[store.IssueLabelProjection](func(o *pyjson.Object) bool { return o.Get("observed_at") == earlier && o.Get("head_sha") == "abc" })).Return(fixtureAs[store.WatcherRun](run), false, nil).Once()
+	db.EXPECT().RecordIssueLabelProjectionObservation(fixtureRunID(12), "pr_watching", 45, "feat/12", earlier, fixturePredicate[store.IssueLabelProjection](func(o *pyjson.Object) bool { return o.Get("observed_at") == earlier && o.Get("head_sha") == "abc" })).Return(fixtureAs[store.WatcherRun](run), false, nil).Once()
 	rows, e := CheckOnce(PassDependencies{DB: db, Fetch: fetch, Now: func() time.Time { return now }, Stderr: &bytes.Buffer{}})
 	require.NoError(t, e)
 	require.Empty(t, rows)
@@ -85,11 +85,11 @@ func TestPassObservationFailure(t *testing.T) {
 			run := reconcileRun()
 			db.EXPECT().ListPRWatchRuns().Return(fixtureRows[store.WatcherRun]([]*pyjson.Object{run}), nil).Once()
 			f.EXPECT().FetchPRReality("o/r", 45, 4).Return(reconcileReality(), nil).Once()
-			call := db.EXPECT().RecordIssueLabelProjectionObservation("o/r", 12, "pr_watching", 45, "feat/12", mock.Anything, mock.Anything)
+			call := db.EXPECT().RecordIssueLabelProjectionObservation(fixtureRunID(12), "pr_watching", 45, "feat/12", mock.Anything, mock.Anything)
 			class := "OperationalError"
 			if kind == "panic" {
 				class = "RuntimeError"
-				call.Run(func(string, int, string, int, string, string, store.IssueLabelProjection) { panic("write failed") }).Return(nil, false, nil)
+				call.Run(func(string, string, int, string, string, store.IssueLabelProjection) { panic("write failed") }).Return(nil, false, nil)
 			} else {
 				call.Return(nil, false, reviewprotocol.NewError(reviewprotocol.Class(class), "write failed"))
 			}
@@ -135,12 +135,12 @@ func TestPassStructural(t *testing.T) {
 			}
 			var write *mock.Call
 			if name == "applied" || name == "absent" {
-				write = db.EXPECT().RecordIssueLabelProjectionObservation("o/r", 12, "pr_watching", 45, "feat/12", mock.Anything, mock.Anything).Return(fixtureAs[store.WatcherRun](winner), true, nil).Once()
+				write = db.EXPECT().RecordIssueLabelProjectionObservation(fixtureRunID(12), "pr_watching", 45, "feat/12", mock.Anything, mock.Anything).Return(fixtureAs[store.WatcherRun](winner), true, nil).Once()
 				source = "pr_open"
 			}
 			blocked := winner.Copy()
 			blocked.Set("status", "blocked")
-			transition := db.EXPECT().MarkBlocked("o/r", 12, reason, mock.Anything, []string{source}).Return(fixtureAs[store.WatcherRun](blocked), nil).Once()
+			transition := db.EXPECT().MarkBlocked(fixtureRunID(12), reason, mock.Anything, []string{source}).Return(fixtureAs[store.WatcherRun](blocked), nil).Once()
 			if write != nil {
 				transition.NotBefore(write)
 			}
@@ -179,14 +179,14 @@ func TestPassPoliciesAndVerifier(t *testing.T) {
 	row.Set("original_created_at", "2026-01-01T00:00:00Z")
 	db.EXPECT().ListPRWatchRuns().Return(fixtureRows[store.WatcherRun]([]*pyjson.Object{run}), nil).Once()
 	f.EXPECT().FetchPRReality("o/r", 45, 7).Return(r, nil).Once()
-	observation := db.EXPECT().RecordIssueLabelProjectionObservation("o/r", 12, "pr_watching", 45, "feat/12", mock.Anything, mock.Anything).Return(fixtureAs[store.WatcherRun](run), true, nil).Once()
-	db.EXPECT().MarkRequiredCheckFailuresObsolete("o/r", 12, 45, "abc").Return(nil, nil).Once().NotBefore(observation)
-	db.EXPECT().PruneCIRetryValidationUnavailable("o/r", 12, mock.Anything).Return(store.CIRetryMutation{Run: fixtureAs[store.WatcherRun](run), Applied: true}, nil).Once()
-	db.EXPECT().ListReviewComments("o/r", 12).Return(fixtureRows[store.ReviewComment]([]*pyjson.Object{row}), nil).Times(2)
+	observation := db.EXPECT().RecordIssueLabelProjectionObservation(fixtureRunID(12), "pr_watching", 45, "feat/12", mock.Anything, mock.Anything).Return(fixtureAs[store.WatcherRun](run), true, nil).Once()
+	db.EXPECT().MarkRequiredCheckFailuresObsolete(fixtureRunID(12), 45, "abc").Return(nil, nil).Once().NotBefore(observation)
+	db.EXPECT().PruneCIRetryValidationUnavailable(fixtureRunID(12), mock.Anything).Return(store.CIRetryMutation{Run: fixtureAs[store.WatcherRun](run), Applied: true}, nil).Once()
+	db.EXPECT().ListReviewComments(fixtureRunID(12)).Return(fixtureRows[store.ReviewComment]([]*pyjson.Object{row}), nil).Times(2)
 	v.EXPECT().VerifyAddressedCommit("o/r", 45, "sha", "2026-01-01T00:00:00Z", "").Return("full", nil).Once()
 	result := run.Copy()
 	result.Set("status", "pr_watching")
-	db.EXPECT().UpdatePRFields("o/r", 12, mock.MatchedBy(func(fields store.PRFields) bool { return fields.Status != nil && *fields.Status == "pr_watching" })).Return(fixtureAs[store.WatcherRun](result), nil).Once()
+	db.EXPECT().UpdatePRFields(fixtureRunID(12), mock.MatchedBy(func(fields store.PRFields) bool { return fields.Status != nil && *fields.Status == "pr_watching" })).Return(fixtureAs[store.WatcherRun](result), nil).Once()
 	rows, e := CheckOnce(PassDependencies{DB: db, Fetch: f, Notifier: n, Verifier: v, Repositories: map[string]config.Repository{"o/r": {RequiredReviewers: []string{"review-bot"}, ReviewImportanceThreshold: 7, CIFixMaxAttempts: 0, CIRetryMaxAttempts: 0}}, Stderr: &bytes.Buffer{}})
 	require.NoError(t, e)
 	require.Equal(t, fixtureRows[store.WatcherRun]([]*pyjson.Object{result}), rows)
@@ -205,7 +205,7 @@ func TestPassHandoffs(t *testing.T) {
 			if kind == "conflict" {
 				r.Mergeable = "CONFLICTING"
 				r.BaseBranch = "main"
-				db.EXPECT().ForeignCommitCheck("o/r", 12, 45, "abc", "main").Return(fixtureAs[store.ForeignCommitObservation](cleanBaseCheck()), "", nil).Once()
+				db.EXPECT().ForeignCommitCheck(fixtureRunID(12), 45, "abc", "main").Return(fixtureAs[store.ForeignCommitObservation](cleanBaseCheck()), "", nil).Once()
 			}
 			db.EXPECT().ListPRWatchRuns().Return(fixtureRows[store.WatcherRun]([]*pyjson.Object{run}), nil).Once()
 
@@ -214,31 +214,31 @@ func TestPassHandoffs(t *testing.T) {
 				r.ReviewComments = []ReviewComment{c}
 			}
 			f.EXPECT().FetchPRReality("o/r", 45, 4).Return(r, nil).Once()
-			obs := db.EXPECT().RecordIssueLabelProjectionObservation("o/r", 12, "pr_watching", 45, "feat/12", mock.Anything, fixturePredicate[store.IssueLabelProjection](func(o *pyjson.Object) bool {
+			obs := db.EXPECT().RecordIssueLabelProjectionObservation(fixtureRunID(12), "pr_watching", 45, "feat/12", mock.Anything, fixturePredicate[store.IssueLabelProjection](func(o *pyjson.Object) bool {
 				return pyjson.Equal(o.Get("attention"), fixtureJSON(Attention(r))) && o.Get("head_sha") == r.HeadSHA
 			})).Return(fixtureAs[store.WatcherRun](run), true, nil).Once()
-			db.EXPECT().MarkRequiredCheckFailuresObsolete("o/r", 12, 45, "abc").Return(nil, nil).Once().NotBefore(obs)
-			db.EXPECT().PruneCIRetryValidationUnavailable("o/r", 12, mock.Anything).Return(store.CIRetryMutation{Run: fixtureAs[store.WatcherRun](run), Applied: true}, nil).Once()
+			db.EXPECT().MarkRequiredCheckFailuresObsolete(fixtureRunID(12), 45, "abc").Return(nil, nil).Once().NotBefore(obs)
+			db.EXPECT().PruneCIRetryValidationUnavailable(fixtureRunID(12), mock.Anything).Return(store.CIRetryMutation{Run: fixtureAs[store.WatcherRun](run), Applied: true}, nil).Once()
 			keys := []string{}
 			if kind == "review_validation" {
 				c := r.ReviewComments[0]
 				key, _ := c.StableKey()
 				keys = []string{key}
 				row := endComment(t, c, "needs_pm_validation", "unresolved")
-				db.EXPECT().ListReviewComments("o/r", 12).Return(nil, nil).Once()
-				db.EXPECT().UpsertReviewComment("o/r", 12, mock.Anything).Return(fixtureAs[store.ReviewComment](row), nil).Once()
-				db.EXPECT().ListReviewComments("o/r", 12).Return(fixtureRows[store.ReviewComment]([]*pyjson.Object{row}), nil).Once()
-				db.EXPECT().MarkReviewCommentHandedOff("o/r", 12, key).Return(fixtureAs[store.ReviewComment](row), nil).Once()
+				db.EXPECT().ListReviewComments(fixtureRunID(12)).Return(nil, nil).Once()
+				db.EXPECT().UpsertReviewComment(fixtureRunID(12), mock.Anything).Return(fixtureAs[store.ReviewComment](row), nil).Once()
+				db.EXPECT().ListReviewComments(fixtureRunID(12)).Return(fixtureRows[store.ReviewComment]([]*pyjson.Object{row}), nil).Once()
+				db.EXPECT().MarkReviewCommentHandedOff(fixtureRunID(12), key).Return(fixtureAs[store.ReviewComment](row), nil).Once()
 			}
 			fixing := run.Copy()
 			fixing.Set("status", "fixing")
-			claim := db.EXPECT().MarkPRWatcherFixing("o/r", 12, mock.Anything, mock.Anything).Return(fixtureAs[store.WatcherRun](fixing), nil).Once()
+			claim := db.EXPECT().MarkPRWatcherFixing(fixtureRunID(12), mock.Anything, mock.Anything).Return(fixtureAs[store.WatcherRun](fixing), nil).Once()
 			if kind == "conflict" {
 				h.EXPECT().Conflict(fixtureMatch[*store.WatcherRun](fixing), r).Return(fixtureDelivery(pyjson.O()), nil).Once().NotBefore(claim)
 			} else {
 				h.EXPECT().ReviewValidation(fixtureMatch[*store.WatcherRun](fixing), r, keys).Return(fixtureDelivery(pyjson.O()), nil).Once().NotBefore(claim)
 			}
-			db.EXPECT().UpdatePRFields("o/r", 12, mock.MatchedBy(func(v store.PRFields) bool {
+			db.EXPECT().UpdatePRFields(fixtureRunID(12), mock.MatchedBy(func(v store.PRFields) bool {
 				return pyjson.Equal(objectOrEmpty(fixtureJSON(v.Metadata).Get(deliveryKey)).Get("state"), "delivered")
 			})).Return(fixtureAs[store.WatcherRun](fixing), nil).Once()
 			rows, e := CheckOnce(PassDependencies{DB: db, Fetch: f, Handoffs: h, Stderr: &bytes.Buffer{}})
@@ -267,11 +267,11 @@ func TestPassCILimits(t *testing.T) {
 				record := pyjson.O("failure_key", key, "classification", class, "resolution_status", "open", "head_sha", "abc", "pr_number", 45, "attempt_count", 0)
 				db.EXPECT().ListPRWatchRuns().Return(fixtureRows[store.WatcherRun]([]*pyjson.Object{run}), nil).Once()
 				f.EXPECT().FetchPRReality("o/r", 45, 4).Return(r, nil).Once()
-				db.EXPECT().RecordIssueLabelProjectionObservation("o/r", 12, "pr_watching", 45, "feat/12", mock.Anything, mock.Anything).Return(fixtureAs[store.WatcherRun](run), true, nil).Once()
-				db.EXPECT().MarkRequiredCheckFailuresObsolete("o/r", 12, 45, "abc").Return(nil, nil).Once()
-				db.EXPECT().PruneCIRetryValidationUnavailable("o/r", 12, mock.Anything).Return(store.CIRetryMutation{Run: fixtureAs[store.WatcherRun](run), Applied: true}, nil).Once()
-				db.EXPECT().UpsertRequiredCheckFailure("o/r", 12, mock.Anything).Return(fixtureAs[store.CIFailure](record), nil).Once()
-				db.EXPECT().ReadCIFailures("o/r", 12).Return(fixtureRows[store.CIFailure]([]*pyjson.Object{record}), nil).Once()
+				db.EXPECT().RecordIssueLabelProjectionObservation(fixtureRunID(12), "pr_watching", 45, "feat/12", mock.Anything, mock.Anything).Return(fixtureAs[store.WatcherRun](run), true, nil).Once()
+				db.EXPECT().MarkRequiredCheckFailuresObsolete(fixtureRunID(12), 45, "abc").Return(nil, nil).Once()
+				db.EXPECT().PruneCIRetryValidationUnavailable(fixtureRunID(12), mock.Anything).Return(store.CIRetryMutation{Run: fixtureAs[store.WatcherRun](run), Applied: true}, nil).Once()
+				db.EXPECT().UpsertRequiredCheckFailure(fixtureRunID(12), mock.Anything).Return(fixtureAs[store.CIFailure](record), nil).Once()
+				db.EXPECT().ReadCIFailures(fixtureRunID(12)).Return(fixtureRows[store.CIFailure]([]*pyjson.Object{record}), nil).Once()
 				limit := 2
 				if kind == "retry" {
 					limit = 1
@@ -284,7 +284,7 @@ func TestPassCILimits(t *testing.T) {
 					repos["o/r"] = config.Repository{ReviewImportanceThreshold: 4, CIFixMaxAttempts: 0, CIRetryMaxAttempts: 0}
 				}
 				stop := reviewprotocol.NewError(reviewprotocol.ClassOperationalError, "spend boundary")
-				db.EXPECT().BeginCIRemediation("o/r", 12, []string{key}, kind, limit).Return(nil, stop).Once()
+				db.EXPECT().BeginCIRemediation(fixtureRunID(12), []string{key}, kind, limit).Return(nil, stop).Once()
 				_, e := CheckOnce(PassDependencies{DB: db, Fetch: f, CIRetry: v, Repositories: repos, Stderr: &bytes.Buffer{}})
 				require.Same(t, stop, e)
 			})
@@ -301,11 +301,11 @@ func TestPassDoneCleanup(t *testing.T) {
 	r.Closed = true
 	db.EXPECT().ListPRWatchRuns().Return(fixtureRows[store.WatcherRun]([]*pyjson.Object{run}), nil).Once()
 	f.EXPECT().FetchPRReality("o/r", 45, 4).Return(r, nil).Once()
-	obs := db.EXPECT().RecordIssueLabelProjectionObservation("o/r", 12, "pr_watching", 45, "feat/12", mock.Anything, mock.Anything).Return(fixtureAs[store.WatcherRun](run), true, nil).Once()
+	obs := db.EXPECT().RecordIssueLabelProjectionObservation(fixtureRunID(12), "pr_watching", 45, "feat/12", mock.Anything, mock.Anything).Return(fixtureAs[store.WatcherRun](run), true, nil).Once()
 	done := run.Copy()
 	done.Set("status", "done")
-	write := db.EXPECT().MarkDone("o/r", 12, mock.Anything, []string{"pr_watching"}).Return(fixtureAs[store.WatcherRun](done), nil).Once().NotBefore(obs)
-	n.EXPECT().Done(fixtureMatch[*store.WatcherRun](run)).Return(true, nil).Once().NotBefore(write)
+	db.EXPECT().MarkDone(fixtureRunID(12), mock.Anything, []string{"pr_watching"}).Return(fixtureAs[store.WatcherRun](done), nil).Once().NotBefore(obs)
+
 	rows, e := CheckOnce(PassDependencies{DB: db, Fetch: f, Notifier: n, Stderr: &bytes.Buffer{}})
 	require.NoError(t, e)
 	require.Equal(t, fixtureRows[store.WatcherRun]([]*pyjson.Object{done}), rows)
@@ -326,13 +326,13 @@ func TestCheckOncePreservesQueuedRunFirstClaim(t *testing.T) {
 	reality.HeadSHA, reality.BaseBranch = "abcdef1234567", "release"
 	db.EXPECT().ListPRWatchRuns().Return([]*store.WatcherRun{listed}, nil).Once()
 	fetch.EXPECT().FetchPRReality("o/r", 45, 4).Return(reality, nil).Once()
-	projection := db.EXPECT().RecordIssueLabelProjectionObservation("o/r", 12, "pr_watching", 45, "feat/12", mock.Anything, mock.Anything).
+	projection := db.EXPECT().RecordIssueLabelProjectionObservation(fixtureRunID(12), "pr_watching", 45, "feat/12", mock.Anything, mock.Anything).
 		Return(&projected, true, nil).Once()
 	edited := "2026-11-15T10:00:00Z"
 	reset := db.EXPECT().ResetPRReviewContract(&projected, "updated contract", edited).Return(&contract, nil).Once().NotBefore(projection)
 	notifier.EXPECT().ContractReset(&contract, contractResetMessage).Return(nil).Once().NotBefore(reset)
 	ack := db.EXPECT().AcknowledgePRReviewContractComment(&contract).Return(&acknowledged, nil).Once()
-	db.EXPECT().ForeignCommitCheck("o/r", 12, 45, reality.HeadSHA, "release").Return(nil, "", nil).Once().NotBefore(ack)
+	db.EXPECT().ForeignCommitCheck(fixtureRunID(12), 45, reality.HeadSHA, "release").Return(nil, "", nil).Once().NotBefore(ack)
 	expectPRCommits(t, github, "release",
 		prCommit("during-queue", "2026-11-15T08:30:00Z", 1),
 		prCommit("after-claim", "2026-11-15T09:30:00Z", 1))
@@ -341,11 +341,11 @@ func TestCheckOncePreservesQueuedRunFirstClaim(t *testing.T) {
 		RunCreatedAt: "2026-11-15T09:00:00+00:00", PRCommitCount: 2,
 		ForeignCommitCount: 1, ForeignCommitSHAs: []string{"during-queue"},
 	}
-	record := db.EXPECT().RecordRunNotification("o/r", 12, store.RunEventForeignCommitCheck, observation).Return(true, nil).Once()
-	reason := foreignCommitsReason(observation, "o/r", 12)
+	record := db.EXPECT().RecordRunNotification(fixtureRunID(12), store.RunEventForeignCommitCheck, observation).Return(true, nil).Once()
+	reason := foreignCommitsReason(observation, fixtureRunID(12))
 	blocked := projected
 	blocked.Status = "blocked"
-	block := db.EXPECT().MarkBlocked("o/r", 12, reason, mock.Anything, []string{"pr_watching"}).Return(&blocked, nil).Once().NotBefore(record)
+	block := db.EXPECT().MarkBlocked(fixtureRunID(12), reason, mock.Anything, []string{"pr_watching"}).Return(&blocked, nil).Once().NotBefore(record)
 	notifier.EXPECT().Comment(&blocked, reason).Return(nil).Once().NotBefore(block)
 	notifier.EXPECT().Blocked(&blocked, true).Return(nil).Once().NotBefore(block)
 	rows, err := CheckOnce(PassDependencies{

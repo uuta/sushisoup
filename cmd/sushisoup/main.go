@@ -157,7 +157,16 @@ func runWithEnvironment(args []string, load runtimeenv.Loader, out, errout io.Wr
 			return func(ctx context.Context) (evidenceStore, error) { return store.OpenWithLookup(ctx, env.Get) }
 		}))
 	case "base-sync":
-		return basesync.Command(args, load, out, errout)
+		return basesync.Command(args, load, out, errout, func(env runtimeenv.Environment, id string) (basesync.RunIdentity, error) {
+			ctx := context.Background()
+			db, err := store.OpenWithLookup(ctx, env.Get)
+			if err != nil {
+				return basesync.RunIdentity{}, err
+			}
+			defer db.Close()
+			run, err := db.ResolveRun(ctx, id, "", 0)
+			return basesync.RunIdentity{Repo: run.Repo, Branch: run.Branch, Issue: run.Issue}, err
+		})
 	case "record-review-comment-resolution":
 		return resolution.Command(args, load, func(env runtimeenv.Environment, stderr io.Writer) resolution.GitHub {
 			return prwatcher.NewClientWithEnvironment(env, stderr)

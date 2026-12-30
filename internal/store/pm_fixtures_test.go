@@ -31,5 +31,5 @@ func fixtureTerminalReceipt(t *testing.T, value *pyjson.Object) *DeliveryReceipt
 }
 
 func (s *Store) reviewRun(repo string, issue int) (*pyjson.Object, error) {
-	return readReviewRun(reviewOne, s.conn, repo, issue)
+	return reviewOne(s.conn, "SELECT * FROM agent_runs WHERE repository_full_name=$1 AND github_issue_number=$2", repo, issue)
 }

@@ -5,6 +5,8 @@
 package resolution
 
 import (
+	"context"
+
 	mock "github.com/stretchr/testify/mock"
 	"github.com/uuta/sushisoup/internal/prwatcher/internal/prdata"
 	"github.com/uuta/sushisoup/internal/store"
@@ -80,8 +82,8 @@ func (_c *MockStore_Close_Call) RunAndReturn(run func()) *MockStore_Close_Call {
 }
 
 // GetReviewComment provides a mock function for the type MockStore
-func (_mock *MockStore) GetReviewComment(s string, n int, s1 string) (*store.ReviewComment, error) {
-	ret := _mock.Called(s, n, s1)
+func (_mock *MockStore) GetReviewComment(s string, s1 string) (*store.ReviewComment, error) {
+	ret := _mock.Called(s, s1)
 
 	if len(ret) == 0 {
 		panic("no return value specified for GetReviewComment")
@@ -89,18 +91,18 @@ func (_mock *MockStore) GetReviewComment(s string, n int, s1 string) (*store.Rev
 
 	var r0 *store.ReviewComment
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string, int, string) (*store.ReviewComment, error)); ok {
-		return returnFunc(s, n, s1)
+	if returnFunc, ok := ret.Get(0).(func(string, string) (*store.ReviewComment, error)); ok {
+		return returnFunc(s, s1)
 	}
-	if returnFunc, ok := ret.Get(0).(func(string, int, string) *store.ReviewComment); ok {
-		r0 = returnFunc(s, n, s1)
+	if returnFunc, ok := ret.Get(0).(func(string, string) *store.ReviewComment); ok {
+		r0 = returnFunc(s, s1)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(*store.ReviewComment)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(string, int, string) error); ok {
-		r1 = returnFunc(s, n, s1)
+	if returnFunc, ok := ret.Get(1).(func(string, string) error); ok {
+		r1 = returnFunc(s, s1)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -114,30 +116,24 @@ type MockStore_GetReviewComment_Call struct {
 
 // GetReviewComment is a helper method to define mock.On call
 //   - s string
-//   - n int
 //   - s1 string
-func (_e *MockStore_Expecter) GetReviewComment(s any, n any, s1 any) *MockStore_GetReviewComment_Call {
-	return &MockStore_GetReviewComment_Call{Call: _e.mock.On("GetReviewComment", s, n, s1)}
+func (_e *MockStore_Expecter) GetReviewComment(s any, s1 any) *MockStore_GetReviewComment_Call {
+	return &MockStore_GetReviewComment_Call{Call: _e.mock.On("GetReviewComment", s, s1)}
 }
 
-func (_c *MockStore_GetReviewComment_Call) Run(run func(s string, n int, s1 string)) *MockStore_GetReviewComment_Call {
+func (_c *MockStore_GetReviewComment_Call) Run(run func(s string, s1 string)) *MockStore_GetReviewComment_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 string
 		if args[0] != nil {
 			arg0 = args[0].(string)
 		}
-		var arg1 int
+		var arg1 string
 		if args[1] != nil {
-			arg1 = args[1].(int)
-		}
-		var arg2 string
-		if args[2] != nil {
-			arg2 = args[2].(string)
+			arg1 = args[1].(string)
 		}
 		run(
 			arg0,
 			arg1,
-			arg2,
 		)
 	})
 	return _c
@@ -148,14 +144,14 @@ func (_c *MockStore_GetReviewComment_Call) Return(reviewComment *store.ReviewCom
 	return _c
 }
 
-func (_c *MockStore_GetReviewComment_Call) RunAndReturn(run func(s string, n int, s1 string) (*store.ReviewComment, error)) *MockStore_GetReviewComment_Call {
+func (_c *MockStore_GetReviewComment_Call) RunAndReturn(run func(s string, s1 string) (*store.ReviewComment, error)) *MockStore_GetReviewComment_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // RecordReviewCommentResolution provides a mock function for the type MockStore
-func (_mock *MockStore) RecordReviewCommentResolution(s string, n int, s1 string, reviewCommentResolution store.ReviewCommentResolution) (*store.ReviewComment, error) {
-	ret := _mock.Called(s, n, s1, reviewCommentResolution)
+func (_mock *MockStore) RecordReviewCommentResolution(s string, s1 string, reviewCommentResolution store.ReviewCommentResolution) (*store.ReviewComment, error) {
+	ret := _mock.Called(s, s1, reviewCommentResolution)
 
 	if len(ret) == 0 {
 		panic("no return value specified for RecordReviewCommentResolution")
@@ -163,18 +159,18 @@ func (_mock *MockStore) RecordReviewCommentResolution(s string, n int, s1 string
 
 	var r0 *store.ReviewComment
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string, int, string, store.ReviewCommentResolution) (*store.ReviewComment, error)); ok {
-		return returnFunc(s, n, s1, reviewCommentResolution)
+	if returnFunc, ok := ret.Get(0).(func(string, string, store.ReviewCommentResolution) (*store.ReviewComment, error)); ok {
+		return returnFunc(s, s1, reviewCommentResolution)
 	}
-	if returnFunc, ok := ret.Get(0).(func(string, int, string, store.ReviewCommentResolution) *store.ReviewComment); ok {
-		r0 = returnFunc(s, n, s1, reviewCommentResolution)
+	if returnFunc, ok := ret.Get(0).(func(string, string, store.ReviewCommentResolution) *store.ReviewComment); ok {
+		r0 = returnFunc(s, s1, reviewCommentResolution)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(*store.ReviewComment)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(string, int, string, store.ReviewCommentResolution) error); ok {
-		r1 = returnFunc(s, n, s1, reviewCommentResolution)
+	if returnFunc, ok := ret.Get(1).(func(string, string, store.ReviewCommentResolution) error); ok {
+		r1 = returnFunc(s, s1, reviewCommentResolution)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -188,30 +184,102 @@ type MockStore_RecordReviewCommentResolution_Call struct {
 
 // RecordReviewCommentResolution is a helper method to define mock.On call
 //   - s string
-//   - n int
 //   - s1 string
 //   - reviewCommentResolution store.ReviewCommentResolution
-func (_e *MockStore_Expecter) RecordReviewCommentResolution(s any, n any, s1 any, reviewCommentResolution any) *MockStore_RecordReviewCommentResolution_Call {
-	return &MockStore_RecordReviewCommentResolution_Call{Call: _e.mock.On("RecordReviewCommentResolution", s, n, s1, reviewCommentResolution)}
+func (_e *MockStore_Expecter) RecordReviewCommentResolution(s any, s1 any, reviewCommentResolution any) *MockStore_RecordReviewCommentResolution_Call {
+	return &MockStore_RecordReviewCommentResolution_Call{Call: _e.mock.On("RecordReviewCommentResolution", s, s1, reviewCommentResolution)}
 }
 
-func (_c *MockStore_RecordReviewCommentResolution_Call) Run(run func(s string, n int, s1 string, reviewCommentResolution store.ReviewCommentResolution)) *MockStore_RecordReviewCommentResolution_Call {
+func (_c *MockStore_RecordReviewCommentResolution_Call) Run(run func(s string, s1 string, reviewCommentResolution store.ReviewCommentResolution)) *MockStore_RecordReviewCommentResolution_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 string
 		if args[0] != nil {
 			arg0 = args[0].(string)
 		}
-		var arg1 int
+		var arg1 string
 		if args[1] != nil {
-			arg1 = args[1].(int)
+			arg1 = args[1].(string)
+		}
+		var arg2 store.ReviewCommentResolution
+		if args[2] != nil {
+			arg2 = args[2].(store.ReviewCommentResolution)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockStore_RecordReviewCommentResolution_Call) Return(reviewComment *store.ReviewComment, err error) *MockStore_RecordReviewCommentResolution_Call {
+	_c.Call.Return(reviewComment, err)
+	return _c
+}
+
+func (_c *MockStore_RecordReviewCommentResolution_Call) RunAndReturn(run func(s string, s1 string, reviewCommentResolution store.ReviewCommentResolution) (*store.ReviewComment, error)) *MockStore_RecordReviewCommentResolution_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// ResolveRun provides a mock function for the type MockStore
+func (_mock *MockStore) ResolveRun(context1 context.Context, s string, s1 string, n int) (store.LauncherRun, error) {
+	ret := _mock.Called(context1, s, s1, n)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ResolveRun")
+	}
+
+	var r0 store.LauncherRun
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, int) (store.LauncherRun, error)); ok {
+		return returnFunc(context1, s, s1, n)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, int) store.LauncherRun); ok {
+		r0 = returnFunc(context1, s, s1, n)
+	} else {
+		r0 = ret.Get(0).(store.LauncherRun)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string, string, int) error); ok {
+		r1 = returnFunc(context1, s, s1, n)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockStore_ResolveRun_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ResolveRun'
+type MockStore_ResolveRun_Call struct {
+	*mock.Call
+}
+
+// ResolveRun is a helper method to define mock.On call
+//   - context1 context.Context
+//   - s string
+//   - s1 string
+//   - n int
+func (_e *MockStore_Expecter) ResolveRun(context1 any, s any, s1 any, n any) *MockStore_ResolveRun_Call {
+	return &MockStore_ResolveRun_Call{Call: _e.mock.On("ResolveRun", context1, s, s1, n)}
+}
+
+func (_c *MockStore_ResolveRun_Call) Run(run func(context1 context.Context, s string, s1 string, n int)) *MockStore_ResolveRun_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
 		}
 		var arg2 string
 		if args[2] != nil {
 			arg2 = args[2].(string)
 		}
-		var arg3 store.ReviewCommentResolution
+		var arg3 int
 		if args[3] != nil {
-			arg3 = args[3].(store.ReviewCommentResolution)
+			arg3 = args[3].(int)
 		}
 		run(
 			arg0,
@@ -223,12 +291,12 @@ func (_c *MockStore_RecordReviewCommentResolution_Call) Run(run func(s string, n
 	return _c
 }
 
-func (_c *MockStore_RecordReviewCommentResolution_Call) Return(reviewComment *store.ReviewComment, err error) *MockStore_RecordReviewCommentResolution_Call {
-	_c.Call.Return(reviewComment, err)
+func (_c *MockStore_ResolveRun_Call) Return(launcherRun store.LauncherRun, err error) *MockStore_ResolveRun_Call {
+	_c.Call.Return(launcherRun, err)
 	return _c
 }
 
-func (_c *MockStore_RecordReviewCommentResolution_Call) RunAndReturn(run func(s string, n int, s1 string, reviewCommentResolution store.ReviewCommentResolution) (*store.ReviewComment, error)) *MockStore_RecordReviewCommentResolution_Call {
+func (_c *MockStore_ResolveRun_Call) RunAndReturn(run func(context1 context.Context, s string, s1 string, n int) (store.LauncherRun, error)) *MockStore_ResolveRun_Call {
 	_c.Call.Return(run)
 	return _c
 }

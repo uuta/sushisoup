@@ -91,7 +91,7 @@ terminal target from either.
 - `internal/basesync` is the single owner of history operations in an issue
   worktree; its package documentation holds the rules.
 - A moved base is the run's own problem. Recovery merges the PR's own base
-  branch into `feat/<n>`. Never rebase, force push, `reset --hard`,
+  branch into the branch stored on that run. Never rebase, force push, `reset --hard`,
   `checkout --`, or `git stash`, and never write to another branch.
 - During active work, uncommitted and ignored local files are preserved.
 - After PR merge, the watcher deletes eligible completed worktrees and local

@@ -52,6 +52,7 @@ func Environment(get func(string) string) (string, Identity, error) {
 }
 
 type Run struct {
+	RunID                   string
 	Repo                    string
 	Issue                   int
 	Status, Runner, Machine string
@@ -134,7 +135,7 @@ func (s *Store) Schema(ctx context.Context) (int, bool, error) {
 }
 func scan(row pgx.Row) (r Run, e error) {
 	var metadata []byte
-	e = row.Scan(&r.Repo, &r.Issue, &r.Status, &r.Runner, &r.Machine, &r.PR, &metadata)
+	e = row.Scan(&r.Repo, &r.Issue, &r.Status, &r.Runner, &r.Machine, &r.PR, &metadata, &r.RunID)
 	if e == nil {
 		decoder := json.NewDecoder(bytes.NewReader(metadata))
 		decoder.UseNumber()
@@ -158,23 +159,22 @@ func (s *Store) List(ctx context.Context, repos []string, issue *int, limit int)
 	if issue != nil && *issue <= 0 {
 		return nil, errors.New("github_issue_number must be a positive integer")
 	}
-	rows, e := s.conn.Query(ctx, listSQL, pgx.NamedArgs{"repository_full_names": repos, "github_issue_number": issue, "projection_key": ProjectionKey, "runner_id": s.Identity.Runner, "machine_id": s.Identity.Machine, "limit": limit})
-	if e != nil {
-		return nil, e
+	return s.queryProjectionRuns(ctx, listSQL, pgx.NamedArgs{"repository_full_names": repos, "github_issue_number": issue, "projection_key": ProjectionKey, "runner_id": s.Identity.Runner, "machine_id": s.Identity.Machine, "limit": limit})
+}
+
+func (s *Store) ProjectionRuns(ctx context.Context, issue Run) ([]Run, error) {
+	return s.queryProjectionRuns(ctx, issueProjectionSQL, pgx.NamedArgs{"repository_full_name": issue.Repo, "github_issue_number": issue.Issue})
+}
+
+func (s *Store) queryProjectionRuns(ctx context.Context, query string, args pgx.NamedArgs) ([]Run, error) {
+	rows, err := s.conn.Query(ctx, query, args)
+	if err != nil {
+		return nil, err
 	}
-	defer rows.Close()
-	out := []Run{}
-	for rows.Next() {
-		r, e := scan(rows)
-		if e != nil {
-			return nil, e
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Run, error) { return scan(row) })
 }
 func (s *Store) Get(ctx context.Context, r Run) (Run, error) {
-	return scan(s.conn.QueryRow(ctx, getSQL, pgx.NamedArgs{"repository_full_name": r.Repo, "github_issue_number": r.Issue}))
+	return scan(s.conn.QueryRow(ctx, getSQL, pgx.NamedArgs{"run_id": r.RunID}))
 }
 func (s *Store) Lock(ctx context.Context, r Run) error {
 	_, e := s.conn.Exec(ctx, "SELECT pg_advisory_lock(hashtextextended($1, 0))", fmt.Sprintf("%s#%d", r.Repo, r.Issue))
@@ -192,7 +192,7 @@ func (s *Store) Unlock(ctx context.Context, r Run) error {
 }
 func Timestamp(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000+00:00") }
 func (s *Store) Reconciled(ctx context.Context, r Run) error {
-	_, e := scan(s.conn.QueryRow(ctx, reconciledSQL, pgx.NamedArgs{"repository_full_name": r.Repo, "github_issue_number": r.Issue, "projection_key": ProjectionKey, "reconciled_at": Timestamp(time.Now()), "expected_status": r.Status, "expected_generation": r.Metadata["orchestration_generation"]}))
+	_, e := scan(s.conn.QueryRow(ctx, reconciledSQL, pgx.NamedArgs{"run_id": r.RunID, "projection_key": ProjectionKey, "reconciled_at": Timestamp(time.Now()), "expected_status": r.Status, "expected_generation": r.Metadata["orchestration_generation"]}))
 	return e
 }
 func (s *Store) Attempted(ctx context.Context, r Run) error {
@@ -206,7 +206,7 @@ func (s *Store) Attempted(ctx context.Context, r Run) error {
 	}
 	n = min(n+1, 7)
 	now := time.Now()
-	_, e := scan(s.conn.QueryRow(ctx, attemptedSQL, pgx.NamedArgs{"repository_full_name": r.Repo, "github_issue_number": r.Issue, "projection_key": ProjectionKey, "attempted_at": Timestamp(now), "consecutive_failures": n, "next_attempt_at": Timestamp(now.Add(time.Duration(min(1<<(n-1), 60)) * time.Second))}))
+	_, e := scan(s.conn.QueryRow(ctx, attemptedSQL, pgx.NamedArgs{"run_id": r.RunID, "projection_key": ProjectionKey, "attempted_at": Timestamp(now), "consecutive_failures": n, "next_attempt_at": Timestamp(now.Add(time.Duration(min(1<<(n-1), 60)) * time.Second))}))
 	return e
 }
 

@@ -25,6 +25,9 @@ func projectionSeed(t *testing.T, s *Store, issue int, status string, p any) Run
 }
 func projectionGet(t *testing.T, s *Store, r Run) Run {
 	t.Helper()
+	if r.RunID == "" {
+		r.RunID = testRunID(t, s, r.Repo, r.Issue)
+	}
 	got, err := s.Get(context.Background(), r)
 	require.NoError(t, err)
 	return got
@@ -154,7 +157,11 @@ func TestProjectionRetry(t *testing.T) {
 				seconds = []int{1, 2, 4, 8, 16, 32, 60, 60}
 			}
 			for n, delay := range seconds {
-				require.NoError(t, s.Attempted(ctx, r))
+				runs, err := s.ProjectionRuns(ctx, r)
+				require.NoError(t, err)
+				require.Len(t, runs, 1)
+				require.Equal(t, r.RunID, runs[0].RunID)
+				require.NoError(t, s.Attempted(ctx, runs[0]))
 				r = projectionGet(t, s, r)
 				p2 := projectionData(r)
 				// AgentRunsClient.mark_issue_label_projection_attempted: compare stored timestamps, never wait for backoff.

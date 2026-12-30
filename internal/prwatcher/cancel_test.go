@@ -60,7 +60,7 @@ func TestBlockedClosedIssueCancellation(t *testing.T) {
 				}
 				if tc.want == "done" {
 					db.EXPECT().CompleteObservedMerge(fixtureMatch[*store.WatcherRun](run), 45, fixtureMatch[*store.MergeObservation](evidence)).Return(fixtureAs[store.WatcherRun](result), nil).Once()
-					n.EXPECT().Done(fixtureMatch[*store.WatcherRun](run)).Return(true, nil).Once()
+
 				} else {
 					db.EXPECT().CancelClosedIssue(fixtureMatch[*store.WatcherRun](run)).Return(fixtureAs[store.WatcherRun](result), nil).Once().NotBefore(read)
 				}

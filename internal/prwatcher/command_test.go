@@ -184,7 +184,7 @@ func TestWatcherCommandStatusStderr(t *testing.T) {
 	ev := pyjson.O("outcome", "merged", "pr_number", 45)
 	o.EXPECT().ObserveMerge(fixtureMatch[*store.WatcherRun](merged)).Return(fixtureAs[store.MergeObservation](ev), nil).Once()
 	write := db.MockStore.EXPECT().CompleteObservedMerge(fixtureMatch[*store.WatcherRun](merged), 45, fixtureMatch[*store.MergeObservation](ev)).Return(fixtureAs[store.WatcherRun](done), nil).Once()
-	n.EXPECT().Done(fixtureMatch[*store.WatcherRun](merged)).Return(true, nil).Once().NotBefore(write)
+
 	run := reconcileRun()
 	run.Set("github_issue_number", 13)
 	db.MockStore.EXPECT().ListPRWatchRuns().Return(fixtureRows[store.WatcherRun]([]*pyjson.Object{run}), nil).Once().NotBefore(write)
@@ -193,10 +193,10 @@ func TestWatcherCommandStatusStderr(t *testing.T) {
 	r := reconcileReality()
 	r.Closed = true
 	f.EXPECT().FetchPRReality("o/r", 45, 7).Return(r, nil).Once()
-	db.MockStore.EXPECT().RecordIssueLabelProjectionObservation("o/r", 13, "pr_watching", 45, "feat/12", mock.Anything, mock.Anything).Return(fixtureAs[store.WatcherRun](run), true, nil).Once()
+	db.MockStore.EXPECT().RecordIssueLabelProjectionObservation(fixtureRunID(13), "pr_watching", 45, "feat/12", mock.Anything, mock.Anything).Return(fixtureAs[store.WatcherRun](run), true, nil).Once()
 	blocked := run.Copy()
 	blocked.Set("status", "blocked")
-	db.MockStore.EXPECT().MarkBlocked("o/r", 13, "PR #45 is closed without being merged", mock.Anything, []string{"pr_watching"}).Return(fixtureAs[store.WatcherRun](blocked), nil).Once()
+	db.MockStore.EXPECT().MarkBlocked(fixtureRunID(13), "PR #45 is closed without being merged", mock.Anything, []string{"pr_watching"}).Return(fixtureAs[store.WatcherRun](blocked), nil).Once()
 	n.EXPECT().Comment(fixtureMatch[*store.WatcherRun](blocked), "PR #45 is closed without being merged").Return(nil).Once()
 	n.EXPECT().Blocked(fixtureMatch[*store.WatcherRun](blocked), true).Return(nil).Once()
 	db.MockStore.EXPECT().Close().Once()
@@ -255,7 +255,7 @@ func TestWatcherCommandWarnThenFatal(t *testing.T) {
 			evidence := pyjson.O("outcome", "merged", "pr_number", 45)
 			o.EXPECT().ObserveMerge(fixtureMatch[*store.WatcherRun](merged)).Return(fixtureAs[store.MergeObservation](evidence), nil).Once()
 			db.MockStore.EXPECT().CompleteObservedMerge(fixtureMatch[*store.WatcherRun](merged), 45, fixtureMatch[*store.MergeObservation](evidence)).Return(fixtureAs[store.WatcherRun](done), nil).Once()
-			n.EXPECT().Done(fixtureMatch[*store.WatcherRun](merged)).Return(true, nil).Once()
+
 			first, second := reconcileRun(), reconcileRun()
 			second.Set("github_issue_number", 13)
 			second.Set("pr_number", 46)
@@ -374,8 +374,8 @@ printf '%s' '{"snapshot":{"workspaces":[],"agents":[],"panes":[]}}'`,
 		return nil
 	}
 	row := pyjson.O("repository_full_name", "o/r", "github_issue_number", 12, "pr_number", 45)
-	db.MockStore.EXPECT().RunEventRecorded("o/r", 12, "slack_ready_to_merge_notified", mock.Anything).Return(false, nil).Once()
-	db.MockStore.EXPECT().RecordRunNotification("o/r", 12, "slack_ready_to_merge_notified", mock.Anything).Return(true, nil).Once()
+	db.MockStore.EXPECT().RunEventRecorded(fixtureRunID(12), "slack_ready_to_merge_notified", mock.Anything).Return(false, nil).Once()
+	db.MockStore.EXPECT().RecordRunNotification(fixtureRunID(12), "slack_ready_to_merge_notified", mock.Anything).Return(true, nil).Once()
 	ok, err := notifier.Ready(fixtureAs[store.WatcherRun](row), big.NewInt(0), 0)
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -421,8 +421,8 @@ func TestWorktreeCleanupFailureFollowsMergeCompletion(t *testing.T) {
 	facts := pyjson.O("outcome", "merged", "pr_number", 45)
 	observer.EXPECT().ObserveMerge(fixtureMatch[*store.WatcherRun](run)).Return(fixtureAs[store.MergeObservation](facts), nil).Once()
 	complete := db.MockStore.EXPECT().CompleteObservedMerge(fixtureMatch[*store.WatcherRun](run), 45, fixtureMatch[*store.MergeObservation](facts)).Return(fixtureAs[store.WatcherRun](done), nil).Once()
-	closeIssue := notifier.EXPECT().Done(fixtureMatch[*store.WatcherRun](run)).Return(true, nil).Once().NotBefore(complete)
-	pass := db.MockStore.EXPECT().ListPRWatchRuns().Return(nil, nil).Once().NotBefore(closeIssue)
+
+	pass := db.MockStore.EXPECT().ListPRWatchRuns().Return(nil, nil).Once().NotBefore(complete)
 	workspace := db.MockCleanupStore.EXPECT().ListFinishedWorkspaceRuns().Return(nil, nil).Once().NotBefore(pass)
 	worktree := db.MockCleanupStore.EXPECT().ListWorktreeCleanupRuns().Return(fixtureRows[store.WatcherRun]([]*pyjson.Object{done}), nil).Once().NotBefore(workspace)
 	cleanup := db.MockCleanupStore.EXPECT().CleanupFinishedWorktree(fixtureMatch[*store.WatcherRun](done), mock.Anything).Return(errors.New("cleanup failed")).Once().NotBefore(worktree)

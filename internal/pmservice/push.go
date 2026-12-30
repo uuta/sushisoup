@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/uuta/sushisoup/internal/basesync"
 	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/pytext"
@@ -195,12 +196,23 @@ func (w *worker) push(wt, defaultBranch string, run *store.PMRun, head string) e
 	if actual != head {
 		return baseError("local branch HEAD changed after the authorized review")
 	}
+	if err = w.checkIssueCommits(wt, run, head); err != nil {
+		return err
+	}
 	r, err = w.pushGit(wt, "push", destinations[0], "--", head+":refs/heads/"+branch)
 	if err != nil {
 		return err
 	}
 	if r.code != 0 {
 		return baseError(fmt.Sprintf("git push origin %s failed in %s: %s", branch, wt, pytext.Strip(r.stderr)))
+	}
+	return nil
+}
+
+func (w *worker) checkIssueCommits(wt string, run *store.PMRun, head string) error {
+	git := basesync.Runner{Git: w.d.Git, Environment: w.d.Environment, TimeoutFor: func([]string) time.Duration { return w.d.PushTimeout }}
+	if err := git.CheckIssueCommits(wt, run.ParentBranch, "origin", head, run.Repository, run.Issue); err != nil {
+		return prePR(prBranchPublicationFailed, err.Error())
 	}
 	return nil
 }

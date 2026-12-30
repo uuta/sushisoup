@@ -20,8 +20,8 @@ func TestPlanningChallengerMigration(t *testing.T) {
 	s, _ := testStore(t)
 	version, dirty, err := s.Schema(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, 38, sushisoup.ExpectedSchemaVersion())
-	require.Equal(t, 38, version)
+	require.GreaterOrEqual(t, sushisoup.ExpectedSchemaVersion(), 38)
+	require.Equal(t, sushisoup.ExpectedSchemaVersion(), version)
 	require.False(t, dirty)
 	var pgVersion int
 	require.NoError(t, s.conn.QueryRow(t.Context(), "SELECT current_setting('server_version_num')::integer").Scan(&pgVersion))

@@ -183,7 +183,7 @@ func TestMergeDisabled(t *testing.T) {
 
 // reconcile_once: complete before cleanup, with literal Python diagnostics.
 func TestMergeReconciliation(t *testing.T) {
-	for _, name := range []string{"complete", "cleanup_false", "cleanup_error", "cleanup_panic", "stale", "unverified", "runtime", "key", "type", "attribute", "unicode"} {
+	for _, name := range []string{"complete", "stale", "unverified", "runtime", "key", "type", "attribute", "unicode"} {
 		t.Run(name, func(t *testing.T) {
 			db, o, n := NewMockStore(t), NewMockMergeObserver(t), NewMockNotifier(t)
 			run := mergeRun()
@@ -212,10 +212,6 @@ func TestMergeReconciliation(t *testing.T) {
 			case "unicode":
 				complete = false
 				obsErr = reviewprotocol.NewError(reviewprotocol.ClassUnicodeDecodeError, "bad")
-			case "cleanup_false":
-				want = "WARN: merged issue cleanup incomplete for o/r#12\n"
-			case "cleanup_error", "cleanup_panic":
-				want = "WARN: merged issue cleanup failed for o/r#12: RuntimeError\n"
 			}
 			db.EXPECT().ListMergeReconciliationRuns().Return(fixtureRows[store.WatcherRun]([]*pyjson.Object{run}), nil).Once()
 			o.EXPECT().ObserveMerge(fixtureMatch[*store.WatcherRun](run)).Return(fixtureAs[store.MergeObservation](ev), obsErr).Once()
@@ -224,19 +220,7 @@ func TestMergeReconciliation(t *testing.T) {
 				if name == "stale" {
 					result = nil
 				}
-				write := db.EXPECT().CompleteObservedMerge(fixtureMatch[*store.WatcherRun](run), 45, fixtureMatch[*store.MergeObservation](ev)).Return(fixtureAs[store.WatcherRun](result), nil).Once()
-				if result != nil {
-					call := n.EXPECT().Done(fixtureMatch[*store.WatcherRun](run))
-					call.NotBefore(write).Once()
-					switch name {
-					case "cleanup_error":
-						call.Return(false, runtimeError("offline"))
-					case "cleanup_panic":
-						call.Run(func(*store.WatcherRun) { panic("offline") }).Return(false, nil)
-					default:
-						call.Return(name != "cleanup_false", nil)
-					}
-				}
+				db.EXPECT().CompleteObservedMerge(fixtureMatch[*store.WatcherRun](run), 45, fixtureMatch[*store.MergeObservation](ev)).Return(fixtureAs[store.WatcherRun](result), nil).Once()
 			}
 			var logs bytes.Buffer
 			rows, e := ReconcileMerges(db, map[string]config.Repository{"o/r": {Enabled: true}}, o, n, &logs)

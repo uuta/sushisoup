@@ -118,9 +118,8 @@ func (s *reconcileState) decisions() (*store.WatcherRun, bool, error) {
 		if !delivered {
 			return finish("pr_watching")
 		}
-		repo, issue := s.coordinates()
 		for _, key := range keys {
-			if _, err := s.db.MarkReviewCommentHandedOff(repo, issue, key); err != nil {
+			if _, err := s.db.MarkReviewCommentHandedOff(s.run.RunID, key); err != nil {
 				return nil, true, err
 			}
 		}

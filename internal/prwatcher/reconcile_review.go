@@ -56,8 +56,7 @@ func matchesRecordedRejectionReply(row *store.ReviewComment, reply *ReviewCommen
 		pytext.Fold(reply.Author) == pytext.Fold(valueOrZero(row.RejectionReplyAuthorLogin))
 }
 func (s *reconcileState) reviewRows() ([]*store.ReviewComment, error) {
-	repo, issue := s.coordinates()
-	rows, e := s.db.ListReviewComments(repo, issue)
+	rows, e := s.db.ListReviewComments(s.run.RunID)
 	if e != nil {
 		return nil, e
 	}
@@ -96,7 +95,6 @@ func (s *reconcileState) reviewRefresh() (*store.WatcherRun, bool, error) {
 		}
 	}
 	s.inlineThreadUnknown = nil
-	repo, issue := s.coordinates()
 	for _, c := range s.reality.ReviewComments {
 		key, e := c.StableKey()
 		if e != nil {
@@ -135,7 +133,7 @@ func (s *reconcileState) reviewRefresh() (*store.WatcherRun, bool, error) {
 		default:
 			verdict = "needs_pm_validation"
 		}
-		_, e = s.db.UpsertReviewComment(repo, issue, store.ReviewCommentFields{GithubCommentID: id, BodyHash: firstRunes(c.BodyHash(), 12), PRNumber: s.prNumber(), Source: DBSource(c.Source), WatcherVerdict: verdict, OriginalBody: nullableReviewText(c.Body), OriginalPath: jsonString(c.Path), OriginalLine: reviewLine(c.Line), OriginalCommitSHA: nullableReviewText(c.CommitSHA), OriginalCreatedAt: nullableReviewText(c.CreatedAt)})
+		_, e = s.db.UpsertReviewComment(s.run.RunID, store.ReviewCommentFields{GithubCommentID: id, BodyHash: firstRunes(c.BodyHash(), 12), PRNumber: s.prNumber(), Source: DBSource(c.Source), WatcherVerdict: verdict, OriginalBody: nullableReviewText(c.Body), OriginalPath: jsonString(c.Path), OriginalLine: reviewLine(c.Line), OriginalCommitSHA: nullableReviewText(c.CommitSHA), OriginalCreatedAt: nullableReviewText(c.CreatedAt)})
 		if e != nil {
 			return nil, false, e
 		}

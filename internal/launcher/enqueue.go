@@ -7,10 +7,10 @@ import (
 	"io"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/uuta/sushisoup/internal/config"
 	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/runtimeenv"
@@ -156,13 +156,6 @@ func enqueueCommand(o enqueueOptions, dir string, d Dependencies) (string, error
 }
 
 func (c cycle) enqueue(repo config.Repository, number int, base *string) (string, error) {
-	existing, err := c.db.GetLauncherRun(c.ctx, repo.FullName, number)
-	if err == nil {
-		return "", c.existingRun(&store.ExistingRunError{Run: existing}, nil)
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return "", fmt.Errorf("could not check for an existing run: %w", err)
-	}
 	i, err := c.fetch(repo, number)
 	if err != nil {
 		return "", err
@@ -178,7 +171,22 @@ func (c cycle) enqueue(repo config.Repository, number int, base *string) (string
 	if err != nil {
 		return "", err
 	}
-	run, err = c.db.EnqueueRun(c.ctx, run)
+	run, err = c.db.EnqueueRun(c.ctx, run, func(selected store.LauncherRun) error {
+		current, err := c.fetch(repo, number)
+		if err != nil {
+			return err
+		}
+		if current.Snapshot.State != "OPEN" {
+			return fmt.Errorf("%s must be open", i.ref())
+		}
+		if !slices.Equal(baseLabels(current.Labels), baseLabels(i.Labels)) {
+			return fmt.Errorf("%s base selection changed while the request was queued; retry", i.ref())
+		}
+		if selected.Parent != repo.DefaultBranch || selected.Branch != fmt.Sprintf("feat/%d", number) {
+			_, err = c.checkUnused(*i, selected.Branch, selected.Worktree)
+		}
+		return err
+	})
 	var conflict *store.ExistingRunError
 	if errors.As(err, &conflict) {
 		return "", c.existingRun(conflict, i)
@@ -194,15 +202,8 @@ func (c cycle) existingRun(conflict *store.ExistingRunError, i *issue) error {
 	if ok, err := c.db.CanResumeRun(c.ctx, r.ID); err != nil || !ok {
 		return conflict
 	}
-	if i == nil {
-		var err error
-		i, err = c.fetch(config.Repository{FullName: r.Repo}, r.Issue)
-		if err != nil {
-			return conflict
-		}
-	}
 	if i.Snapshot.State == "OPEN" {
-		return fmt.Errorf("%w. To continue, use sushisoup resume %s", conflict, i.ref())
+		return fmt.Errorf("%w. To continue, use sushisoup resume --run %s", conflict, r.ID)
 	}
 	return conflict
 }

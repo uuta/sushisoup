@@ -127,7 +127,7 @@ func (w *Runner) Abort(wt, branch, managed, remote string) error {
 	}
 	return nil
 }
-func (w *Runner) Push(wt, base, branch, managed, remote string) (string, error) {
+func (w *Runner) Push(wt, base, branch, managed, remote string, check ...func(string) error) (string, error) {
 	b, e := w.assertBranch(wt, branch, "push", managed, remote, true)
 	if e != nil {
 		return "", e
@@ -138,7 +138,19 @@ func (w *Runner) Push(wt, base, branch, managed, remote string) (string, error) 
 	if e = validateRemote(remote); e != nil {
 		return "", e
 	}
-	r, e := w.git(wt, "push", remote, "--", b+":refs/heads/"+b)
+	source := b
+	if len(check) != 0 {
+		source, e = w.ok(wt, "reading the feature HEAD", "rev-parse", "--verify", "HEAD")
+		if e != nil {
+			return "", e
+		}
+		for _, verify := range check {
+			if e = verify(source); e != nil {
+				return "", e
+			}
+		}
+	}
+	r, e := w.git(wt, "push", remote, "--", source+":refs/heads/"+b)
 	if e != nil {
 		return "", e
 	}

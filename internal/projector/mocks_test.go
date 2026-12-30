@@ -138,72 +138,6 @@ func (_c *MockStore_Close_Call) RunAndReturn(run func()) *MockStore_Close_Call {
 	return _c
 }
 
-// Get provides a mock function for the type MockStore
-func (_mock *MockStore) Get(context1 context.Context, run store.Run) (store.Run, error) {
-	ret := _mock.Called(context1, run)
-
-	if len(ret) == 0 {
-		panic("no return value specified for Get")
-	}
-
-	var r0 store.Run
-	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, store.Run) (store.Run, error)); ok {
-		return returnFunc(context1, run)
-	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, store.Run) store.Run); ok {
-		r0 = returnFunc(context1, run)
-	} else {
-		r0 = ret.Get(0).(store.Run)
-	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, store.Run) error); ok {
-		r1 = returnFunc(context1, run)
-	} else {
-		r1 = ret.Error(1)
-	}
-	return r0, r1
-}
-
-// MockStore_Get_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Get'
-type MockStore_Get_Call struct {
-	*mock.Call
-}
-
-// Get is a helper method to define mock.On call
-//   - context1 context.Context
-//   - run store.Run
-func (_e *MockStore_Expecter) Get(context1 any, run any) *MockStore_Get_Call {
-	return &MockStore_Get_Call{Call: _e.mock.On("Get", context1, run)}
-}
-
-func (_c *MockStore_Get_Call) Run(run func(context1 context.Context, run store.Run)) *MockStore_Get_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 context.Context
-		if args[0] != nil {
-			arg0 = args[0].(context.Context)
-		}
-		var arg1 store.Run
-		if args[1] != nil {
-			arg1 = args[1].(store.Run)
-		}
-		run(
-			arg0,
-			arg1,
-		)
-	})
-	return _c
-}
-
-func (_c *MockStore_Get_Call) Return(run1 store.Run, err error) *MockStore_Get_Call {
-	_c.Call.Return(run1, err)
-	return _c
-}
-
-func (_c *MockStore_Get_Call) RunAndReturn(run func(context1 context.Context, run store.Run) (store.Run, error)) *MockStore_Get_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
 // List provides a mock function for the type MockStore
 func (_mock *MockStore) List(context1 context.Context, strings []string, n *int, n1 int) ([]store.Run, error) {
 	ret := _mock.Called(context1, strings, n, n1)
@@ -337,6 +271,74 @@ func (_c *MockStore_Lock_Call) Return(err error) *MockStore_Lock_Call {
 }
 
 func (_c *MockStore_Lock_Call) RunAndReturn(run func(context1 context.Context, run store.Run) error) *MockStore_Lock_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// ProjectionRuns provides a mock function for the type MockStore
+func (_mock *MockStore) ProjectionRuns(context1 context.Context, run store.Run) ([]store.Run, error) {
+	ret := _mock.Called(context1, run)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ProjectionRuns")
+	}
+
+	var r0 []store.Run
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, store.Run) ([]store.Run, error)); ok {
+		return returnFunc(context1, run)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, store.Run) []store.Run); ok {
+		r0 = returnFunc(context1, run)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]store.Run)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, store.Run) error); ok {
+		r1 = returnFunc(context1, run)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockStore_ProjectionRuns_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ProjectionRuns'
+type MockStore_ProjectionRuns_Call struct {
+	*mock.Call
+}
+
+// ProjectionRuns is a helper method to define mock.On call
+//   - context1 context.Context
+//   - run store.Run
+func (_e *MockStore_Expecter) ProjectionRuns(context1 any, run any) *MockStore_ProjectionRuns_Call {
+	return &MockStore_ProjectionRuns_Call{Call: _e.mock.On("ProjectionRuns", context1, run)}
+}
+
+func (_c *MockStore_ProjectionRuns_Call) Run(run func(context1 context.Context, run store.Run)) *MockStore_ProjectionRuns_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 store.Run
+		if args[1] != nil {
+			arg1 = args[1].(store.Run)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockStore_ProjectionRuns_Call) Return(runs []store.Run, err error) *MockStore_ProjectionRuns_Call {
+	_c.Call.Return(runs, err)
+	return _c
+}
+
+func (_c *MockStore_ProjectionRuns_Call) RunAndReturn(run func(context1 context.Context, run store.Run) ([]store.Run, error)) *MockStore_ProjectionRuns_Call {
 	_c.Call.Return(run)
 	return _c
 }

@@ -44,7 +44,7 @@ func TestBlockedWatcherTransitionHistory(t *testing.T) {
 			before := watcherRun(t, s)
 			after := transitionHistoryStart(t, s)
 			reason := "owner decision"
-			row, err := s.UpdatePRFields("o/r", 1, PRFields{Status: &target, BlockReason: &reason, AllowedFromStatuses: []string{"blocked"}})
+			row, err := s.UpdatePRFields(testRunID(t, s, "o/r", 1), PRFields{Status: &target, BlockReason: &reason, AllowedFromStatuses: []string{"blocked"}})
 			if target == "done" || target == "cancelled" {
 				require.NoError(t, err)
 				require.Equal(t, target, fixtureJSON(row).Get("status"))
@@ -64,7 +64,7 @@ func TestBlockedWatcherTransitionHistory(t *testing.T) {
 		watcherSeed(t, s, 1)
 		watcherExec(t, s, `UPDATE agent_runs SET status='blocked',block_reason='owner decision'`)
 		after := transitionHistoryStart(t, s)
-		row, err := s.MarkDone("o/r", 1, fixtureAs[WatcherMetadata](pyjson.O()), []string{"blocked"})
+		row, err := s.MarkDone(testRunID(t, s, "o/r", 1), fixtureAs[WatcherMetadata](pyjson.O()), []string{"blocked"})
 		require.NoError(t, err)
 		require.Equal(t, "done", fixtureJSON(row).Get("status"))
 		requireListedHistory(t, s, after, "blocked -> done")
@@ -102,7 +102,7 @@ func TestContractResetLauncherRepairHistory(t *testing.T) {
 	ack, err := s.AcknowledgePRReviewContractComment(fixtureAs[WatcherRun](watcherRun(t, s)))
 	require.NoError(t, err)
 	require.NotNil(t, ack)
-	fixing, err := s.MarkPRWatcherFixing("o/r", 1, fixtureInteger(7), PRFields{IncrementFixRounds: true})
+	fixing, err := s.MarkPRWatcherFixing(testRunID(t, s, "o/r", 1), fixtureInteger(7), PRFields{IncrementFixRounds: true})
 	require.NoError(t, err)
 	require.Equal(t, "fixing", fixtureJSON(fixing).Get("status"))
 	require.True(t, pyjson.Equal(1, fixtureJSON(fixing).Get("pr_review_fix_rounds")))
@@ -116,7 +116,7 @@ func TestMarkPROpenTransitionHistory(t *testing.T) {
 			seedCommandRun(t, s, 1)
 			watcherExec(t, s, `UPDATE agent_runs SET status=$1,block_reason=CASE WHEN $1='blocked' THEN 'owner decision' END`, status)
 			after := transitionHistoryStart(t, s)
-			row, err := s.commandMarkPROpen("o/r", 1, 7, nil)
+			row, err := s.commandMarkPROpen(testRunID(t, s, "o/r", 1), 7, nil)
 			if status == "reviewing" || status == "fixing" {
 				require.NoError(t, err)
 				require.Equal(t, "pr_open", row.Get("status"))
@@ -141,7 +141,7 @@ func TestPMStartedCannotApplyReviewHistory(t *testing.T) {
 			seedCommandResult(t, s, result, blocker)
 			watcherExec(t, s, `UPDATE agent_runs SET status='pm_started'`)
 			after := transitionHistoryStart(t, s)
-			_, err := s.applyCurrentResult("o/r", 1, selectionExecution, strings.Repeat("a", 40), nil)
+			_, err := s.applyCurrentResult(testRunID(t, s, "o/r", 1), selectionExecution, strings.Repeat("a", 40), nil)
 			require.ErrorContains(t, err, "not eligible")
 			require.Equal(t, "pm_started", watcherRun(t, s).Get("status"))
 			requireListedHistory(t, s, after)
@@ -165,7 +165,7 @@ func TestPMStartedCannotBlockHistory(t *testing.T) {
 				require.NoError(t, err)
 				require.False(t, applied)
 			case "command":
-				_, err := s.commandMarkBlocked("o/r", 1, "reason")
+				_, err := s.commandMarkBlocked(testRunID(t, s, "o/r", 1), "reason")
 				require.Error(t, err)
 			}
 			require.Equal(t, "pm_started", watcherRun(t, s).Get("status"))
@@ -191,7 +191,7 @@ func TestPMStartedCannotEnqueueReviewHistory(t *testing.T) {
 	require.NoError(t, err)
 	watcherExec(t, s, `UPDATE agent_runs SET status='pm_started'`)
 	after := transitionHistoryStart(t, s)
-	err = lockReviewRun(s, "o/r", 1, reviewOne, func(tx *ReviewTx, run *pyjson.Object) error {
+	err = lockReviewRun(s, testRunID(t, s, "o/r", 1), reviewOne, func(tx *ReviewTx, run *pyjson.Object) error {
 		return s.pmEnqueueReview(tx, run, selection, candidate.Head, hash)
 	})
 	require.ErrorContains(t, err, "not eligible")
@@ -206,7 +206,7 @@ func TestBlockedWatcherUpdateWithoutCallerGuard(t *testing.T) {
 	watcherExec(t, s, `UPDATE agent_runs SET status='blocked',block_reason='owner decision'`)
 	after := transitionHistoryStart(t, s)
 	for _, target := range []string{"pr_open", "pr_watching", "ready_to_merge", "ready"} {
-		_, err := s.UpdatePRFields("o/r", 1, PRFields{Status: &target})
+		_, err := s.UpdatePRFields(testRunID(t, s, "o/r", 1), PRFields{Status: &target})
 		require.ErrorContains(t, err, "refusing to move")
 		require.Equal(t, "blocked", watcherRun(t, s).Get("status"))
 	}

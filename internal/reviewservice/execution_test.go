@@ -102,7 +102,7 @@ func expectCalls(t *testing.T, db *MockStore, model *MockModel, job *store.Revie
 func expectPublication(t *testing.T, w *worker, db *MockStore, job *store.ReviewExecution, stale bool, candidateIDs ...string) {
 	t.Helper()
 	tx := NewMockPublishTx(t)
-	db.EXPECT().ReviewLockedRun("o/r", 1, mock.Anything).RunAndReturn(func(_ string, _ int, fn func(PublishTx, *store.ReviewRunSnapshot) error) error {
+	db.EXPECT().ReviewLockedRun(fixtureRunID(1), mock.Anything).RunAndReturn(func(_ string, fn func(PublishTx, *store.ReviewRunSnapshot) error) error {
 		run := &store.ReviewRunSnapshot{Status: "reviewing", Metadata: store.ReviewRunMetadata{ExecutionID: pointer("job"), Generation: 1}}
 		if stale {
 			run.Status = "engineering"
@@ -279,7 +279,7 @@ func TestReviewFullPaths(t *testing.T) {
 				return job, nil
 			}).Once()
 			expectPublication(t, w, db, job, false, candidateIDs...)
-			require.NoError(t, w.execute("o/r", 1, w.serviceCwd, job))
+			require.NoError(t, w.execute(fixtureRunID(1), w.serviceCwd, job))
 			if name == "review-candidate-unicode" {
 				requireSavedDispositionIDs(t, dir, candidateIDs...)
 			}
@@ -341,7 +341,7 @@ func TestReviewExecutionFailures(t *testing.T) {
 			db.EXPECT().ReviewTransition("job", "owner", "running", state, mock.MatchedBy(func(f store.ReviewTransition) bool {
 				return *f.Code == tc.code && *f.Outcome == outcome && *f.Next == next
 			})).Return(nil, nil).Once()
-			require.Equal(t, tc.code, errorCode(w.execute("o/r", 1, w.serviceCwd, job)))
+			require.Equal(t, tc.code, errorCode(w.execute(fixtureRunID(1), w.serviceCwd, job)))
 			require.NoFileExists(t, filepath.Join(dir, "result.json"))
 		})
 	}
@@ -364,7 +364,7 @@ func TestReviewSelectionInput(t *testing.T) {
 				code = "RuntimeError"
 			}
 			db.EXPECT().ReviewTransition("job", "owner", "running", "failed", mock.MatchedBy(func(f store.ReviewTransition) bool { return *f.Code == code && *f.Outcome == "verification_required" })).Return(nil, nil).Once()
-			require.Equal(t, code, errorCode(w.execute("o/r", 1, w.serviceCwd, job)))
+			require.Equal(t, code, errorCode(w.execute(fixtureRunID(1), w.serviceCwd, job)))
 		})
 	}
 }
@@ -374,7 +374,7 @@ func TestReviewArtifactPathRestart(t *testing.T) {
 	require.NoError(t, os.Rename(filepath.Join(w.serviceCwd, "tmp"), outside))
 	require.NoError(t, os.Symlink(outside, filepath.Join(w.serviceCwd, "tmp")))
 	// app.review_service.execute_review checks containment before its failure handler.
-	require.Error(t, w.execute("o/r", 1, w.serviceCwd, job))
+	require.Error(t, w.execute(fixtureRunID(1), w.serviceCwd, job))
 	// No transition: the next worker owns recovery (TestReviewRecover).
 }
 
@@ -396,7 +396,7 @@ func TestReviewModelFailureClassification(t *testing.T) {
 			db.EXPECT().ReviewEvent("job", "owner", "combined_started").Return(nil).Once()
 			model.EXPECT().Run(mock.Anything).Return(nil, &reviewprotocol.Error{Class: "ReviewExecutionError", Code: code, Uncertain: code == "process_cleanup_uncertain"}).Once()
 			if member(code, "malformed_stream", "nonzero_exit", "provider_failure", "missing_or_duplicate_terminal", "truncated_stream") {
-				db.EXPECT().ReviewRetry("o/r", 1, "job", "owner", code, job.HeadSHA, job.RequestSHA256).Return(&store.ReviewExecution{State: "queued"}, "", nil).Once()
+				db.EXPECT().ReviewRetry(fixtureRunID(1), "job", "owner", code, job.HeadSHA, job.RequestSHA256).Return(&store.ReviewExecution{State: "queued"}, "", nil).Once()
 			} else {
 				state, outcome, next := "failed", "verification_required", "verify"
 				if code == "process_cleanup_uncertain" {
@@ -406,7 +406,7 @@ func TestReviewModelFailureClassification(t *testing.T) {
 					return *f.Code == code && *f.Outcome == outcome && *f.Next == next
 				})).Return(nil, nil).Once()
 			}
-			require.Equal(t, code, errorCode(w.execute("o/r", 1, w.serviceCwd, job)))
+			require.Equal(t, code, errorCode(w.execute(fixtureRunID(1), w.serviceCwd, job)))
 		})
 	}
 }
@@ -496,7 +496,7 @@ func TestReviewOptionalFlows(t *testing.T) {
 					db.EXPECT().ReviewCallEvent("job", "owner", key, mock.Anything).Return(nil).Once()
 				}
 				db.EXPECT().ReviewTransition("job", "owner", "running", "failed", mock.MatchedBy(func(f store.ReviewTransition) bool { return *f.Code == "invalid_final_result" })).Return(nil, nil).Once()
-				require.Equal(t, "invalid_final_result", errorCode(w.execute("o/r", 1, w.serviceCwd, job)))
+				require.Equal(t, "invalid_final_result", errorCode(w.execute(fixtureRunID(1), w.serviceCwd, job)))
 				return
 			}
 			db.EXPECT().ReviewTransition("job", "owner", "running", "publishing", mock.Anything).RunAndReturn(func(_, _, _, _ string, f store.ReviewTransition) (*store.ReviewExecution, error) {
@@ -512,7 +512,7 @@ func TestReviewOptionalFlows(t *testing.T) {
 			if !skipped {
 				expectPublication(t, w, db, job, false, candidateIDs...)
 			}
-			require.NoError(t, w.execute("o/r", 1, w.serviceCwd, job))
+			require.NoError(t, w.execute(fixtureRunID(1), w.serviceCwd, job))
 			if name == "floor-finding" {
 				requireSavedDispositionIDs(t, dir, candidateIDs...)
 			}
@@ -747,7 +747,7 @@ func TestManagerFormatRetry(t *testing.T) {
 				if scenario == "generation-changed" {
 					generation = 2
 				}
-				db.EXPECT().ReviewRunSnapshot("o/r", 1).Return(&store.ReviewRunSnapshot{Status: "reviewing", Metadata: store.ReviewRunMetadata{ExecutionID: pointer("job"), Generation: int64(generation)}}, nil).Once()
+				db.EXPECT().ReviewRunSnapshot(fixtureRunID(1)).Return(&store.ReviewRunSnapshot{Status: "reviewing", Metadata: store.ReviewRunMetadata{ExecutionID: pointer("job"), Generation: int64(generation)}}, nil).Once()
 			}
 			attempt := job.AttemptCount
 			rawID, malformed := malformedIDs[scenario]
@@ -843,7 +843,7 @@ func TestManagerFormatRetry(t *testing.T) {
 				id, err := reviewprotocol.FindingCandidateID(finding)
 				require.NoError(t, err)
 				expectPublication(t, w, db, job, false, id)
-				require.NoError(t, w.execute("o/r", 1, w.serviceCwd, job))
+				require.NoError(t, w.execute(fixtureRunID(1), w.serviceCwd, job))
 				requireSavedDispositionIDs(t, dir, id)
 			} else {
 				wantCode, state := "invalid_final_result", "failed"
@@ -864,7 +864,7 @@ func TestManagerFormatRetry(t *testing.T) {
 					}
 					return true
 				})).Return(nil, nil).Once()
-				require.Equal(t, wantCode, errorCode(w.execute("o/r", 1, w.serviceCwd, job)))
+				require.Equal(t, wantCode, errorCode(w.execute(fixtureRunID(1), w.serviceCwd, job)))
 				require.NoFileExists(t, filepath.Join(dir, "manager.json"))
 			}
 			wantCalls := 1
@@ -998,7 +998,7 @@ func testReviewSchemaAtModelBoundary(t *testing.T, engine, slug string) {
 		return job, nil
 	}).Once()
 	expectPublication(t, w, db, job, false, canonicalIDs...)
-	require.NoError(t, w.execute("o/r", 1, w.serviceCwd, job))
+	require.NoError(t, w.execute(fixtureRunID(1), w.serviceCwd, job))
 }
 
 func TestReviewModelOutsideCheckout(t *testing.T) {
@@ -1046,7 +1046,7 @@ func TestSupervisedDiagnosticTimeoutPreservesUncertainWriter(t *testing.T) {
 	db.EXPECT().ReviewTransition("job", "owner", "running", "uncertain", mock.MatchedBy(func(f store.ReviewTransition) bool {
 		return *f.Code == "process_cleanup_uncertain" && *f.Outcome == "uncertain_writer" && *f.Next == "inspect_writer"
 	})).Return(&store.ReviewExecution{State: "uncertain"}, nil).Once()
-	require.Equal(t, "process_cleanup_uncertain", errorCode(w.execute("o/r", 1, w.serviceCwd, job)))
+	require.Equal(t, "process_cleanup_uncertain", errorCode(w.execute(fixtureRunID(1), w.serviceCwd, job)))
 }
 
 func TestInlinePublicationRecordsInvalidArtifactsDuringDrain(t *testing.T) {
@@ -1088,7 +1088,7 @@ func TestInlinePublicationRecordsInvalidArtifactsDuringDrain(t *testing.T) {
 			db.EXPECT().ReviewTransition("job", "owner", "publishing", "failed", mock.MatchedBy(func(f store.ReviewTransition) bool {
 				return *f.Code == "saved_result_invalid" && *f.Outcome == "verification_required" && *f.Next == "verify"
 			})).Return(&store.ReviewExecution{State: "failed"}, nil).Once().NotBefore(publishing)
-			require.NoError(t, w.execute("o/r", 1, w.serviceCwd, job))
+			require.NoError(t, w.execute(fixtureRunID(1), w.serviceCwd, job))
 			require.NoFileExists(t, filepath.Join(w.serviceCwd, "tmp", "review-result.json"))
 		})
 	}
@@ -1193,7 +1193,7 @@ func TestReviewRetryRoutingUsesCurrentFloor(t *testing.T) {
 				return job, nil
 			}).Once()
 			expectPublication(t, w, db, job, false)
-			require.NoError(t, w.execute("o/r", 1, w.serviceCwd, job))
+			require.NoError(t, w.execute(fixtureRunID(1), w.serviceCwd, job))
 			decisions, err := reviewprocess.ReadMetadata(filepath.Join(dir, "optional-lens-decisions.json"))
 			require.NoError(t, err)
 			require.Contains(t, text(object(object(decisions).Get("concurrency")), "reason"), tc.wantReason)

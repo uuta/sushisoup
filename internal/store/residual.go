@@ -148,7 +148,7 @@ WHERE s.agent_run_id=$1 AND s.run_generation::text=r.metadata->>'orchestration_g
 // in the same claim. Once the PR writer may have started, only verified
 // identity can advance the step. Reservations never authorize a replay.
 func (s *Store) PMRecoverResidualPR(run *PMRun, job *PMStep) (proof *gh.ResidualPR, err error) {
-	err = s.finiteLocked(run.Repository, run.Issue, func(tx *ReviewTx, current *pyjson.Object) error {
+	err = s.finiteLocked(run.RunID, func(tx *ReviewTx, current *pyjson.Object) error {
 		stage, e := tx.residualPreparation(current, job)
 		if e != nil {
 			return e
@@ -188,7 +188,7 @@ func (s *Store) PMRecoverResidualPR(run *PMRun, job *PMStep) (proof *gh.Residual
 }
 
 func (s *Store) PMRecordResidualPR(run *PMRun, job *PMStep, number int, section string) error {
-	return s.finiteLocked(run.Repository, run.Issue, func(tx *ReviewTx, current *pyjson.Object) error {
+	return s.finiteLocked(run.RunID, func(tx *ReviewTx, current *pyjson.Object) error {
 		stage, err := tx.residualPreparation(current, job)
 		if err != nil {
 			return err
@@ -241,7 +241,7 @@ WHERE d.execution_id=$4 AND d.disposition='accepted_must_fix' ORDER BY d.finding
 // PMResidualIssue reserves one finding before process startup, or records its
 // verified issue URL. A reservation without an outcome requires inspection.
 func (s *Store) PMResidualIssue(run *PMRun, job *PMStep, index int, outcome, address string) (finding *ResidualIssue, err error) {
-	err = s.finiteLocked(run.Repository, run.Issue, func(tx *ReviewTx, current *pyjson.Object) error {
+	err = s.finiteLocked(run.RunID, func(tx *ReviewTx, current *pyjson.Object) error {
 		if _, e := tx.residualPreparation(current, job); e != nil {
 			return e
 		}

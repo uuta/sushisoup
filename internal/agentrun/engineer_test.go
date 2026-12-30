@@ -86,7 +86,7 @@ func newEngineerFixture(t *testing.T) *engineerFixture {
 	require.NoError(t, err)
 	tree, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
-	f := &engineerFixture{tree: tree, db: NewMockStore(t), d: Dependencies{Git: git, Environment: []string{"PATH=/usr/bin:/bin", "HOME=" + tree, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@example.test", "GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@example.test"}}}
+	f := &engineerFixture{tree: tree, db: newSelectingStore(t), d: Dependencies{Git: git, Environment: []string{"PATH=/usr/bin:/bin", "HOME=" + tree, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@example.test", "GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@example.test"}}}
 	f.git(t, "init", "--quiet", "-b", "main")
 	f.write(t, ".gitignore", "tmp/\n")
 	f.write(t, "content", "Fixture base content\n")
@@ -116,12 +116,12 @@ func (f *engineerFixture) reads(t *testing.T) {
 	replay := f.db.EXPECT().SubmitEngineer(mock.MatchedBy(func(a store.EngineerReport) bool {
 		return a.Repo == f.o.values["repo"] && a.Issue == 1 && a.Step == f.o.values["step"] && a.Generation == f.o.values["generation"] && a.Base == f.o.values["base-sha"] && a.Head == f.o.values["head-sha"] && a.Kind == f.o.values["result-kind"] && a.Input == nil
 	}), true).Return(nil, false, nil).Once()
-	run := f.db.EXPECT().ReadPMRun(f.o.values["repo"], 1).Return(fixtureRow[store.PMRun](t, f.run), nil).Once().NotBefore(replay)
+	run := f.db.EXPECT().ReadPMRun(testRunID).Return(fixtureRow[store.PMRun](t, f.run), nil).Once().NotBefore(replay)
 	f.db.EXPECT().EngineerStep(f.o.values["step"]).Return(fixtureRow[store.PMStep](t, f.step), nil).Once().NotBefore(run)
 }
 func (f *engineerFixture) submission() store.EngineerReport {
 	evidence := []byte(f.o.values["verification-evidence"])
-	a := store.EngineerReport{Repo: f.o.values["repo"], Issue: 1, Step: engineerStep, Generation: engineerGeneration, Base: f.base, Head: f.o.values["head-sha"], Kind: "candidate", Evidence: evidence, Details: []byte("{}")}
+	a := store.EngineerReport{RunID: testRunID, Repo: f.o.values["repo"], Issue: 1, Step: engineerStep, Generation: engineerGeneration, Base: f.base, Head: f.o.values["head-sha"], Kind: "candidate", Evidence: evidence, Details: []byte("{}")}
 	var err error
 	a.IDs, err = identities(a)
 	if err != nil {
@@ -131,10 +131,10 @@ func (f *engineerFixture) submission() store.EngineerReport {
 }
 func (f *engineerFixture) prepareReads(t *testing.T, a store.EngineerReport) {
 	t.Helper()
-	f.db.EXPECT().EngineerPlanning(a.Repo, 1, engineerGeneration, true).Return(fixtureRow[store.EngineerPlan](t, f.step), nil).Once()
-	f.db.EXPECT().ReadPMRun(a.Repo, 1).Return(fixtureRow[store.PMRun](t, f.run), nil).Once()
-	f.db.EXPECT().ReviewLatestCompleted(a.Repo, 1, a.IDs[3]).Return(nil, nil).Once()
-	f.db.EXPECT().ReviewLineageStandard(a.Repo, 1).Return(false, nil).Once()
+	f.db.EXPECT().EngineerPlanning(testRunID, engineerGeneration, true).Return(fixtureRow[store.EngineerPlan](t, f.step), nil).Once()
+	f.db.EXPECT().ReadPMRun(testRunID).Return(fixtureRow[store.PMRun](t, f.run), nil).Once()
+	f.db.EXPECT().ReviewLatestCompleted(testRunID, a.IDs[3]).Return(nil, nil).Once()
+	f.db.EXPECT().ReviewLineageStandard(testRunID).Return(false, nil).Once()
 }
 func (f *engineerFixture) anchor(t *testing.T, current *pyjson.Object) {
 	t.Helper()
@@ -143,7 +143,7 @@ func (f *engineerFixture) anchor(t *testing.T, current *pyjson.Object) {
 	light, _ := reviewprotocol.Specification(reviewprotocol.Lightweight)
 	tx.EXPECT().ReviewOptions().Return(fixtureJSON(t, pyjson.O(reviewprotocol.Standard, standard, reviewprotocol.Lightweight, light)), nil).Once()
 	tx.EXPECT().AnchorPrepared(fixtureRow[store.PMRun](t, current).RunID, mock.Anything, mock.Anything).Return(nil).Once()
-	f.db.EXPECT().LockPMRun(f.o.values["repo"], 1, mock.Anything).RunAndReturn(func(_ string, _ int, fn func(AnchorTx, *store.PMRun) error) error {
+	f.db.EXPECT().LockPMRun(testRunID, mock.Anything).RunAndReturn(func(_ string, fn func(AnchorTx, *store.PMRun) error) error {
 		return fn(tx, fixtureRow[store.PMRun](t, current))
 	}).Once()
 }
@@ -211,7 +211,7 @@ fi
 				f.write(t, "notes.md", "dirty\n")
 			case "no-contract":
 				obj(f.step.Get("input")).Delete("issue_contract")
-				f.db.EXPECT().EngineerPlanning("o/r", 1, engineerGeneration, true).Return(fixtureRow[store.EngineerPlan](t, f.step), nil).Once()
+				f.db.EXPECT().EngineerPlanning(testRunID, engineerGeneration, true).Return(fixtureRow[store.EngineerPlan](t, f.step), nil).Once()
 			case "unicode-branch":
 				f.git(t, "branch", "-m", "feat/uni\u3000code")
 				f.run.Set("branch_name", "feat/uni\u3000code")
@@ -234,10 +234,10 @@ fi
 					blocked = f.run.Copy()
 					blocked.Set("status", "blocked")
 					blocked.Set("block_reason", "Engineer report rejected: "+tc.reason)
-					f.db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, blocked), nil).Once()
+					f.db.EXPECT().ReadPMRun(testRunID).Return(fixtureRow[store.PMRun](t, blocked), nil).Once()
 					prefix = "Engineer report rejection durably recorded: status=blocked\n"
 				}
-				f.db.EXPECT().BlockEngineerRejection("o/r", 1, f.o.values["step"], f.o.values["generation"], tc.reason).Return(fixtureRow[store.PMRun](t, blocked), nil).Once()
+				f.db.EXPECT().BlockEngineerRejection(testRunID, f.o.values["step"], f.o.values["generation"], tc.reason).Return(fixtureRow[store.PMRun](t, blocked), nil).Once()
 			}
 			f.db.EXPECT().Close().Once()
 			f.d.Open = func(owner bool) (Store, error) { require.False(t, owner); return f.db, nil }
@@ -324,9 +324,9 @@ func TestEngineerOrigins(t *testing.T) {
 			if tc.ok {
 				reason = "the Engineer assignment has no durable issue contract; candidate NOT recorded"
 				obj(f.step.Get("input")).Delete("issue_contract")
-				f.db.EXPECT().EngineerPlanning(tc.repo, 1, engineerGeneration, true).Return(fixtureRow[store.EngineerPlan](t, f.step), nil).Once()
+				f.db.EXPECT().EngineerPlanning(testRunID, engineerGeneration, true).Return(fixtureRow[store.EngineerPlan](t, f.step), nil).Once()
 			}
-			report, err := parseEngineerReport(f.o, 1)
+			report, err := parseTestEngineerReport(f.o, 1)
 			require.NoError(t, err)
 			row, created, err := submitOnce(f.db, report, f.tree, f.d)
 			require.EqualError(t, err, reason)
@@ -500,15 +500,15 @@ func TestEngineerPreparationRefusals(t *testing.T) {
 		t.Run("commands-supervisor-"+kind, func(t *testing.T) {
 			f := newEngineerFixture(t)
 			a := f.submission()
-			f.db.EXPECT().EngineerPlanning("o/r", 1, engineerGeneration, true).Return(fixtureRow[store.EngineerPlan](t, f.step), nil).Once()
-			f.db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, f.run), nil).Once()
+			f.db.EXPECT().EngineerPlanning(testRunID, engineerGeneration, true).Return(fixtureRow[store.EngineerPlan](t, f.step), nil).Once()
+			f.db.EXPECT().ReadPMRun(testRunID).Return(fixtureRow[store.PMRun](t, f.run), nil).Once()
 			dir := filepath.Join(f.tree, "tmp/review-executions", a.IDs[3])
 			require.NoError(t, os.MkdirAll(filepath.Dir(dir), 0700))
 			if kind == "execution-file" {
 				require.NoError(t, os.WriteFile(dir, []byte("not a directory"), 0600))
 			} else {
-				f.db.EXPECT().ReviewLatestCompleted("o/r", 1, a.IDs[3]).Return(nil, nil).Once()
-				f.db.EXPECT().ReviewLineageStandard("o/r", 1).Return(false, nil).Once()
+				f.db.EXPECT().ReviewLatestCompleted(testRunID, a.IDs[3]).Return(nil, nil).Once()
+				f.db.EXPECT().ReviewLineageStandard(testRunID).Return(false, nil).Once()
 				current := f.run.Copy()
 				if kind == "prepare-generation" {
 					meta := obj(f.run.Get("metadata")).Copy()
@@ -523,7 +523,7 @@ func TestEngineerPreparationRefusals(t *testing.T) {
 					require.NoError(t, os.WriteFile(filepath.Join(dir, "candidate.json"), []byte("{}\n"), 0600))
 				}
 				tx := NewMockAnchorTx(t) // No policy read or anchor write is allowed on any refusal.
-				f.db.EXPECT().LockPMRun("o/r", 1, mock.Anything).RunAndReturn(func(_ string, _ int, fn func(AnchorTx, *store.PMRun) error) error {
+				f.db.EXPECT().LockPMRun(testRunID, mock.Anything).RunAndReturn(func(_ string, fn func(AnchorTx, *store.PMRun) error) error {
 					return fn(tx, fixtureRow[store.PMRun](t, current))
 				}).Once()
 			}
@@ -557,8 +557,8 @@ func TestEngineerWorktreeFallback(t *testing.T) {
 	// Stop after resolving the fallback, to isolate this read from candidate submission.
 	f.git(t, "branch", "-m", "other")
 	f.reads(t)
-	f.db.EXPECT().EngineerPlanning("o/r", 1, engineerGeneration, false).Return(fixtureRow[store.EngineerPlan](t, planning), nil).Once()
-	report, err := parseEngineerReport(f.o, 1)
+	f.db.EXPECT().EngineerPlanning(testRunID, engineerGeneration, false).Return(fixtureRow[store.EngineerPlan](t, planning), nil).Once()
+	report, err := parseTestEngineerReport(f.o, 1)
 	require.NoError(t, err)
 	_, created, err := submitOnce(f.db, report, f.tree, f.d)
 	require.False(t, created)

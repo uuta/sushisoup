@@ -97,7 +97,7 @@ func TestReviewRetryDecision(t *testing.T) {
 				if tc.state == "" {
 					retry = &store.ReviewExecution{State: "queued"}
 				}
-				db.EXPECT().ReviewRetry("o/r", 1, "job", "owner", string(code), strings.Repeat("a", 40), job.RequestSHA256).Return(retry, tc.reason, nil).Once()
+				db.EXPECT().ReviewRetry(fixtureRunID(1), "job", "owner", string(code), strings.Repeat("a", 40), job.RequestSHA256).Return(retry, tc.reason, nil).Once()
 			}
 			if tc.state != "" {
 				// Literals replace app.review_service.execute_review failure classification.
@@ -107,7 +107,7 @@ func TestReviewRetryDecision(t *testing.T) {
 			}
 			var errout bytes.Buffer
 			w := worker{db: db, d: d, serviceCwd: root, tipsCheckout: root, errout: &errout}
-			require.Equal(t, string(code), errorCode(w.execute("o/r", 1, root, job)))
+			require.Equal(t, string(code), errorCode(w.execute(fixtureRunID(1), root, job)))
 		})
 	}
 }

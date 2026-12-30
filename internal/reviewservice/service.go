@@ -32,22 +32,23 @@ import (
 )
 
 type Store interface {
+	ResolveRun(context.Context, string, string, int) (store.LauncherRun, error)
 	RecordModelCallUsage(store.ModelCallUsage) error
-	ReviewRunSnapshot(string, int) (*store.ReviewRunSnapshot, error)
+	ReviewRunSnapshot(string) (*store.ReviewRunSnapshot, error)
 	ReviewActive() ([]*store.ReviewRunSnapshot, error)
-	ReviewCurrent(string, int) (*store.ReviewExecution, error)
+	ReviewCurrent(string) (*store.ReviewExecution, error)
 	ReviewSelected(string, *string) (*store.ReviewSelection, error)
 	ReviewAdvisoryLock() (bool, error)
 	ReviewRecover(string) error
-	ReviewLockedRun(string, int, func(PublishTx, *store.ReviewRunSnapshot) error) error
-	ReviewClaim(string, int, string) (*store.ReviewExecution, error)
+	ReviewLockedRun(string, func(PublishTx, *store.ReviewRunSnapshot) error) error
+	ReviewClaim(string, string) (*store.ReviewExecution, error)
 	ReviewQueueExpired(string) error
 	ReviewTransition(string, string, string, string, store.ReviewTransition) (*store.ReviewExecution, error)
 	ReviewEvent(string, string, string) error
 	ReviewCallEvent(string, string, string, store.ReviewCall) error
-	ReviewRetry(string, int, string, string, string, string, string) (*store.ReviewExecution, string, error)
-	ReviewBlockFailed(string, int) (string, error)
-	ReviewContinue(string, int) error
+	ReviewRetry(string, string, string, string, string, string) (*store.ReviewExecution, string, error)
+	ReviewBlockFailed(string) (string, error)
+	ReviewContinue(string) error
 	Close()
 }
 type Dependencies struct {
@@ -135,7 +136,7 @@ func Run(args []string, dir string, d Dependencies, out, errout io.Writer) (code
 	}
 	f := flag.NewFlagSet("review-service "+command, flag.ContinueOnError)
 	f.SetOutput(errout)
-	path, lock, repo := "", "", ""
+	path, lock, repo, selectedID := "", "", "", ""
 	issue := 0
 	once := false
 	if command == "serve" {
@@ -144,6 +145,7 @@ func Run(args []string, dir string, d Dependencies, out, errout io.Writer) (code
 		f.BoolVar(&once, "once", false, "")
 	} else {
 		f.StringVar(&repo, "repo", "", "")
+		f.StringVar(&selectedID, "run", "", "run ID")
 		f.Func("issue", "", func(value string) error { var err error; issue, err = launcher.ParseIssueNumber(value); return err })
 	}
 	if err = f.Parse(args[1:]); err != nil {
@@ -154,7 +156,7 @@ func Run(args []string, dir string, d Dependencies, out, errout io.Writer) (code
 	}
 	present := map[string]bool{}
 	f.Visit(func(v *flag.Flag) { present[v.Name] = true })
-	if len(f.Args()) > 0 || command == "status" && (!present["repo"] || !present["issue"]) {
+	if len(f.Args()) > 0 || command == "status" && store.RunSelection(selectedID, repo, issue) != nil {
 		fmt.Fprintln(errout, "required flags are missing or extra arguments were supplied")
 		return 2
 	}
@@ -208,14 +210,19 @@ func Run(args []string, dir string, d Dependencies, out, errout io.Writer) (code
 	w := &worker{db: db, identity: id, tipsCheckout: tipsCheckout, serviceCwd: serviceCwd, d: d, errout: errout}
 	fail := func(err error) int { fmt.Fprintf(errout, "ERROR: %s: %s\n", errorCode(err), err); return 2 }
 	if command == "status" {
-		run, err := db.ReviewRunSnapshot(repo, issue)
+		selected, err := db.ResolveRun(d.cliContext(), selectedID, repo, issue)
+		if err != nil {
+			return fail(err)
+		}
+		runID := selected.ID
+		run, err := db.ReviewRunSnapshot(runID)
 		if err != nil {
 			return fail(err)
 		}
 		backend := run.Metadata.StatusBackend()
 		var execution any
 		if backend == "noninteractive" {
-			current, err := db.ReviewCurrent(repo, issue)
+			current, err := db.ReviewCurrent(runID)
 			if err != nil {
 				return fail(err)
 			}
@@ -405,8 +412,8 @@ func (w *worker) once(repos []config.Repository, owner string) error {
 		if !run.Dispatchable() || !enabled || run.RunnerID != w.identity.Runner || run.MachineID != w.identity.Machine {
 			continue
 		}
-		issue := run.Issue
-		job, err := w.db.ReviewCurrent(repo, issue)
+		issue, runID := run.Issue, run.RunID
+		job, err := w.db.ReviewCurrent(runID)
 		if err != nil {
 			return err
 		}
@@ -427,7 +434,7 @@ func (w *worker) once(repos []config.Repository, owner string) error {
 		}
 		worktree := pathutil.Join(strings.TrimRight(configuration.WorkspaceRoot, "/")+"/.worktrees", run.WorktreeBasename)
 		if state == "publishing" {
-			if err = w.finishPublication(repo, issue, worktree, job); err != nil {
+			if err = w.finishPublication(runID, worktree, job); err != nil {
 				return err
 			}
 		} else if state == "queued" {
@@ -439,13 +446,13 @@ func (w *worker) once(repos []config.Repository, owner string) error {
 			if !deadline.After(time.Now()) {
 				err = w.db.ReviewQueueExpired(job.ExecutionID)
 			} else {
-				claimed, err = w.db.ReviewClaim(repo, issue, owner)
+				claimed, err = w.db.ReviewClaim(runID, owner)
 			}
 			if err != nil {
 				return err
 			}
 			if claimed != nil {
-				if err = w.execute(repo, issue, worktree, claimed); err != nil {
+				if err = w.execute(runID, worktree, claimed); err != nil {
 					if errors.Is(err, errUnconfirmedReview) {
 						return err
 					}
@@ -456,24 +463,24 @@ func (w *worker) once(repos []config.Repository, owner string) error {
 		if w.stopping() {
 			return nil
 		}
-		reason, err := w.db.ReviewBlockFailed(repo, issue)
+		reason, err := w.db.ReviewBlockFailed(runID)
 		if err != nil {
 			return err
 		}
 		if reason != "" {
-			r := w.d.GH.Run([]string{"issue", "comment", strconv.Itoa(issue), "--repo", repo, "--body", BlockedCommentBody(reason, repo, issue)})
+			r := w.d.GH.Run([]string{"issue", "comment", strconv.Itoa(issue), "--repo", repo, "--body", BlockedCommentBody(reason, runID)})
 			if r.Code != 0 {
 				fmt.Fprintf(w.errout, "WARN: blocked comment failed for %s#%d: %s\n", repo, issue, pytext.Strip(r.Err))
 			}
-		} else if err = w.db.ReviewContinue(repo, issue); err != nil {
+		} else if err = w.db.ReviewContinue(runID); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func BlockedCommentBody(reason, repo string, issue int) string {
-	return runnotify.BlockedCommentBody(reason, repo, issue)
+func BlockedCommentBody(reason, runID string) string {
+	return runnotify.BlockedCommentBody(reason, runID)
 }
 
 type ExecutableIdentity struct {

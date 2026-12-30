@@ -336,8 +336,8 @@ func publicationInputError(err error) error {
 
 // finishPublication records known artifact failures using the publishing
 // fence, whether the result was just produced or recovered on a later pass.
-func (w *worker) finishPublication(repo string, issue int, worktree string, job *store.ReviewExecution) error {
-	err := w.publish(repo, issue, worktree, job)
+func (w *worker) finishPublication(runID string, worktree string, job *store.ReviewExecution) error {
+	err := w.publish(runID, worktree, job)
 	if err == nil {
 		return nil
 	}
@@ -384,7 +384,7 @@ func publicationDiffStop(stopping func() bool, now func() time.Time) func() bool
 	}
 }
 
-func (w *worker) publish(repo string, issue int, worktree string, job *store.ReviewExecution) error {
+func (w *worker) publish(runID string, worktree string, job *store.ReviewExecution) error {
 	directory, err := reviewprocess.ExecutionArtifactDir(worktree, job.ExecutionID, job.ArtifactRelativePath)
 	if err != nil {
 		return err
@@ -480,12 +480,12 @@ func (w *worker) publish(repo string, issue int, worktree string, job *store.Rev
 		}
 		return tx.PublishComplete(job.ExecutionID)
 	}
-	err = w.db.ReviewLockedRun(repo, issue, publish)
+	err = w.db.ReviewLockedRun(runID, publish)
 	if w.d.cliContext().Done() == nil || err == nil {
 		return err
 	}
 	if store.StatementTimedOut(err) {
-		err = w.db.ReviewLockedRun(repo, issue, publish)
+		err = w.db.ReviewLockedRun(runID, publish)
 	}
 	if err != nil && !publicationArtifactFailure(errorCode(err)) {
 		return errUnconfirmedReview

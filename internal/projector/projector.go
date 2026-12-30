@@ -18,7 +18,7 @@ import (
 
 type Store interface {
 	List(context.Context, []string, *int, int) ([]store.Run, error)
-	Get(context.Context, store.Run) (store.Run, error)
+	ProjectionRuns(context.Context, store.Run) ([]store.Run, error)
 	Lock(context.Context, store.Run) error
 	Unlock(context.Context, store.Run) error
 	Reconciled(context.Context, store.Run) error
@@ -45,8 +45,41 @@ func due(r store.Run, now time.Time) bool {
 	t, e := time.Parse(time.RFC3339Nano, s)
 	return e != nil || now.Sub(t) >= 30*time.Minute
 }
-func reconcile(r store.Run, w io.Writer, run func([]string) gh.Result) bool {
+func reconcile(r store.Run, siblings []store.Run, w io.Writer, run func([]string) gh.Result) bool {
+	target := ""
+	order := []string{"status:blocked", "status:ready", "status:in-progress", "status:pr-open", "status:ready-to-merge", ""}
+	rank := len(order) - 1
+	merged, unfinished := false, false
+	requested := map[string]bool{}
+	unknown := map[string]bool{}
+	for _, sibling := range siblings {
+		merged = merged || sibling.Status == "done"
+		if terminal(sibling) {
+			continue
+		}
+		unfinished = true
+		level := slices.Index(order, targets[sibling.Status])
+		if level >= 0 && level < rank {
+			rank, target = level, targets[sibling.Status]
+		}
+		if sibling.PR == nil {
+			continue
+		}
+		p, _ := sibling.Metadata[store.ProjectionKey].(map[string]any)
+		a, _ := p["attention"].(map[string]any)
+		watch := slices.Contains([]string{"pr_open", "pr_watching", "ready_to_merge", "fixing", "blocked"}, sibling.Status)
+		for _, label := range attention {
+			needed, known := a[label].(bool)
+			requested[label] = requested[label] || watch && needed
+			unknown[label] = unknown[label] || !watch || !known
+		}
+	}
+	shouldClose := merged && !unfinished
+
 	args := []string{"issue", "view", strconv.Itoa(r.Issue), "--repo", r.Repo, "--json", "labels"}
+	if shouldClose {
+		args[len(args)-1] = "labels,state"
+	}
 	result := run(args)
 	warn := func(message, detail string) bool {
 		fmt.Fprintf(w, "WARN: issue-label reconciliation %s %s#%d%s\n", message, r.Repo, r.Issue, detail)
@@ -78,28 +111,26 @@ func reconcile(r store.Run, w io.Writer, run func([]string) gh.Result) bool {
 	for _, l := range lifecycle {
 		delete(desired, l)
 	}
-	target, ok := targets[r.Status]
-	if !ok {
-		return warn("unknown agent run status for", "")
-	}
 	if target != "" {
 		desired[target] = true
 	}
-	clear := terminal(r) || r.PR == nil
-	p, _ := r.Metadata[store.ProjectionKey].(map[string]any)
-	a, _ := p["attention"].(map[string]any)
-	watch := slices.Contains([]string{"pr_open", "pr_watching", "ready_to_merge", "fixing", "blocked"}, r.Status)
-	for _, l := range attention {
-		if clear {
-			delete(desired, l)
-		} else if watch {
-			if b, ok := a[l].(bool); ok {
-				if b {
-					desired[l] = true
-				} else {
-					delete(desired, l)
-				}
+	for _, label := range attention {
+		if requested[label] {
+			desired[label] = true
+		} else if len(siblings) > 1 || !unknown[label] {
+			delete(desired, label)
+		}
+	}
+	if shouldClose {
+		switch data["state"] {
+		case "CLOSED":
+		case "OPEN":
+			result = run([]string{"issue", "close", strconv.Itoa(r.Issue), "--repo", r.Repo})
+			if result.Code != 0 {
+				return warn("could not close", ": "+strings.TrimSpace(result.Err))
 			}
+		default:
+			return warn("got an invalid issue state for", "")
 		}
 	}
 	var add, remove []string
@@ -148,10 +179,16 @@ func Once(ctx context.Context, s Store, id store.Identity, GH GitHub, now func()
 					err = u
 				}
 			}()
-			current, err = s.Get(ctx, candidate)
+			siblings, err := s.ProjectionRuns(ctx, candidate)
 			if err != nil {
-				return
+				return err
 			}
+			index := slices.IndexFunc(siblings, func(r store.Run) bool { return r.RunID == candidate.RunID })
+			if index < 0 {
+				skipped = true
+				return nil
+			}
+			current = siblings[index]
 			if current.Runner != id.Runner || current.Machine != id.Machine || !slices.Contains(repos, current.Repo) {
 				skipped = true
 				return
@@ -165,7 +202,7 @@ func Once(ctx context.Context, s Store, id store.Identity, GH GitHub, now func()
 				skipped = true
 				return
 			}
-			ok = reconcile(current, w, GH.Run)
+			ok = reconcile(current, siblings, w, GH.Run)
 			if ok {
 				err = s.Reconciled(ctx, current)
 			}

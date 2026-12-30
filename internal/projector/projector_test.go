@@ -67,14 +67,19 @@ func TestReconcile(t *testing.T) {
 	for _, tc := range vectors {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewMockGitHub(t)
-			g.EXPECT().Run([]string{"issue", "view", "1", "--repo", "o/r", "--json", "labels"}).Return(gh.Result{Out: tc.body, Code: tc.readCode, Err: "offline"}).Once()
+			fields := "labels"
+			if tc.status == "done" {
+				fields = "labels,state"
+				tc.body = `{"state":"CLOSED",` + tc.body[1:]
+			}
+			g.EXPECT().Run([]string{"issue", "view", "1", "--repo", "o/r", "--json", fields}).Return(gh.Result{Out: tc.body, Code: tc.readCode, Err: "offline"}).Once()
 			if len(tc.edit) > 0 {
 				g.EXPECT().Run(append([]string{"issue", "edit", "1", "--repo", "o/r"}, tc.edit...)).Return(gh.Result{Code: tc.editCode, Err: "offline"}).Once()
 			}
 			r := store.Run{Repo: "o/r", Issue: 1, Status: tc.status, PR: tc.pr, Metadata: map[string]any{store.ProjectionKey: tc.p}}
 			before, _ := json.Marshal(r)
 			var b bytes.Buffer
-			ok := reconcile(r, &b, g.Run)
+			ok := reconcile(r, []store.Run{r}, &b, g.Run)
 			require.Equal(t, tc.warning == "", ok)
 			if tc.warning != "" {
 				require.Contains(t, b.String(), "WARN: issue-label reconciliation "+tc.warning+" o/r#1")
@@ -148,7 +153,7 @@ func TestOnce(t *testing.T) {
 			}
 			lock := s.EXPECT().Lock(ctx, candidate).Return(lockErr).Once()
 			if lockErr == nil {
-				get := s.EXPECT().Get(ctx, candidate).Return(current, getErr).Once()
+				get := s.EXPECT().ProjectionRuns(ctx, candidate).Return([]store.Run{current}, getErr).Once()
 				get.NotBefore(lock)
 				unlock := s.EXPECT().Unlock(ctx, candidate).Return(unlockErr).Once()
 				unlock.NotBefore(get)
@@ -218,7 +223,7 @@ func TestOnceCounts(t *testing.T) {
 		if i == 2 {
 			fresh.Runner = "foreign"
 		}
-		s.EXPECT().Get(ctx, r).Return(fresh, nil).Once()
+		s.EXPECT().ProjectionRuns(ctx, r).Return([]store.Run{fresh}, nil).Once()
 		if i == 2 {
 			continue
 		}
@@ -257,6 +262,51 @@ func TestDue(t *testing.T) {
 			r.Metadata["orchestration_generation"] = "g"
 			p["attention"] = map[string]any{"attention:review": true}
 			require.True(t, due(r, now))
+		})
+	}
+}
+
+func TestMergedRunProjectsUnfinishedSibling(t *testing.T) {
+	for _, tc := range []struct {
+		status, label, attention string
+	}{
+		{"ready", "status:ready", ""},
+		{"reviewing", "status:in-progress", ""},
+		{"blocked", "status:blocked", "attention:review"},
+		{"pr_watching", "status:pr-open", "attention:ci-failed"},
+		{"cancelled", "", ""},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			done := store.Run{RunID: "merged", Repo: "o/r", Issue: 1, Status: "done"}
+			sibling := store.Run{RunID: "sibling", Repo: "o/r", Issue: 1, Status: tc.status}
+			if tc.attention != "" {
+				sibling.PR = new(8)
+				sibling.Metadata = map[string]any{store.ProjectionKey: map[string]any{"attention": map[string]any{tc.attention: true}}}
+			}
+			github := NewMockGitHub(t)
+			labels := "labels"
+			if tc.status == "cancelled" {
+				labels = "labels,state"
+			}
+			view := github.EXPECT().Run([]string{"issue", "view", "1", "--repo", "o/r", "--json", labels}).Return(gh.Result{Out: `{"state":"OPEN","labels":[{"name":"status:ready-to-merge"}]}`}).Once()
+			args := []string{"issue", "edit", "1", "--repo", "o/r"}
+			if tc.attention != "" {
+				args = append(args, "--add-label", tc.attention)
+			}
+			if tc.label != "" {
+				args = append(args, "--add-label", tc.label)
+			}
+			args = append(args, "--remove-label", "status:ready-to-merge")
+			if tc.status == "cancelled" {
+				view = github.EXPECT().Run([]string{"issue", "close", "1", "--repo", "o/r"}).Return(gh.Result{}).Once().NotBefore(view)
+			}
+			github.EXPECT().Run(args).Return(gh.Result{}).Once().NotBefore(view)
+			var logs bytes.Buffer
+			siblings := []store.Run{done, sibling}
+			if tc.status == "blocked" {
+				siblings = append(siblings, store.Run{RunID: "queued", Repo: "o/r", Issue: 1, Status: "ready"})
+			}
+			require.True(t, reconcile(done, siblings, &logs, github.Run), logs.String())
 		})
 	}
 }

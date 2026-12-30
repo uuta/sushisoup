@@ -38,17 +38,17 @@ type resolutionHarness struct {
 }
 
 func resolutionTest(t *testing.T) *resolutionHarness {
-	return &resolutionHarness{db: NewMockStore(t), verifier: NewMockCommitVerifier(t), reality: NewMockRealityFetcher(t), actor: NewMockActorFetcher(t)}
+	return &resolutionHarness{db: newSelectingStore(t), verifier: NewMockCommitVerifier(t), reality: NewMockRealityFetcher(t), actor: NewMockActorFetcher(t)}
 }
 func (h *resolutionHarness) run(args []string) int {
 	return RunResolution(args, ResolutionDependencies{Open: func() (Store, error) { h.opens++; return h.db, nil }, Verifier: h.verifier, Reality: h.reality, Actor: h.actor}, &h.out, &h.stderr)
 }
 func (h *resolutionHarness) read(row *pyjson.Object) {
-	h.db.EXPECT().GetReviewComment("o/r", 41, "1:abc").Return(fixtureAs[store.ReviewComment](row), nil).Once()
+	h.db.EXPECT().GetReviewComment(testRunID, "1:abc").Return(fixtureAs[store.ReviewComment](row), nil).Once()
 	h.db.EXPECT().Close().Once()
 }
 func (h *resolutionHarness) write(check func(store.ReviewCommentResolution) bool) {
-	h.db.EXPECT().RecordReviewCommentResolution("o/r", 41, "1:abc", mock.MatchedBy(check)).Return(fixtureAs[store.ReviewComment](pyjson.O("comment_key", "1:abc", "resolution_status", "addressed", "pm_decision", nil)), nil).Once()
+	h.db.EXPECT().RecordReviewCommentResolution(testRunID, "1:abc", mock.MatchedBy(check)).Return(fixtureAs[store.ReviewComment](pyjson.O("comment_key", "1:abc", "resolution_status", "addressed", "pm_decision", nil)), nil).Once()
 }
 
 // app.record_review_comment_resolution.main: invalid requests never open a DB.
@@ -174,10 +174,10 @@ func TestResolutionOutsideErrors(t *testing.T) {
 				} else {
 					h.db.EXPECT().Close().Once()
 					if stage == "read" {
-						h.db.EXPECT().GetReviewComment("o/r", 41, "1:abc").Return(nil, e).Once()
+						h.db.EXPECT().GetReviewComment(testRunID, "1:abc").Return(nil, e).Once()
 					} else {
-						h.db.EXPECT().GetReviewComment("o/r", 41, "1:abc").Return(fixtureAs[store.ReviewComment](resolutionRow()), nil).Once()
-						h.db.EXPECT().RecordReviewCommentResolution("o/r", 41, "1:abc", mock.Anything).Return(nil, e).Once()
+						h.db.EXPECT().GetReviewComment(testRunID, "1:abc").Return(fixtureAs[store.ReviewComment](resolutionRow()), nil).Once()
+						h.db.EXPECT().RecordReviewCommentResolution(testRunID, "1:abc", mock.Anything).Return(nil, e).Once()
 					}
 					require.Equal(t, 1, h.run(resolutionArgs("unresolved")))
 				}
@@ -283,14 +283,14 @@ func TestResolutionInline(t *testing.T) {
 				r.ReviewComments[1].Body = "\x1c" + strings.Repeat("字", 800) + "\x1f"
 			}
 			key := row.Get("comment_key").(string)
-			h.db.EXPECT().GetReviewComment("o/r", 41, key).Return(fixtureAs[store.ReviewComment](row), nil).Once()
+			h.db.EXPECT().GetReviewComment(testRunID, key).Return(fixtureAs[store.ReviewComment](row), nil).Once()
 			h.db.EXPECT().Close().Once()
 			h.reality.EXPECT().FetchPRReality("o/r", 41, 4).Return(r, nil).Once()
 			if tc.name != "stale" && tc.name != "wrong_pr" {
 				h.actor.EXPECT().FetchAuthenticatedGitHubLogin().Return("pm-user", nil).Once()
 			}
 			if tc.want == "" {
-				h.db.EXPECT().RecordReviewCommentResolution("o/r", 41, key, mock.MatchedBy(func(f store.ReviewCommentResolution) bool {
+				h.db.EXPECT().RecordReviewCommentResolution(testRunID, key, mock.MatchedBy(func(f store.ReviewCommentResolution) bool {
 					require.Equal(t, "pm-user", f.RejectionReplyAuthorLogin)
 					require.Equal(t, r.ReviewComments[1].BodyHash()[:12], f.RejectionReplyBodyHash)
 					require.Equal(t, big.NewInt(777), f.RejectionReplyID)
@@ -329,11 +329,11 @@ func TestResolutionAwaitingValidation(t *testing.T) {
 			row, r := inlineReality()
 			row.Set("source", tc.source)
 			key := row.Get("comment_key").(string)
-			h.db.EXPECT().GetReviewComment("o/r", 41, key).Return(fixtureAs[store.ReviewComment](row), nil).Once()
+			h.db.EXPECT().GetReviewComment(testRunID, key).Return(fixtureAs[store.ReviewComment](row), nil).Once()
 			h.db.EXPECT().Close().Once()
 			if tc.want == "" {
 				h.reality.EXPECT().FetchPRReality("o/r", 41, 4).Return(r, nil).Once()
-				h.db.EXPECT().RecordReviewCommentResolution("o/r", 41, key, mock.MatchedBy(func(f store.ReviewCommentResolution) bool {
+				h.db.EXPECT().RecordReviewCommentResolution(testRunID, key, mock.MatchedBy(func(f store.ReviewCommentResolution) bool {
 					return f.ResolutionStatus == tc.status && f.RejectionReplyAuthorLogin == nil
 				})).Return(fixtureAs[store.ReviewComment](pyjson.O("comment_key", key)), nil).Once()
 			}
@@ -478,10 +478,10 @@ func TestResolutionNativeStoreErrors(t *testing.T) {
 				} else {
 					h.db.EXPECT().Close().Once()
 					if stage == "read" {
-						h.db.EXPECT().GetReviewComment("o/r", 41, "1:abc").Return(nil, err).Once()
+						h.db.EXPECT().GetReviewComment(testRunID, "1:abc").Return(nil, err).Once()
 					} else {
-						h.db.EXPECT().GetReviewComment("o/r", 41, "1:abc").Return(fixtureAs[store.ReviewComment](resolutionRow()), nil).Once()
-						h.db.EXPECT().RecordReviewCommentResolution("o/r", 41, "1:abc", mock.Anything).Return(nil, err).Once()
+						h.db.EXPECT().GetReviewComment(testRunID, "1:abc").Return(fixtureAs[store.ReviewComment](resolutionRow()), nil).Once()
+						h.db.EXPECT().RecordReviewCommentResolution(testRunID, "1:abc", mock.Anything).Return(nil, err).Once()
 					}
 					require.Equal(t, 1, h.run(resolutionArgs("unresolved")))
 				}
@@ -534,12 +534,12 @@ func TestRecordQuestionReply(t *testing.T) {
 				r.ReviewThreadsError = "unavailable"
 			}
 			key := pyjson.Str(row.Get("comment_key"))
-			h.db.EXPECT().GetReviewComment("o/r", 41, key).Return(fixtureAs[store.ReviewComment](row), nil).Once()
+			h.db.EXPECT().GetReviewComment(testRunID, key).Return(fixtureAs[store.ReviewComment](row), nil).Once()
 			h.db.EXPECT().Close().Once()
 			h.reality.EXPECT().FetchPRReality("o/r", 41, 4).Return(r, nil).Once()
 			h.actor.EXPECT().FetchAuthenticatedGitHubLogin().Return("pm-user", nil).Once()
 			if mode == "open_thread" {
-				h.db.EXPECT().RecordReviewCommentResolution("o/r", 41, key, mock.MatchedBy(func(f store.ReviewCommentResolution) bool {
+				h.db.EXPECT().RecordReviewCommentResolution(testRunID, key, mock.MatchedBy(func(f store.ReviewCommentResolution) bool {
 					return pyjson.Equal(f.RejectionReplyID, 777) && f.RejectionReplyAuthorLogin == "pm-user" && f.RejectionReplyBodyHash == r.ReviewComments[1].BodyHash()[:12]
 				})).Return(fixtureAs[store.ReviewComment](row), nil).Once()
 			}

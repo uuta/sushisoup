@@ -129,7 +129,7 @@ func TestWorkRecordsMigration(t *testing.T) {
 	old, err := s.AcquireClaim(ctx, launcherClaim(t, s, 1))
 	require.NoError(t, err)
 	apply("up")
-	got, err := s.GetLauncherRun(ctx, old.Repo, old.Issue)
+	got, err := s.ResolveRun(ctx, "", old.Repo, old.Issue)
 	require.NoError(t, err)
 	require.Equal(t, old, got)
 	var count int
@@ -145,7 +145,7 @@ func TestWorkRecordsMigration(t *testing.T) {
 	apply("down")
 	_, err = s.conn.Exec(ctx, `SELECT * FROM work_records`)
 	require.Error(t, err)
-	got, err = s.GetLauncherRun(ctx, old.Repo, old.Issue)
+	got, err = s.ResolveRun(ctx, "", old.Repo, old.Issue)
 	require.NoError(t, err)
 	require.Equal(t, old, got)
 	apply("up")
@@ -175,12 +175,12 @@ func TestResumedSnapshotAfterWatcherProgress(t *testing.T) {
 				fields.BlockReason = &reason
 			}
 			if status == "fixing" {
-				_, err = s.MarkPRWatcherFixing(resumed.Repo, resumed.Issue, fixtureInteger(23), fields)
+				_, err = s.MarkPRWatcherFixing(testRunID(t, s, resumed.Repo, resumed.Issue), fixtureInteger(23), fields)
 			} else {
-				_, err = s.UpdatePRFields(resumed.Repo, resumed.Issue, fields)
+				_, err = s.UpdatePRFields(testRunID(t, s, resumed.Repo, resumed.Issue), fields)
 			}
 			require.NoError(t, err)
-			progressed, err := s.GetLauncherRun(ctx, resumed.Repo, resumed.Issue)
+			progressed, err := s.ResolveRun(ctx, "", resumed.Repo, resumed.Issue)
 			require.NoError(t, err)
 			require.Equal(t, status, progressed.Status)
 			require.Equal(t, resumed.Generation(), progressed.Generation())
@@ -197,7 +197,7 @@ func TestResumedSnapshotAfterWatcherProgress(t *testing.T) {
 			require.Equal(t, "resumed body", body)
 			require.NoError(t, s.conn.QueryRow(ctx, `SELECT body FROM issue_snapshots WHERE run_generation=$1`, original.Generation()).Scan(&body))
 			require.Equal(t, "original body", body)
-			after, err := s.GetLauncherRun(ctx, resumed.Repo, resumed.Issue)
+			after, err := s.ResolveRun(ctx, "", resumed.Repo, resumed.Issue)
 			require.NoError(t, err)
 			require.Equal(t, progressed, after, "capturing evidence must preserve watcher progress")
 
@@ -205,7 +205,7 @@ func TestResumedSnapshotAfterWatcherProgress(t *testing.T) {
 			// to cancel using the acquired claim. They cannot undo the watcher.
 			for _, reason := range []string{"issue_snapshot_read_failed", "issue_snapshot_write_failed", "workspace_preparation_failed"} {
 				require.NoError(t, s.CancelClaim(ctx, resumed, reason))
-				after, err := s.GetLauncherRun(ctx, resumed.Repo, resumed.Issue)
+				after, err := s.ResolveRun(ctx, "", resumed.Repo, resumed.Issue)
 				require.NoError(t, err)
 				require.Equal(t, progressed, after)
 			}

@@ -32,14 +32,14 @@ func (n Notifier) Comment(run *pyjson.Object) error {
 		reason = &text
 	}
 	repo := pyjson.Str(run.Get("repository_full_name"))
-	return n.CommentBlocked(repo, integer(run.Get("github_issue_number")), reason)
+	return n.CommentBlocked(repo, integer(run.Get("github_issue_number")), pyjson.Str(run.Get("run_id")), reason)
 }
 
-func (n Notifier) CommentBlocked(repo string, issue int, reason *string) error {
+func (n Notifier) CommentBlocked(repo string, issue int, runID string, reason *string) error {
 	if reason == nil {
 		return &reviewprotocol.Error{Class: "TypeError", Message: "blocked comment reason must be a string"}
 	}
-	r := n.GH([]string{"issue", "comment", fmt.Sprint(issue), "--repo", repo, "--body", BlockedCommentBody(*reason, repo, issue)})
+	r := n.GH([]string{"issue", "comment", fmt.Sprint(issue), "--repo", repo, "--body", BlockedCommentBody(*reason, runID)})
 	if err := DecodeGH(r); err != nil {
 		return err
 	}

@@ -27,7 +27,7 @@ func (n *LiveNotifier) Ready(row *store.WatcherRun, entryCount *big.Int, optiona
 	if row.Metadata.ReadyMarker.Matches(*payload) {
 		return false, nil
 	}
-	recorded, err := n.Store.RunEventRecorded(repo, issueNumber, "slack_ready_to_merge_notified", payload)
+	recorded, err := n.Store.RunEventRecorded(row.RunID, "slack_ready_to_merge_notified", payload)
 	if err != nil {
 		return false, err
 	}
@@ -73,7 +73,7 @@ func (n *LiveNotifier) Ready(row *store.WatcherRun, entryCount *big.Int, optiona
 		return false, nil
 	}
 	err = safeNotify(func() error {
-		_, err := n.Store.RecordRunNotification(repo, issueNumber, "slack_ready_to_merge_notified", payload)
+		_, err := n.Store.RecordRunNotification(row.RunID, "slack_ready_to_merge_notified", payload)
 		return err
 	})
 	if err != nil {

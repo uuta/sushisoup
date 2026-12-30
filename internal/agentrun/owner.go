@@ -124,7 +124,7 @@ func provision(o options, dir string, d Dependencies, errout io.Writer, fail fun
 }
 func markPR(db Store, o options, issue, pr int, d Dependencies, errout io.Writer, fail func(error) int) int {
 	v := o.values
-	current, e := db.ReadPMRun(v["repo"], issue)
+	current, e := db.ReadPMRun(v["run"])
 	if e != nil {
 		return fail(e)
 	}
@@ -144,7 +144,7 @@ func markPR(db Store, o options, issue, pr int, d Dependencies, errout io.Writer
 			if e != nil || !info.IsDir() {
 				return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "--worktree is not a directory: "+pathutil.Pathlib(tree))
 			}
-			durable, e := db.CommandCurrentResult(v["repo"], issue)
+			durable, e := db.CommandCurrentResult(v["run"])
 			if e != nil {
 				return e
 			}
@@ -164,7 +164,7 @@ func markPR(db Store, o options, issue, pr int, d Dependencies, errout io.Writer
 					return gittext.MeasureRepairGrowth(context.Background(), d.Git, d.Environment, tree, first, head, locations)
 				})
 			}
-			applied, e := db.ApplyCurrentResult(v["repo"], issue, durable.ExecutionID, head, nil, measure...)
+			applied, e := db.ApplyCurrentResult(v["run"], durable.ExecutionID, head, nil, measure...)
 			if e != nil {
 				return e
 			}
@@ -197,7 +197,7 @@ func markPR(db Store, o options, issue, pr int, d Dependencies, errout io.Writer
 			fmt.Fprintln(errout, "pre-PR gate satisfied: DB-authoritative review status 'clean'")
 		}
 	}
-	run, e := db.CommandMarkPROpen(v["repo"], issue, pr, expected, verify...)
+	run, e := db.CommandMarkPROpen(v["run"], pr, expected, verify...)
 	if e != nil {
 		return fail(e)
 	}
@@ -206,7 +206,7 @@ func markPR(db Store, o options, issue, pr int, d Dependencies, errout io.Writer
 }
 func classifyCI(db Store, o options, issue int, d Dependencies, errout io.Writer, usage, fail func(error) int) int {
 	v := o.values
-	rows, e := db.ReadCIFailures(v["repo"], issue)
+	rows, e := db.ReadCIFailures(v["run"])
 	if e != nil {
 		return fail(e)
 	}
@@ -258,7 +258,7 @@ func classifyCI(db Store, o options, issue int, d Dependencies, errout io.Writer
 	} else if head != record.HeadSHA {
 		return usage(fmt.Errorf("failure belongs to superseded head %s; current head is %s. Classify it obsolete instead", record.HeadSHA, head))
 	}
-	updated, e := db.CommandClassifyCI(v["repo"], issue, v["failure-key"], v["classification"], v["summary"], o.refs, v["user-action"])
+	updated, e := db.CommandClassifyCI(v["run"], v["failure-key"], v["classification"], v["summary"], o.refs, v["user-action"])
 	if e != nil {
 		if reviewprotocol.IsClass(e, reviewprotocol.ClassRuntimeError, reviewprotocol.ClassValueError) {
 			return usage(e)

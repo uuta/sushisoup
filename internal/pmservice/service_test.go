@@ -163,8 +163,8 @@ func TestFailureRetryDispatch(t *testing.T) {
 			}
 			db.EXPECT().PMExpire().Return(nil).Once()
 			db.EXPECT().PMRuns().Return(fixtureRows[store.PMRun](t, []*pyjson.Object{run}), nil).Once()
-			db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, run), nil).Once()
-			db.EXPECT().PMFailures("o/r", 1).Return(fixtureRows[store.PMStep](t, []*pyjson.Object{failure, pyjson.O("step_execution_id", "never")}), nil).Once()
+			db.EXPECT().ReadPMRun(fixtureRunID(1)).Return(fixtureRow[store.PMRun](t, run), nil).Once()
+			db.EXPECT().PMFailures(fixtureRunID(1)).Return(fixtureRows[store.PMStep](t, []*pyjson.Object{failure, pyjson.O("step_execution_id", "never")}), nil).Once()
 			db.EXPECT().PMRetryBeforeStart(passID).Return(tc.handled, tc.retryErr).Once()
 			if !tc.handled && tc.retryErr == nil {
 				db.EXPECT().PMBlock(passID, mock.MatchedBy(func(reason string) bool {

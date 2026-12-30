@@ -292,13 +292,6 @@ func ReconcileMerges(db Store, repos map[string]config.Repository, observer Merg
 			continue
 		}
 		completed = append(completed, row)
-		cleaned := false
-		e = safeNotify(func() error { var err error; cleaned, err = notifier.Done(run); return err })
-		if e != nil {
-			fmt.Fprintf(stderr, "WARN: merged issue cleanup failed for %s: %s\n", label, watcherrors.Class(e))
-		} else if !cleaned {
-			fmt.Fprintf(stderr, "WARN: merged issue cleanup incomplete for %s\n", label)
-		}
 	}
 	for repo, runs := range eligible {
 		numbers := make([]int, 0, len(runs))

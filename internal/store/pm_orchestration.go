@@ -35,7 +35,7 @@ func (s *Store) PMRecordTerminal(run *PMRun, id string, identity *herdr.SessionI
 	if err != nil {
 		return nil, err
 	}
-	err = s.finiteLocked(run.Repository, run.Issue, func(tx *ReviewTx, current *pyjson.Object) error {
+	err = s.finiteLocked(run.RunID, func(tx *ReviewTx, current *pyjson.Object) error {
 		generation := run.Metadata.Generation
 		if reviewObject(current.Get("metadata")).Get("orchestration_generation") != generation {
 			return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "Engineer terminal generation changed")
@@ -103,12 +103,12 @@ func (s *Store) PMRecordTerminal(run *PMRun, id string, identity *herdr.SessionI
 	})
 	return
 }
-func (s *Store) PMFinishTriage(repo string, issue int, stepID, kind string, document json.RawMessage) error {
+func (s *Store) PMFinishTriage(runID string, stepID, kind string, document json.RawMessage) error {
 	input, err := protocolObject(document)
 	if err != nil {
 		return err
 	}
-	return s.finiteLocked(repo, issue, func(tx *ReviewTx, run *pyjson.Object) error {
+	return s.finiteLocked(runID, func(tx *ReviewTx, run *pyjson.Object) error {
 		parent, e := reviewOne(tx.tx, pmFinishTriageEffect1SQL, stepID)
 		if e != nil {
 			return e
@@ -224,7 +224,7 @@ func (tx *ReviewTx) PMEnqueueReviewTriage(run *PMRun, id string, raw json.RawMes
 	_, e = tx.insertFiniteStep(run.RunID, meta.Generation, step, "triage", key, input, hash, time.Now().UTC().Add(900*time.Second), id, nil)
 	return e
 }
-func (s *Store) PMFinishSelection(repo string, issue int, job *PMStep, observation *EngineerSessionObservation) error {
+func (s *Store) PMFinishSelection(runID string, job *PMStep, observation *EngineerSessionObservation) error {
 	input, err := protocolObject(job.Input)
 	if err != nil {
 		return err
@@ -240,7 +240,7 @@ func (s *Store) PMFinishSelection(repo string, issue int, job *PMStep, observati
 	if result.Get("action") != "select_review" {
 		return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "review selection did not choose a workflow")
 	}
-	return s.finiteLocked(repo, issue, func(tx *ReviewTx, run *pyjson.Object) error {
+	return s.finiteLocked(runID, func(tx *ReviewTx, run *pyjson.Object) error {
 		step, e := reviewOne(tx.tx, pmFinishReviewSelectionEffect1SQL, job.ID)
 		if e != nil {
 			return e

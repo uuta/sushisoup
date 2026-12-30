@@ -17,7 +17,7 @@ import (
 // A strict decode failure reaches the watcher-level "raised" WARN after the
 // durable transition; Slack delivery belongs to workflow monitor.
 func TestLiveNotificationDecodeFailure(t *testing.T) {
-	for _, kind := range []string{"comment", "view", "close"} {
+	for _, kind := range []string{"comment"} {
 		t.Run(kind, func(t *testing.T) {
 			fakeNotifierGH(t)
 			t.Setenv("TEST_GH_BAD", kind)
@@ -32,28 +32,14 @@ func TestLiveNotificationDecodeFailure(t *testing.T) {
 				return ""
 			}}}
 			r := reconcileReality()
-			what := "done GitHub cleanup raised"
-			if kind == "comment" {
-				row.Set("status", "blocked")
-				db.EXPECT().MarkBlocked("o/r", 12, "why", mock.Anything, []string{"pr_watching"}).Return(fixtureAs[store.WatcherRun](row), nil).Once()
-				what = "blocked GitHub notification raised"
-			} else {
-				row.Set("status", "done")
-				r.Merged = true
-				db.EXPECT().MarkDone("o/r", 12, mock.Anything, []string{"pr_watching"}).Return(fixtureAs[store.WatcherRun](row), nil).Once()
-			}
-			s := newReconcileState(fixtureAs[store.WatcherRun](run), r, db, nil, n, &buf)
-			var got any
-			var err error
-			if kind == "comment" {
-				got, err = s.blocked("why", s.metadata)
-			} else {
-				got, _, err = s.merged()
-			}
+			row.Set("status", "blocked")
+			db.EXPECT().MarkBlocked(fixtureRunID(12), "why", mock.Anything, []string{"pr_watching"}).Return(fixtureAs[store.WatcherRun](row), nil).Once()
+			state := newReconcileState(fixtureAs[store.WatcherRun](run), r, db, nil, n, &buf)
+			got, err := state.blocked("why", state.metadata)
 			require.NoError(t, err)
 			requireFixture(t, row, got)
 			require.False(t, slackObserved)
-			require.Equal(t, "WARN: "+what+" for o/r#12: UnicodeDecodeError: output is not valid UTF-8\n", buf.String())
+			require.Equal(t, "WARN: blocked GitHub notification raised for o/r#12: UnicodeDecodeError: output is not valid UTF-8\n", buf.String())
 		})
 	}
 }
@@ -92,58 +78,6 @@ func notifierArgv(t *testing.T, path string) [][]string {
 	return out
 }
 
-// app.done.cleanup_issue_done: exact argv and all best-effort outcomes.
-func TestLiveDone(t *testing.T) {
-	for _, tc := range []struct {
-		name, view, code, writeCode, bad, warn string
-		closed, ok, err                        bool
-	}{
-		{name: "open", view: `{"state":"OPEN","labels":[]}`, ok: true},
-		{name: "closed", view: `{"state":"CLOSED","labels":[{"name":"status:in-progress"}]}`, closed: true, ok: true},
-		{name: "lowercase_closed", view: `{"state":"closed"}`, closed: true, ok: true},
-		{name: "unknown", view: `{"state":"UNRECOGNIZED"}`, ok: true},
-		{name: "read_failed", code: "1", ok: true, warn: "WARN: done cleanup could not read o/r#12: failure\n      Attempting label removal and close anyway.\n"},
-		{name: "malformed", view: `oops`, ok: true, warn: "WARN: done cleanup got unparseable issue JSON for o/r#12: "},
-		{name: "null", view: `null`, ok: true, warn: "WARN: done cleanup got NoneType instead of an issue object for o/r#12\n"},
-		{name: "array", view: `[]`, ok: true, warn: "WARN: done cleanup got list instead of an issue object for o/r#12\n"},
-		{name: "close_failed", view: `{}`, writeCode: "1", warn: "WARN: done issue close failed for o/r#12: failure\n      Apply it manually: gh issue close 12 --repo o/r\n"},
-		{name: "bad_view_bytes", bad: "view", err: true},
-		{name: "bad_close_bytes", view: `{}`, bad: "close", err: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			log := fakeNotifierGH(t)
-			t.Setenv("TEST_GH_VIEW", tc.view)
-			if tc.code != "" {
-				t.Setenv("TEST_GH_VIEW_CODE", tc.code)
-			}
-			if tc.writeCode != "" {
-				t.Setenv("TEST_GH_WRITE_CODE", tc.writeCode)
-			}
-			t.Setenv("TEST_GH_BAD", tc.bad)
-			t.Setenv("TEST_GH_STDERR", " failure\n")
-			var buf bytes.Buffer
-			n := &LiveNotifier{Notifications: runnotify.Notifier{Err: &buf}}
-			ok, e := n.Done(fixtureAs[store.WatcherRun](reconcileRun()))
-			require.Equal(t, tc.ok, ok)
-			if tc.err {
-				require.Equal(t, "UnicodeDecodeError", watcherrors.Class(e))
-			} else {
-				require.NoError(t, e)
-			}
-			if tc.name == "malformed" {
-				require.True(t, strings.HasPrefix(buf.String(), tc.warn))
-			} else {
-				require.Equal(t, tc.warn, buf.String())
-			}
-			calls := [][]string{{"issue", "view", "12", "--repo", "o/r", "--json", "state,labels"}}
-			if !tc.closed && tc.bad != "view" {
-				calls = append(calls, []string{"issue", "close", "12", "--repo", "o/r"})
-			}
-			require.Equal(t, calls, notifierArgv(t, log))
-		})
-	}
-}
-
 // app.blocked.post_blocked_comment: the callers reason replaces only the copy.
 func TestLiveComment(t *testing.T) {
 	for _, outcome := range []string{"success", "failure", "bad_bytes"} {
@@ -172,7 +106,7 @@ func TestLiveComment(t *testing.T) {
 			} else {
 				require.Empty(t, buf.String())
 			}
-			require.Equal(t, [][]string{{"issue", "comment", "12", "--repo", "o/r", "--body", runnotify.BlockedCommentBody("caller reason", "o/r", 12)}}, notifierArgv(t, log))
+			require.Equal(t, [][]string{{"issue", "comment", "12", "--repo", "o/r", "--body", runnotify.BlockedCommentBody("caller reason", fixtureRunID(12))}}, notifierArgv(t, log))
 		})
 	}
 }

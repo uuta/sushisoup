@@ -8,14 +8,30 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
 	"github.com/uuta/sushisoup/internal/runtimeenv"
 )
 
-func Command(args []string, load runtimeenv.Loader, out, errout io.Writer) int {
-	child := runtimeenv.Configure(load, errout, runtimeenv.Environment.Child)
-	return (&Runner{}).command(args, out, errout, child)
+type RunIdentity struct {
+	Repo, Branch string
+	Issue        int
+}
+
+func Command(args []string, load runtimeenv.Loader, out, errout io.Writer, resolve ...func(runtimeenv.Environment, string) (RunIdentity, error)) int {
+	var env runtimeenv.Environment
+	child := runtimeenv.Configure(load, errout, func(loaded runtimeenv.Environment) []string {
+		env = loaded
+		return env.Child()
+	})
+	w := &Runner{resolveRun: func(id string) (RunIdentity, error) {
+		if len(resolve) == 0 {
+			return RunIdentity{}, fmt.Errorf("run selector unavailable")
+		}
+		return resolve[0](env, id)
+	}}
+	return w.command(args, out, errout, child)
 }
 func (w *Runner) command(args []string, out, errout io.Writer, setup ...func() ([]string, bool)) int {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
@@ -33,7 +49,8 @@ func (w *Runner) command(args []string, out, errout io.Writer, setup ...func() (
 	branch := fs.String("branch", "", "expected feature branch")
 	managed := fs.String("default-branch", "", "managed checkout branch")
 	remote := fs.String("remote", "origin", "remote name")
-	var base string
+	var base, runID string
+	fs.StringVar(&runID, "run", "", "assigned run ID")
 	if command != "abort" {
 		fs.StringVar(&base, "base", "", "PR base branch")
 	}
@@ -70,6 +87,21 @@ func (w *Runner) command(args []string, out, errout io.Writer, setup ...func() (
 			return 1
 		}
 	}
+	var selected RunIdentity
+	if runID != "" {
+		var err error
+		selected, err = w.resolveRun(runID)
+		if err != nil {
+			fmt.Fprintln(errout, err)
+			return 1
+		}
+		if (*branch != "" && selected.Branch != *branch) || *remote != "origin" {
+			fmt.Fprintln(errout, "base recovery must use the run's stored feature branch and origin")
+			return 1
+		}
+		*branch = selected.Branch
+	}
+
 	var payload *pyjson.Object
 	var e error
 	decision := false
@@ -92,7 +124,20 @@ func (w *Runner) command(args []string, out, errout io.Writer, setup ...func() (
 		payload = pyjson.O("command", "abort", "status", "aborted")
 	case "push":
 		var b string
-		b, e = w.Push(*wt, base, *branch, *managed, *remote)
+		var checks []func(string) error
+		if runID != "" {
+			checks = append(checks, func(head string) error {
+				destination, err := w.ok(*wt, "resolving the push destination", "remote", "get-url", "--push", "--all", *remote)
+				if err != nil {
+					return err
+				}
+				if strings.Contains(destination, "\n") || gh.RemoteRepository(destination) != selected.Repo {
+					return baseError("push destination does not match the assigned GitHub repository")
+				}
+				return w.CheckIssueCommits(*wt, base, *remote, head, selected.Repo, selected.Issue)
+			})
+		}
+		b, e = w.Push(*wt, base, *branch, *managed, *remote, checks...)
 		payload = pyjson.O("branch", b, "command", "push", "status", "pushed")
 	}
 	if e != nil {

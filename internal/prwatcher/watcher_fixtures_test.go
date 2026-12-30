@@ -2,6 +2,7 @@ package prwatcher
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -23,6 +24,9 @@ func fixtureAs[T any](value *pyjson.Object) *T {
 	var result T
 	if err := json.Unmarshal(raw, &result); err != nil {
 		panic(err)
+	}
+	if run, ok := any(&result).(*store.WatcherRun); ok && run.RunID == "" {
+		run.RunID = fixtureRunID(run.Issue)
 	}
 	return &result
 }
@@ -109,13 +113,9 @@ func fixtureMatch[T any](expected any) any {
 		if _, ok := any(actual).(store.WatcherEvent); ok {
 			return fixtureEqual(actual, row)
 		}
-		raw, err := pyjson.EncodeEvidence(row, pyjson.Unicode)
-		if err != nil {
-			panic(err)
-		}
-		var typed T
-		if err := json.Unmarshal(raw, &typed); err != nil {
-			panic(err)
+		typed := *fixtureAs[T](row)
+		if run, ok := any(typed).(*store.WatcherRun); ok && run.RunID == "" {
+			run.RunID = fixtureRunID(run.Issue)
 		}
 		return fixtureEqual(actual, typed)
 	})
@@ -153,3 +153,5 @@ func mergeObjects(a, b *pyjson.Object) *pyjson.Object {
 	}
 	return out
 }
+
+func fixtureRunID(issue int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", issue) }

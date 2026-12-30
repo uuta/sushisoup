@@ -32,8 +32,8 @@ func endFixture(t *testing.T) *ciTest {
 }
 func endRows(f *ciTest, before, after []*pyjson.Object) {
 	f.binding()
-	f.db.EXPECT().ListReviewComments("o/r", 12).Return(fixtureRows[store.ReviewComment](before), nil).Once()
-	f.db.EXPECT().ListReviewComments("o/r", 12).Return(fixtureRows[store.ReviewComment](after), nil).Once()
+	f.db.EXPECT().ListReviewComments(fixtureRunID(12)).Return(fixtureRows[store.ReviewComment](before), nil).Once()
+	f.db.EXPECT().ListReviewComments(fixtureRunID(12)).Return(fixtureRows[store.ReviewComment](after), nil).Once()
 }
 func endRun(t *testing.T, f *ciTest, want *pyjson.Object) {
 	t.Helper()
@@ -57,7 +57,7 @@ func endReady(f *ciTest, check func(*pyjson.Object), optional int) *pyjson.Objec
 // ready_to_merge requires one.
 func endVerifiedBase(f *ciTest) {
 	f.s.reality.BaseBranch = "main"
-	f.db.EXPECT().ForeignCommitCheck("o/r", 12, 45, f.s.reality.HeadSHA, "main").Return(fixtureAs[store.ForeignCommitObservation](cleanBaseCheck()), "", nil).Once()
+	f.db.EXPECT().ForeignCommitCheck(fixtureRunID(12), 45, f.s.reality.HeadSHA, "main").Return(fixtureAs[store.ForeignCommitObservation](cleanBaseCheck()), "", nil).Once()
 }
 func endComment(t *testing.T, c ReviewComment, verdict, resolution string) *pyjson.Object {
 	t.Helper()
@@ -72,7 +72,7 @@ func endComment(t *testing.T, c ReviewComment, verdict, resolution string) *pyjs
 func endUpsert(f *ciTest, c ReviewComment, verdict string, row *pyjson.Object) {
 	id, err := c.GitHubCommentID()
 	require.NoError(f.t, err)
-	f.db.EXPECT().UpsertReviewComment("o/r", 12, store.ReviewCommentFields{
+	f.db.EXPECT().UpsertReviewComment(fixtureRunID(12), store.ReviewCommentFields{
 		GithubCommentID: id, BodyHash: firstRunes(c.BodyHash(), 12), PRNumber: 45, Source: DBSource(c.Source), WatcherVerdict: verdict,
 		OriginalBody: nullableReviewText(c.Body), OriginalPath: jsonString(c.Path), OriginalLine: reviewLine(c.Line), OriginalCommitSHA: nullableReviewText(c.CommitSHA), OriginalCreatedAt: nullableReviewText(c.CreatedAt),
 	}).Return(fixtureAs[store.ReviewComment](row), nil).Once()
@@ -131,11 +131,11 @@ func TestReconcilePassiveEndToEnd(t *testing.T) {
 				want = fixtureJSON(f.s.run).Copy()
 				want.Set("status", "blocked")
 				want.Set("block_reason", "concurrent validation threshold reached")
-				f.db.EXPECT().UpdatePRFields("o/r", 12, mock.Anything).Run(func(_ string, _ int, v store.PRFields) {
+				f.db.EXPECT().UpdatePRFields(fixtureRunID(12), mock.Anything).Run(func(_ string, v store.PRFields) {
 					check(fixtureJSON(v.Metadata))
 					require.Equal(t, []string{"pr_watching"}, v.AllowedFromStatuses)
 				}).Return(nil, runtimeError("stale")).Once()
-				f.db.EXPECT().WatcherRun("o/r", 12).Return(fixtureAs[store.WatcherRun](want), nil).Once()
+				f.db.EXPECT().WatcherRun(fixtureRunID(12)).Return(fixtureAs[store.WatcherRun](want), nil).Once()
 			} else if status == "ready_to_merge" {
 				want = endReady(f, check, 0)
 			} else {
@@ -287,7 +287,7 @@ func endDelivery(t *testing.T, f *ciTest, kind string, keys []string, evidence *
 	t.Helper()
 	claimed := fixtureJSON(f.s.current).Copy()
 	claimed.Set("status", "fixing")
-	claim := f.db.EXPECT().MarkPRWatcherFixing("o/r", 12, big.NewInt(45), mock.Anything).RunAndReturn(func(_ string, _ int, _ *big.Int, v store.PRFields) (*store.WatcherRun, error) {
+	claim := f.db.EXPECT().MarkPRWatcherFixing(fixtureRunID(12), big.NewInt(45), mock.Anything).RunAndReturn(func(_ string, _ *big.Int, v store.PRFields) (*store.WatcherRun, error) {
 		require.Equal(t, kind == "review_fix", v.IncrementFixRounds)
 		endAssertReceipt(t, f, fixtureJSON(v.Metadata).Get(deliveryKey), kind, "pending", keys, judgmentIDs...)
 		for _, field := range fixtureJSON(f.s.current).Fields {
@@ -311,7 +311,7 @@ func endDelivery(t *testing.T, f *ciTest, kind string, keys []string, evidence *
 	}).Return(fixtureDelivery(evidence), deliveryErr).Once().NotBefore(claim)
 	if deliveryErr == nil && kind == "review_validation" {
 		for _, key := range keys {
-			f.db.EXPECT().MarkReviewCommentHandedOff("o/r", 12, key).Return(fixtureAs[store.ReviewComment](pyjson.O("handed_off_at", "handed")), nil).Once().NotBefore(send)
+			f.db.EXPECT().MarkReviewCommentHandedOff(fixtureRunID(12), key).Return(fixtureAs[store.ReviewComment](pyjson.O("handed_off_at", "handed")), nil).Once().NotBefore(send)
 		}
 	}
 }
@@ -605,12 +605,12 @@ func TestReconcileHandoffSafetyEndToEnd(t *testing.T) {
 				if ci != nil {
 					f.records(ci)
 					if kind == "ci_classification" {
-						f.db.EXPECT().RecordRequiredCheckHandoffAttempt("o/r", 12, keys[0], false).Return(fixtureAs[store.CIFailure](pyjson.O("handoff_attempts", 1)), nil).Once()
+						f.db.EXPECT().RecordRequiredCheckHandoffAttempt(fixtureRunID(12), keys[0], false).Return(fixtureAs[store.CIFailure](pyjson.O("handoff_attempts", 1)), nil).Once()
 					}
 					if kind == "ci_fix" {
 						spent := fixtureJSON(f.s.current).Copy()
 						spent.Set("ci_fix_attempts", 1)
-						f.db.EXPECT().BeginCIRemediation("o/r", 12, keys, "fix", 2).Return(fixtureAs[store.WatcherRun](spent), nil).Once()
+						f.db.EXPECT().BeginCIRemediation(fixtureRunID(12), keys, "fix", 2).Return(fixtureAs[store.WatcherRun](spent), nil).Once()
 					}
 				}
 				if outcome == "claim_refused" {
@@ -623,8 +623,8 @@ func TestReconcileHandoffSafetyEndToEnd(t *testing.T) {
 						durable.Set("ci_fix_attempts", 1)
 					}
 					durable.Set("metadata", pyjson.O(deliveryKey, pyjson.O("state", "uncertain", "kind", kind)))
-					f.db.EXPECT().MarkPRWatcherFixing("o/r", 12, big.NewInt(45), mock.Anything).Return(nil, runtimeError("claim refused")).Once()
-					f.db.EXPECT().WatcherRun("o/r", 12).Return(fixtureAs[store.WatcherRun](durable), nil).Once()
+					f.db.EXPECT().MarkPRWatcherFixing(fixtureRunID(12), big.NewInt(45), mock.Anything).Return(nil, runtimeError("claim refused")).Once()
+					f.db.EXPECT().WatcherRun(fixtureRunID(12)).Return(fixtureAs[store.WatcherRun](durable), nil).Once()
 					endRun(t, f, durable)
 					return
 				}
@@ -642,7 +642,7 @@ func TestReconcileHandoffSafetyEndToEnd(t *testing.T) {
 				}
 				endDelivery(t, f, kind, keys, evidence, sendErr)
 				if sendErr == nil && kind == "ci_classification" {
-					f.db.EXPECT().RecordRequiredCheckHandoffAttempt("o/r", 12, keys[0], true).Return(fixtureAs[store.CIFailure](ci), nil).Once()
+					f.db.EXPECT().RecordRequiredCheckHandoffAttempt(fixtureRunID(12), keys[0], true).Return(fixtureAs[store.CIFailure](ci), nil).Once()
 				}
 				var want *pyjson.Object
 				check := func(md *pyjson.Object) {
@@ -738,8 +738,8 @@ func TestReconcileHandoffSafetyEndToEnd(t *testing.T) {
 					f.s.reality.Merged = true
 					done := merged.Copy()
 					done.Set("status", "done")
-					write := f.db.EXPECT().MarkDone("o/r", 12, mock.Anything, []string{"pr_open"}).Return(fixtureAs[store.WatcherRun](done), nil).Once()
-					f.n.EXPECT().Done(fixtureMatch[*store.WatcherRun](merged)).Return(true, nil).Once().NotBefore(write)
+					f.db.EXPECT().MarkDone(fixtureRunID(12), mock.Anything, []string{"pr_open"}).Return(fixtureAs[store.WatcherRun](done), nil).Once()
+
 					endRun(t, f, done)
 				}
 			})
@@ -812,7 +812,7 @@ func TestReadyToMergeNotifyEndToEnd(t *testing.T) {
 			posts := 0
 			durable := f.s.run
 			var notificationEvents []*pyjson.Object
-			f.db.EXPECT().RunEventRecorded("o/r", 12, "slack_ready_to_merge_notified", mock.Anything).RunAndReturn(func(_ string, _ int, _ string, payloadTyped store.WatcherEvent) (bool, error) {
+			f.db.EXPECT().RunEventRecorded(fixtureRunID(12), "slack_ready_to_merge_notified", mock.Anything).RunAndReturn(func(_ string, _ string, payloadTyped store.WatcherEvent) (bool, error) {
 				payload := fixtureJSON(payloadTyped)
 				for _, event := range notificationEvents {
 					if pyjson.Equal(event, payload) {
@@ -860,7 +860,7 @@ func TestReadyToMergeNotifyEndToEnd(t *testing.T) {
 				originalRun := call.RunFn
 				call.RunFn = func(args mock.Arguments) {
 					originalRun(args)
-					fields := args.Get(2).(store.PRFields)
+					fields := args.Get(1).(store.PRFields)
 					require.Equal(t, "ready_to_merge", *fields.Status)
 					require.Equal(t, []string{pyjson.Str(run.Get("status"))}, fields.AllowedFromStatuses)
 					require.True(t, pyjson.Equal(objectOrEmpty(fixtureJSON(fields.Metadata).Get("pr_watcher")).Get("ready_to_merge_entry_count"), entry))
@@ -869,7 +869,7 @@ func TestReadyToMergeNotifyEndToEnd(t *testing.T) {
 				}
 				expectPost := mode != "webhook_unset" && (pass == 0 || mode == "reentry" || mode == "closed_reopened" || mode == "slack_failure")
 				if expectPost && mode != "slack_failure" {
-					f.db.EXPECT().RecordRunNotification("o/r", 12, "slack_ready_to_merge_notified", mock.Anything).Run(func(_ string, _ int, _ string, mdTyped store.WatcherEvent) {
+					f.db.EXPECT().RecordRunNotification(fixtureRunID(12), "slack_ready_to_merge_notified", mock.Anything).Run(func(_ string, _ string, mdTyped store.WatcherEvent) {
 						md := fixtureJSON(mdTyped)
 						require.Equal(t, pass+1, posts)
 						require.True(t, pyjson.Equal(pyjson.O("pr_number", 45, "entry_count", entry), md))
@@ -914,7 +914,7 @@ func endTransition(f *ciTest, status string, check func(*pyjson.Object)) *pyjson
 	run := call.RunFn
 	call.RunFn = func(args mock.Arguments) {
 		if len(args) == 3 {
-			require.Equal(f.t, 45, *args.Get(2).(store.PRFields).PRNumber)
+			require.Equal(f.t, 45, *args.Get(1).(store.PRFields).PRNumber)
 		}
 		for _, field := range fixtureJSON(f.s.current).Fields {
 			row.Set(field.Key, field.Value)
@@ -959,13 +959,13 @@ func TestReconcileCISupersessionEndToEnd(t *testing.T) {
 			f.binding()
 			if kind == "ci_classification" {
 				f.records(record)
-				f.db.EXPECT().RecordRequiredCheckHandoffAttempt("o/r", 12, keys[0], false).Return(fixtureAs[store.CIFailure](pyjson.O("handoff_attempts", 1)), nil).Once()
+				f.db.EXPECT().RecordRequiredCheckHandoffAttempt(fixtureRunID(12), keys[0], false).Return(fixtureAs[store.CIFailure](pyjson.O("handoff_attempts", 1)), nil).Once()
 			} else {
 				keys = []string{}
 			}
 			endDelivery(t, f, kind, keys, nil, nil)
 			if kind == "ci_classification" {
-				f.db.EXPECT().RecordRequiredCheckHandoffAttempt("o/r", 12, keys[0], true).Return(fixtureAs[store.CIFailure](record), nil).Once()
+				f.db.EXPECT().RecordRequiredCheckHandoffAttempt(fixtureRunID(12), keys[0], true).Return(fixtureAs[store.CIFailure](record), nil).Once()
 			}
 			first := endTransition(f, "fixing", func(md *pyjson.Object) {
 				// Binding MUST have written red evidence before conflict/classification.
@@ -984,7 +984,7 @@ func TestReconcileCISupersessionEndToEnd(t *testing.T) {
 				f.records(record)
 				observation := &ActionsJobObservation{State: HeadAdvanced, Target: &ActionsJobRef{RunID: "10"}}
 				f.v.EXPECT().ValidateCIRetry(fixtureMatch[*store.WatcherRun](run), f.s.reality, check).Return(observation, nil).Once()
-				f.db.EXPECT().ClearCIRetryValidationUnavailable("o/r", 12, 45, f.s.reality.HeadSHA, "10").Return(fixtureAs[store.WatcherRun](run), nil).Once()
+				f.db.EXPECT().ClearCIRetryValidationUnavailable(fixtureRunID(12), 45, f.s.reality.HeadSHA, "10").Return(fixtureAs[store.WatcherRun](run), nil).Once()
 				deferred := endTransition(f, "pr_watching", func(md *pyjson.Object) { require.Equal(t, false, objectOrEmpty(md.Get("pr_watcher")).Get("ci_green")) })
 				endRun(t, f, deferred)
 				first = deferred
@@ -1003,9 +1003,9 @@ func TestReconcileCISupersessionEndToEnd(t *testing.T) {
 			// before the final transition and return its durable obsolete row.
 			record.Set("resolution_status", "obsolete")
 			record.Set("classification", "obsolete")
-			obsolete := f.db.EXPECT().MarkRequiredCheckFailuresObsolete("o/r", 12, 45, "newsha").Return(fixtureRows[store.CIFailure]([]*pyjson.Object{record}), nil).Once()
-			f.db.EXPECT().PruneCIRetryValidationUnavailable("o/r", 12, mock.Anything).Return(store.CIRetryMutation{Run: fixtureAs[store.WatcherRun](run), Applied: true}, nil).Once().NotBefore(obsolete)
-			f.db.EXPECT().ListReviewComments("o/r", 12).Return(nil, nil).Twice()
+			obsolete := f.db.EXPECT().MarkRequiredCheckFailuresObsolete(fixtureRunID(12), 45, "newsha").Return(fixtureRows[store.CIFailure]([]*pyjson.Object{record}), nil).Once()
+			f.db.EXPECT().PruneCIRetryValidationUnavailable(fixtureRunID(12), mock.Anything).Return(store.CIRetryMutation{Run: fixtureAs[store.WatcherRun](run), Applied: true}, nil).Once().NotBefore(obsolete)
+			f.db.EXPECT().ListReviewComments(fixtureRunID(12)).Return(nil, nil).Twice()
 			expected := endMetadata(f, 0, nil, 1)
 			if mode == "conflict_red" {
 				expected.Set(conflictMarkerKey, pyjson.O())
@@ -1088,8 +1088,8 @@ func TestReconcilePersistenceFailureEndToEnd(t *testing.T) {
 			pending.Set("status", "fixing")
 			pending.Set("metadata", pyjson.O(deliveryKey, pyjson.O("state", "pending", "kind", "review_validation")))
 			if mode == "pre_send" {
-				f.db.EXPECT().MarkPRWatcherFixing("o/r", 12, big.NewInt(45), mock.Anything).Return(nil, runtimeError("DB unavailable")).Once()
-				f.db.EXPECT().WatcherRun("o/r", 12).Return(f.s.run, nil).Once()
+				f.db.EXPECT().MarkPRWatcherFixing(fixtureRunID(12), big.NewInt(45), mock.Anything).Return(nil, runtimeError("DB unavailable")).Once()
+				f.db.EXPECT().WatcherRun(fixtureRunID(12)).Return(f.s.run, nil).Once()
 				_, err := f.s.reconcile()
 				require.EqualError(t, err, "DB unavailable")
 				return
@@ -1099,12 +1099,12 @@ func TestReconcilePersistenceFailureEndToEnd(t *testing.T) {
 				if mode == "stale_uncertain" {
 					objectOrEmpty(objectOrEmpty(pending.Get("metadata")).Get(deliveryKey)).Set("state", "uncertain")
 				}
-				f.db.EXPECT().MarkPRWatcherFixing("o/r", 12, big.NewInt(45), mock.Anything).Return(nil, runtimeError("receipt refuses claim")).Once()
-				f.db.EXPECT().WatcherRun("o/r", 12).Return(fixtureAs[store.WatcherRun](pending), nil).Once()
+				f.db.EXPECT().MarkPRWatcherFixing(fixtureRunID(12), big.NewInt(45), mock.Anything).Return(nil, runtimeError("receipt refuses claim")).Once()
+				f.db.EXPECT().WatcherRun(fixtureRunID(12)).Return(fixtureAs[store.WatcherRun](pending), nil).Once()
 				endRun(t, f, pending)
 				return
 			}
-			f.db.EXPECT().MarkPRWatcherFixing("o/r", 12, big.NewInt(45), mock.Anything).Return(fixtureAs[store.WatcherRun](pending), nil).Once()
+			f.db.EXPECT().MarkPRWatcherFixing(fixtureRunID(12), big.NewInt(45), mock.Anything).Return(fixtureAs[store.WatcherRun](pending), nil).Once()
 			if mode == "process_loss" {
 				// Goexit models loss of the caller without returning through
 				// dispatch's error handler, just as Python's SystemExit does.
@@ -1117,7 +1117,7 @@ func TestReconcilePersistenceFailureEndToEnd(t *testing.T) {
 				<-exited
 			} else {
 				f.h.EXPECT().ReviewValidation(fixtureMatch[*store.WatcherRun](pending), f.s.reality, []string{"key-777"}).Return(fixtureDelivery(pyjson.O("submit", "sent")), nil).Once()
-				f.db.EXPECT().MarkReviewCommentHandedOff("o/r", 12, "key-777").Return(nil, errors.New("DB unavailable")).Once()
+				f.db.EXPECT().MarkReviewCommentHandedOff(fixtureRunID(12), "key-777").Return(nil, errors.New("DB unavailable")).Once()
 				_, err := f.s.reconcile()
 				require.EqualError(t, err, "DB unavailable")
 			}
