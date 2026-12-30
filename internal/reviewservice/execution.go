@@ -412,9 +412,13 @@ func managerValidator(lenses *pyjson.Object, candidates []any, canonicalIDs map[
 			for i, value := range dispositions {
 				translated[i] = value
 				disposition, _ := value.(*pyjson.Object)
-				alias, ok := disposition.Get("candidate_id").(string)
-				if !ok {
+				rawID, present := disposition.Lookup("candidate_id")
+				if !present {
 					continue
+				}
+				alias, ok := rawID.(string)
+				if !ok {
+					return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "manager disposition candidate_id must be a short ID such as C1")
 				}
 				id, ok := canonicalIDs[alias]
 				if !ok {

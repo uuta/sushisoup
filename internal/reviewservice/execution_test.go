@@ -731,7 +731,8 @@ func TestReviewStopModel(t *testing.T) {
 }
 
 func TestManagerFormatRetry(t *testing.T) {
-	for _, scenario := range []string{"success", "decode-failure", "invalid-again", "deadline-too-close", "already-retried", "head-changed", "request-changed", "generation-changed"} {
+	malformedIDs := map[string]string{"numeric-candidate-id": "7", "null-candidate-id": "null"}
+	for _, scenario := range []string{"success", "numeric-candidate-id", "null-candidate-id", "decode-failure", "invalid-again", "deadline-too-close", "already-retried", "head-changed", "request-changed", "generation-changed"} {
 		t.Run(scenario, func(t *testing.T) {
 			w, db, model, job, _, dir := executionFixture(t)
 			if scenario == "deadline-too-close" {
@@ -749,7 +750,8 @@ func TestManagerFormatRetry(t *testing.T) {
 				db.EXPECT().ReviewRunSnapshot("o/r", 1).Return(&store.ReviewRunSnapshot{Status: "reviewing", Metadata: store.ReviewRunMetadata{ExecutionID: pointer("job"), Generation: int64(generation)}}, nil).Once()
 			}
 			attempt := job.AttemptCount
-			succeeds := scenario == "success" || scenario == "decode-failure"
+			rawID, malformed := malformedIDs[scenario]
+			succeeds := malformed || scenario == "success" || scenario == "decode-failure"
 			retries := succeeds || scenario == "invalid-again"
 			calls := []string{"requirements", "correctness", "security", "manager"}
 			if retries {
@@ -769,7 +771,17 @@ func TestManagerFormatRetry(t *testing.T) {
 			}
 			var first reviewprocess.Options
 			managerCalls := 0
-			const unknown = "manager dispositions contain an unknown candidate"
+			var invalidID any = "C9"
+			diagnostic := "manager dispositions contain an unknown candidate"
+			switch {
+			case malformed:
+				value, err := reviewprocess.DecodeJSON([]byte(rawID))
+				require.NoError(t, err)
+				invalidID = value
+				diagnostic = "manager disposition candidate_id must be a short ID such as C1"
+			case scenario == "decode-failure":
+				diagnostic = "invalid_final_result"
+			}
 			finding := pyjson.O("id", "f1", "title", "Defect", "description", "Broken", "location", "file:1", "severity", "high", "evidence", "Observed", "contract", "AC")
 			expectCalls(t, db, model, job, calls, func(name string, o reviewprocess.Options) (any, error) {
 				if name != "manager" && name != "manager-format-retry" {
@@ -789,17 +801,13 @@ func TestManagerFormatRetry(t *testing.T) {
 				})).Return(nil).Once()
 				o.OnUsage(reviewprocess.Usage{InputFresh: 40})
 				doc := executionDocument(true)
-				disposition := pyjson.O("candidate_id", "C9", "source_lenses", []any{"requirements"}, "disposition", "rejected", "reason", "Insufficient evidence", "result_finding_index", nil)
+				disposition := pyjson.O("candidate_id", invalidID, "source_lenses", []any{"requirements"}, "disposition", "rejected", "reason", "Insufficient evidence", "result_finding_index", nil)
 				doc.Set("dispositions", []any{disposition})
 				if managerCalls == 1 {
 					first = o
 					// Provider tips must not change the retry's prepared input.
 					require.NoError(t, os.WriteFile(filepath.Join(w.serviceCwd, "app/provider_tips/codex.txt"), []byte("changed tip"), 0600))
 				} else {
-					diagnostic := unknown
-					if scenario == "decode-failure" {
-						diagnostic = "invalid_final_result"
-					}
 					require.Equal(t, first.Prompt+"\nPrevious manager response failed validation: "+fmt.Sprintf("%q", diagnostic), o.Prompt)
 					require.Equal(t, first.Argv, o.Argv)
 					require.Equal(t, first.Deadline, o.Deadline)
@@ -821,7 +829,7 @@ func TestManagerFormatRetry(t *testing.T) {
 					disposition.Delete("candidate_id")
 					require.EqualError(t, o.Validate(doc), "invalid manager disposition shape")
 				case scenario != "decode-failure":
-					require.EqualError(t, o.Validate(doc), unknown)
+					require.EqualError(t, o.Validate(doc), diagnostic)
 				}
 				return nil, &reviewprotocol.Error{Class: "ReviewExecutionError", Code: "invalid_final_result", MustFixDetails: fmt.Sprintf("must-fix from call %d", managerCalls)}
 			})
