@@ -26,7 +26,7 @@ func prRow(head, branch string) string {
 	return `{"number":7,"head":{"repo":{"full_name":"o/r"},"user":{"login":"o"},"ref":"` + branch + `","sha":"` + head + `"},"base":{"ref":"main","repo":{"full_name":"o/r"}}}`
 }
 func TestPMPR(t *testing.T) {
-	for _, name := range []string{"create", "existing", "ambiguous", "mismatch", "discovery-nonzero", "discovery-malformed", "discovery-object-empty", "discovery-object-keys", "discovery-null-repo", "remote-nonzero", "remote-changed", "local-head-missing", "local-head-changed", "wrong-remote", "two-push-urls", "remote-default", "configured-default", "parent-branch", "branch-dash", "branch-plus", "detached", "moved-head", "push-bad-stderr", "create-nonzero", "create-timeout", "create-missing", "create-bad-stdout", "create-unverified", "percent-branch", "existing-bool-number", "existing-string-number", "ls-remote-nonzero", "ls-remote-malformed", "ls-remote-empty", "push-timeout", "local-dirty", "discovery-short-circuit", "discovery-bad-stderr", "remote-bad-stderr", "writer-record-refused", "after-create-mismatch", "residual", "residual-replay", "residual-hidden", "residual-fence", "residual-preview-error", "residual-remote-moved", "residual-nonzero", "residual-timeout", "residual-bad-url", "residual-missing"} {
+	for _, name := range []string{"create", "create-release", "existing", "ambiguous", "mismatch", "discovery-nonzero", "discovery-malformed", "discovery-object-empty", "discovery-object-keys", "discovery-null-repo", "remote-nonzero", "remote-changed", "local-head-missing", "local-head-changed", "wrong-remote", "two-push-urls", "remote-default", "configured-default", "parent-branch", "branch-dash", "branch-plus", "detached", "moved-head", "push-bad-stderr", "create-nonzero", "create-timeout", "create-missing", "create-bad-stdout", "create-unverified", "percent-branch", "existing-bool-number", "existing-string-number", "ls-remote-nonzero", "ls-remote-malformed", "ls-remote-empty", "push-timeout", "local-dirty", "discovery-short-circuit", "discovery-bad-stderr", "remote-bad-stderr", "writer-record-refused", "after-create-mismatch", "residual", "residual-replay", "residual-hidden", "residual-fence", "residual-preview-error", "residual-remote-moved", "residual-nonzero", "residual-timeout", "residual-bad-url", "residual-missing"} {
 		t.Run("pm-pr-"+name, func(t *testing.T) {
 			git, err := exec.LookPath("git")
 			require.NoError(t, err)
@@ -62,7 +62,11 @@ func TestPMPR(t *testing.T) {
 			run := passRun()
 			run.Set("status", "reviewing")
 			run.Set("branch_name", branch)
-			run.Set("parent_branch", "main")
+			parent := "main"
+			if name == "create-release" {
+				parent = "release"
+			}
+			run.Set("parent_branch", parent)
 			job := passJob("pr_preparation", "pending")
 			job.Set("source_review_execution_id", passID)
 			job.Set("input", pyjson.O("head_sha", head))
@@ -159,7 +163,7 @@ func TestPMPR(t *testing.T) {
 			}
 			discovery := gh.Result{Out: "[]"}
 			remote := gh.Result{Out: head + "\n"}
-			verified := gh.Result{Out: "[" + prRow(head, branch) + "]"}
+			verified := gh.Result{Out: "[" + strings.Replace(prRow(head, branch), `"base":{"ref":"main"`, `"base":{"ref":"`+parent+`"`, 1) + "]"}
 			code := ""
 			uncertain := false
 			gitCount := len(gitArgs)
@@ -476,7 +480,7 @@ Outcome: passed
 			writerArgs, readErr := os.ReadFile(filepath.Join(root, "writer-args"))
 			if writer {
 				require.NoError(t, readErr)
-				require.Equal(t, []string{"pr", "create", "--repo", writerRepo, "--base", "main", "--head", "o:" + branch, "--title", "Fixture PR 日本語", "--body", body}, strings.Split(strings.TrimSuffix(string(writerArgs), "\x00"), "\x00"))
+				require.Equal(t, []string{"pr", "create", "--repo", writerRepo, "--base", parent, "--head", "o:" + branch, "--title", "Fixture PR 日本語", "--body", body}, strings.Split(strings.TrimSuffix(string(writerArgs), "\x00"), "\x00"))
 			} else {
 				require.True(t, os.IsNotExist(readErr), "unexpected PR writer")
 			}

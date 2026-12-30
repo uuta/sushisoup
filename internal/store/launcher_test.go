@@ -71,7 +71,7 @@ func launcherExec(t *testing.T, s *Store, sql string, args ...any) {
 }
 func TestLauncherClaims(t *testing.T) {
 	ctx := context.Background()
-	for _, name := range []string{"launcher-first-claim", "launcher-ready-other-owner", "launcher-missing-backend", "launcher-legacy-normal", "launcher-reclaim-pr", "launcher-claim-race"} {
+	for _, name := range []string{"launcher-first-claim", "launcher-ready-other-owner", "launcher-missing-backend", "launcher-legacy-normal", "launcher-reclaim-pr", "launcher-reclaim-parent", "launcher-claim-race"} {
 		t.Run(name, func(t *testing.T) {
 			s, raw := testStore(t)
 			if name == "launcher-legacy-normal" {
@@ -80,7 +80,11 @@ func TestLauncherClaims(t *testing.T) {
 				require.Error(t, e)
 				return
 			}
-			r, err := s.AcquireClaim(ctx, launcherClaim(t, s, 1))
+			claim := launcherClaim(t, s, 1)
+			if name == "launcher-reclaim-parent" {
+				claim.Parent = "release"
+			}
+			r, err := s.AcquireClaim(ctx, claim)
 			require.NoError(t, err)
 			require.Equal(t, "finite_steps", r.Mode())
 			require.Equal(t, "noninteractive", r.Metadata["review_backend"])
@@ -135,6 +139,10 @@ func TestLauncherClaims(t *testing.T) {
 			require.Equal(t, true, got.Metadata["keep"])
 			require.Equal(t, true, got.Metadata["reclaimed"])
 			require.Equal(t, s.Identity.Runner, got.Runner)
+			if name == "launcher-reclaim-parent" {
+				require.Equal(t, "release", got.Parent)
+				require.Equal(t, "claimed", got.Status)
+			}
 			if name == "launcher-reclaim-pr" {
 				require.Equal(t, "pr_open", got.Status)
 				require.Equal(t, 23, *got.PR)

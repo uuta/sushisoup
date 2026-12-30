@@ -27,9 +27,7 @@ var acquireClaimSQL = `
                 )
             )
             ON CONFLICT (repository_full_name, github_issue_number) DO UPDATE
-            SET parent_branch = CASE WHEN agent_runs.pr_number IS NOT NULL
-                                     THEN agent_runs.parent_branch ELSE EXCLUDED.parent_branch END,
-                branch_name = CASE WHEN agent_runs.pr_number IS NOT NULL
+            SET branch_name = CASE WHEN agent_runs.pr_number IS NOT NULL
                                    THEN agent_runs.branch_name ELSE EXCLUDED.branch_name END,
                 ` + transitionAssignment("agent_runs.status", `CASE WHEN agent_runs.pr_number IS NOT NULL
                               THEN 'pr_open' ELSE 'claimed' END`) + `,

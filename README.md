@@ -121,6 +121,13 @@ If you already run the sushisoup launchd jobs, see [Switch from launchd to sushi
 
 Put the goal, requested changes, non-goals, acceptance criteria, and required verification in the **issue body**. Then add `status:ready`.
 
+To choose a different base for a new run, add one label such as `base:release/next`.
+The branch must exist on `origin`. With no `base:` label, the run uses the
+configured `default_branch`. The first claim fixes the base for the worktree and
+PR. If the launcher leaves a refusal comment, correct the labels and leave
+`status:ready` in place. See the [operator guide](docs/sushisoup.md#choosing-a-run-base)
+for existing feature branches and worktrees.
+
 The issue body is the work contract. Issue comments are not included in that contract. Edit the body to change requirements; do not rely on a comment to update an assignment already in progress.
 
 ### Draft issues from a goal

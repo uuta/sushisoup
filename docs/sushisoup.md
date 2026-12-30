@@ -66,6 +66,29 @@ must have disjoint target paths.
 The command writes no workflow database records and applies no labels.
 Adding `status:ready` manually after reviewing the contract is the authorization to run.
 
+## Choosing a run base
+
+For an issue's first run, apply a single `base:<branch>` label, for example
+`base:release/next`. The launcher uses the exact branch on `origin` to start
+`feat/<issue>`, target the PR, and resolve conflicts against that PR base.
+With no `base:` label, it uses `default_branch` in `repositories.yml`.
+The configured `default_branch` also locates the main checkout when
+`main_checkout_path` is absent and identifies the managed branch during
+conflict recovery.
+
+An invalid or missing branch, the issue's own feature branch, or multiple
+`base:` labels prevent a claim. A non-default base also requires the issue's
+worktree location and feature refs to be free of existing work, including
+feature branches on `origin` and cached remote-tracking refs. Existing work is
+preserved. The launcher comments once per `status:ready` event with the reason.
+Keep one valid label or remove all `base:` labels to use the default, and leave
+`status:ready` in place. If GitHub labels or Git refs cannot be read reliably,
+the launcher logs the failure and retries on a later cycle. Dry runs log
+refusals without posting comments.
+
+The first claim records the base. Resuming or reclaiming the run keeps that
+base and any existing work even if the labels have changed.
+
 ## Label projection
 
 Lifecycle projection is exactly one of `status:ready`, `status:in-progress`,
