@@ -63,7 +63,7 @@ func TestIssueSnapshotGenerations(t *testing.T) {
 			}
 			_, err = s.conn.Exec(ctx, `UPDATE agent_runs SET status='ready' WHERE run_id=$1`, r.ID)
 			require.NoError(t, err)
-			next, err := s.AcquireClaim(ctx, launcherClaim(t, s, 1))
+			next, err := reclaimLauncher(t, s, 1)
 			require.NoError(t, err)
 			require.NotEqual(t, r.Generation(), next.Generation())
 			require.NoError(t, s.RecordIssueSnapshot(ctx, next, original))
@@ -164,7 +164,7 @@ func TestResumedSnapshotAfterWatcherProgress(t *testing.T) {
 			require.NoError(t, s.RecordIssueSnapshot(ctx, original, issue))
 			_, err = s.conn.Exec(ctx, `UPDATE agent_runs SET status='ready',pr_number=23 WHERE run_id=$1`, original.ID)
 			require.NoError(t, err)
-			resumed, err := s.AcquireClaim(ctx, launcherClaim(t, s, 1))
+			resumed, err := reclaimLauncher(t, s, 1)
 			require.NoError(t, err)
 			require.Equal(t, "pr_open", resumed.Status)
 			require.NotEqual(t, original.Generation(), resumed.Generation())

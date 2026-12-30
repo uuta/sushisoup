@@ -95,7 +95,7 @@ func TestContractResetLauncherRepairHistory(t *testing.T) {
 	require.Equal(t, "ready", fixtureJSON(ready).Get("status"))
 	require.True(t, pyjson.Equal(0, fixtureJSON(ready).Get("pr_review_fix_rounds")))
 	// The next launcher cycle reclaims without any owner resume command.
-	reclaimed, err := s.AcquireClaim(ctx, launcherClaim(t, s, 1))
+	reclaimed, err := reclaimLauncher(t, s, 1)
 	require.NoError(t, err)
 	require.NotNil(t, reclaimed)
 	require.Equal(t, "pr_open", reclaimed.Status)

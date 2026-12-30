@@ -3,6 +3,7 @@ package prwatcher
 import (
 	"bytes"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -35,7 +36,8 @@ func baseCheckTest(t *testing.T) (*ciTest, *MockGitHub) {
 	f.s.ciClient = *c
 	return f, g
 }
-func (f *ciTest) noBaseCheck() {
+func (f *ciTest) noBaseCheck(firstClaim *time.Time) {
+	f.db.EXPECT().QueuedFirstClaimTime(f.s.run.RunID).Return(firstClaim, nil).Once()
 	f.db.EXPECT().ForeignCommitCheck("o/r", 12, 45, f.s.reality.HeadSHA, f.s.reality.BaseBranch).Return(nil, "", nil).Once()
 }
 
@@ -65,7 +67,7 @@ func TestForeignCommitsCountedOncePerCoordinate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, g := baseCheckTest(t)
-			f.noBaseCheck()
+			f.noBaseCheck(nil)
 			expectPRCommits(t, g, "develop", tc.commits...)
 			want := pyjson.O("pr_number", 45, "head_sha", f.s.reality.HeadSHA, "base_branch", "develop", "parent_branch", "develop", "run_created_at", "2026-11-15T09:00:00+00:00",
 				"pr_commit_count", len(tc.commits), "foreign_commit_count", len(tc.foreign), "foreign_commit_shas", tc.foreign)
@@ -146,16 +148,16 @@ func TestForeignCommitsUnavailable(t *testing.T) {
 			f, g := baseCheckTest(t)
 			switch tc.name {
 			case "api_failure":
-				f.noBaseCheck()
+				f.noBaseCheck(nil)
 				expect(g, prCommitsArgs, 1, "", "rate limited")
 			case "bad_date":
-				f.noBaseCheck()
+				f.noBaseCheck(nil)
 				expectPRCommits(t, g, "develop", prCommit("own1", "yesterday", 1))
 			case "retargeted_during_fetch":
-				f.noBaseCheck()
+				f.noBaseCheck(nil)
 				expectPRCommits(t, g, "main", prCommit("own1", "2026-11-15T09:10:00Z", 1))
 			case "no_claim_time":
-				f.noBaseCheck()
+				f.noBaseCheck(nil)
 				fixtureDelete(f.s.run, "created_at")
 			case "no_base":
 				f.s.reality.BaseBranch = ""
@@ -176,7 +178,7 @@ func TestForeignCommitsUnavailableHoldsReady(t *testing.T) {
 	f.s.reality.BaseBranch = "main"
 	c, g, _ := client(t)
 	f.s.ciClient = *c
-	f.noBaseCheck()
+	f.noBaseCheck(nil)
 	expect(g, prCommitsArgs, 1, "", "rate limited")
 	endRows(f, nil, nil)
 	want := endTransition(f, "pr_watching", func(md *pyjson.Object) { endAssertMetadata(t, endMetadata(f, 0, nil, 0), md) })
@@ -195,4 +197,36 @@ func TestForeignCommitsBlockReadyPass(t *testing.T) {
 	blocked := endBlocked(f, foreignCommitsReason(fixtureAs[store.ForeignCommitObservation](check), "o/r", 12), nil)
 	endRun(t, f, blocked)
 	require.Contains(t, blocked.Get("block_reason"), "contains 100 non-merge commit(s)")
+}
+
+func TestForeignCommitCutoffForQueuedAndHistoricalRuns(t *testing.T) {
+	t0, err := time.Parse(time.RFC3339, "2026-11-15T08:00:00Z")
+	require.NoError(t, err)
+	t1 := t0.Add(time.Hour)
+	commits := []*pyjson.Object{
+		prCommit("while-queued", "2026-11-15T08:30:00Z", 1),
+		prCommit("before-reclaim", "2026-11-15T09:30:00Z", 1),
+	}
+	for _, tc := range []struct {
+		name   string
+		first  *time.Time
+		cutoff time.Time
+		shas   []string
+	}{
+		{name: "queued and reclaimed", first: &t1, cutoff: t1, shas: []string{"while-queued"}},
+		{name: "historical without enqueue history", cutoff: t0, shas: []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, github := baseCheckTest(t)
+			f.s.run.CreatedAt = t0.Format(time.RFC3339)
+			f.s.run.RunID = "run-id"
+			f.db.EXPECT().QueuedFirstClaimTime(f.s.run.RunID).Return(tc.first, nil).Once()
+			expectPRCommits(t, github, "develop", commits...)
+			check, err := f.s.checkForeignCommits("o/r", 45)
+			require.NoError(t, err)
+			require.Equal(t, store.PythonTimestamp(tc.cutoff), check.RunCreatedAt)
+			require.Equal(t, len(tc.shas), check.ForeignCommitCount)
+			require.Equal(t, tc.shas, check.ForeignCommitSHAs)
+		})
+	}
 }

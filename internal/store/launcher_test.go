@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"github.com/stretchr/testify/require"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCanonicalBytes(t *testing.T) {
@@ -69,6 +71,14 @@ func launcherExec(t *testing.T, s *Store, sql string, args ...any) {
 	_, err := s.conn.Exec(context.Background(), sql, args...)
 	require.NoError(t, err)
 }
+func reclaimLauncher(t *testing.T, s *Store, issue int) (LauncherRun, error) {
+	t.Helper()
+	ctx := context.Background()
+	observed, err := s.GetLauncherRun(ctx, "o/r", issue)
+	require.NoError(t, err)
+	return s.ClaimReady(ctx, observed, "", s.Identity, time.Now())
+}
+
 func TestLauncherClaims(t *testing.T) {
 	ctx := context.Background()
 	for _, name := range []string{"launcher-first-claim", "launcher-ready-other-owner", "launcher-missing-backend", "launcher-legacy-normal", "launcher-reclaim-pr", "launcher-claim-race"} {
@@ -76,7 +86,7 @@ func TestLauncherClaims(t *testing.T) {
 			s, raw := testStore(t)
 			if name == "launcher-legacy-normal" {
 				launcherExec(t, s, `INSERT INTO agent_runs(repository_full_name,github_issue_number,parent_branch,branch_name,status,runner_id,machine_id,worktree_basename,tmux_window,metadata) VALUES('o/r',1,'main','feat/1','ready',$1,$2,'1','r-1','{"review_backend":"noninteractive","orchestration_mode":"legacy_pm","orchestration_generation":"d81cb84c-803b-4e70-835a-99702c108cac"}')`, s.Identity.Runner, s.Identity.Machine)
-				_, e := s.AcquireClaim(ctx, launcherClaim(t, s, 1))
+				_, e := reclaimLauncher(t, s, 1)
 				require.Error(t, e)
 				return
 			}
@@ -108,9 +118,15 @@ func TestLauncherClaims(t *testing.T) {
 				results := make(chan error, 2)
 				var wg sync.WaitGroup
 				for _, conn := range []*Store{s, other} {
-					payload := launcherClaim(t, conn, 1)
+					observed, err := conn.GetLauncherRun(ctx, "o/r", 1)
+					require.NoError(t, err)
 					wg.Add(1)
-					go func(c *Store) { defer wg.Done(); <-start; _, e := c.AcquireClaim(ctx, payload); results <- e }(conn)
+					go func(c *Store) {
+						defer wg.Done()
+						<-start
+						_, e := c.ClaimReady(ctx, observed, "", c.Identity, time.Now())
+						results <- e
+					}(conn)
 				}
 				close(start)
 				wg.Wait()
@@ -124,7 +140,7 @@ func TestLauncherClaims(t *testing.T) {
 				require.Equal(t, 1, wins)
 				return
 			}
-			got, e := s.AcquireClaim(ctx, launcherClaim(t, s, 1))
+			got, e := reclaimLauncher(t, s, 1)
 			if name == "launcher-missing-backend" || name == "launcher-legacy-normal" {
 				require.Error(t, e)
 				return
@@ -213,7 +229,7 @@ func TestLauncherPlanning(t *testing.T) {
 				}
 				launcherExec(t, s, `INSERT INTO pm_step_executions(step_execution_id,agent_run_id,run_generation,step_kind,dedupe_key,input_sha256,input,state,deadline_at,process_pid,process_group_id,result,result_sha256,completed_at) VALUES(gen_random_uuid(),$1,$2,'planning','old',repeat('0',64),'{}',$3,now()+interval '900 seconds',$4,$4,CASE WHEN $3='completed' THEN '{}'::jsonb END,CASE WHEN $3='completed' THEN repeat('0',64) END,CASE WHEN $3='completed' THEN now() END)`, r.ID, r.Generation(), state, pid)
 				launcherExec(t, s, `UPDATE agent_runs SET status='ready'`)
-				r, e = s.AcquireClaim(ctx, launcherClaim(t, s, 1))
+				r, e = reclaimLauncher(t, s, 1)
 				require.NoError(t, e)
 				var got, code string
 				var retainedPID *int
@@ -306,7 +322,7 @@ func TestRecordTmpIgnoreWarning(t *testing.T) {
 			require.False(t, recorded)
 			require.NoError(t, s.CancelClaim(ctx, run, "test"))
 			launcherExec(t, s, `UPDATE agent_runs SET status='ready'`)
-			reclaimed, err := s.AcquireClaim(ctx, launcherClaim(t, s, 1))
+			reclaimed, err := reclaimLauncher(t, s, 1)
 			require.NoError(t, err)
 			require.NotEqual(t, run.Generation(), reclaimed.Generation())
 			require.Equal(t, after.Metadata["tmp_ignore_warning"], reclaimed.Metadata["tmp_ignore_warning"])
@@ -333,7 +349,7 @@ func TestReclaimKeepsFirstClaimBase(t *testing.T) {
 	require.Len(t, known, 1)
 	require.Equal(t, "ready", known[0].Status)
 	require.Equal(t, "release", known[0].Parent)
-	reclaimed, err := s.AcquireClaim(ctx, launcherClaim(t, s, 1))
+	reclaimed, err := reclaimLauncher(t, s, 1)
 	require.NoError(t, err)
 	require.Equal(t, "release", reclaimed.Parent)
 	require.NotEqual(t, first.Generation(), reclaimed.Generation())
@@ -355,7 +371,7 @@ func TestLauncherCancelledNeedsExplicitResume(t *testing.T) {
 			}
 			_, err = s.CommandResume("o/r", 1, false, "owner", "setup investigated")
 			require.NoError(t, err)
-			reclaimed, err := s.AcquireClaim(ctx, launcherClaim(t, s, 1))
+			reclaimed, err := reclaimLauncher(t, s, 1)
 			require.NoError(t, err)
 			require.Equal(t, original.ID, reclaimed.ID)
 			require.NotEqual(t, original.Generation(), reclaimed.Generation())
@@ -363,4 +379,216 @@ func TestLauncherCancelledNeedsExplicitResume(t *testing.T) {
 			require.NoError(t, s.EnqueuePlanning(ctx, reclaimed, map[string]any{"issue": 1}))
 		})
 	}
+}
+
+func TestEnqueueAndLabelClaimInsertRace(t *testing.T) {
+	ctx := t.Context()
+	s, raw := testStore(t)
+	conn, err := pgx.Connect(ctx, raw)
+	require.NoError(t, err)
+	defer conn.Close(ctx)
+	labelDB := &Store{conn: conn, Identity: s.Identity}
+	control, err := pgx.Connect(ctx, raw)
+	require.NoError(t, err)
+	defer control.Close(ctx)
+	commandPID, labelPID := s.conn.PgConn().PID(), conn.PgConn().PID()
+	waitForBlock := func(t *testing.T, waiter, blocker uint32) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			var blocked bool
+			err := control.QueryRow(ctx, "SELECT $2::int = ANY(pg_blocking_pids($1::int))", waiter, blocker).Scan(&blocked)
+			return err == nil && blocked
+		}, 5*time.Second, 20*time.Millisecond, "database session %d never waited for %d", waiter, blocker)
+	}
+
+	for i, commandWins := range []bool{true, false} {
+		t.Run(map[bool]string{true: "command first", false: "label first"}[commandWins], func(t *testing.T) {
+			number := i + 1
+			req, err := NewQueuedRun("o/r", number, "release", "r", s.Identity)
+			require.NoError(t, err)
+			label := launcherClaim(t, labelDB, number)
+			label.ReadyEvent = "57"
+
+			// Both attempts start from the same absence, then the inserts
+			// reach PostgreSQL in the selected order.
+			_, err = s.GetLauncherRun(ctx, req.Repo, number)
+			require.ErrorIs(t, err, pgx.ErrNoRows)
+			_, err = labelDB.GetLauncherRun(ctx, req.Repo, number)
+			require.ErrorIs(t, err, pgx.ErrNoRows)
+			type attempt struct {
+				run LauncherRun
+				err error
+			}
+			results := make(chan attempt, 1)
+			loser := make(chan error, 1)
+			var winner LauncherRun
+			if commandWins {
+				// Hold the enqueue event insert until the label insert is
+				// waiting on the command's uncommitted unique row.
+				gate, err := control.Begin(ctx)
+				require.NoError(t, err)
+				defer gate.Rollback(ctx)
+				_, err = gate.Exec(ctx, "LOCK TABLE run_events IN SHARE MODE")
+				require.NoError(t, err)
+				go func() {
+					run, err := s.EnqueueRun(ctx, req)
+					results <- attempt{run, err}
+				}()
+				waitForBlock(t, commandPID, control.PgConn().PID())
+				go func() {
+					_, err := labelDB.AcquireClaim(ctx, label)
+					loser <- err
+				}()
+				waitForBlock(t, labelPID, commandPID)
+				require.NoError(t, gate.Commit(ctx))
+				command := <-results
+				require.NoError(t, command.err)
+				winner = command.run
+				require.Equal(t, "ready", winner.Status)
+				require.Equal(t, "release", winner.Parent)
+				require.Nil(t, winner.LockedBy)
+				require.Nil(t, winner.Lease)
+				require.Equal(t, req.Generation(), winner.Generation())
+			} else {
+				// Hold the label insert open until the command has tried
+				// to insert and is waiting on the same unique key.
+				gate, err := conn.Begin(ctx)
+				require.NoError(t, err)
+				defer gate.Rollback(ctx)
+				winner, err = labelDB.AcquireClaim(ctx, label)
+				require.NoError(t, err)
+				go func() {
+					_, err := s.EnqueueRun(ctx, req)
+					loser <- err
+				}()
+				waitForBlock(t, commandPID, labelPID)
+				require.NoError(t, gate.Commit(ctx))
+				require.Equal(t, "claimed", winner.Status)
+				require.Equal(t, "main", winner.Parent)
+				require.NotNil(t, winner.LockedBy)
+				require.NotNil(t, winner.Lease)
+				require.Equal(t, "57", winner.Metadata["ready_label_event"])
+			}
+			require.ErrorIs(t, <-loser, pgx.ErrNoRows)
+			_, err = s.EnqueueRun(ctx, req)
+			require.ErrorIs(t, err, pgx.ErrNoRows)
+			got, err := s.GetLauncherRun(ctx, req.Repo, number)
+			require.NoError(t, err)
+			require.Equal(t, winner, got)
+			require.NotEmpty(t, got.ID)
+			require.Equal(t, "finite_steps", got.Mode())
+			require.Equal(t, "noninteractive", got.Metadata["review_backend"])
+			require.Equal(t, "herdr", got.Metadata["engineer_terminal_backend"])
+			require.Equal(t, req.Branch, got.Branch)
+			require.Equal(t, req.Worktree, got.Worktree)
+			require.Equal(t, req.Window, got.Window)
+
+			var status, kind string
+			var previous *string
+			require.NoError(t, s.conn.QueryRow(ctx, `SELECT new_status,event_kind,previous_status
+FROM run_status_history WHERE agent_run_id=$1`, got.ID).Scan(&status, &kind, &previous))
+			require.Equal(t, winner.Status, status)
+			require.Equal(t, "initial", kind)
+			require.Nil(t, previous)
+			events, err := reviewAll(s.conn, `SELECT kind,actor,generation FROM run_events WHERE agent_run_id=$1`, got.ID)
+			require.NoError(t, err)
+			if commandWins {
+				require.Len(t, events, 1)
+				require.Equal(t, RunEventEnqueued, events[0].Get("kind"))
+				require.Equal(t, "run", events[0].Get("actor"))
+				require.Equal(t, got.Generation(), events[0].Get("generation"))
+			} else {
+				require.Empty(t, events)
+			}
+			require.NoError(t, s.RegisterRunTransitionAlerts(ctx, []string{"o/r"}))
+			pending, err := s.PendingMonitor(ctx, []string{"o/r"})
+			require.NoError(t, err)
+			require.Empty(t, pending)
+		})
+	}
+}
+
+func TestEnqueueRollsBackWhenEventFails(t *testing.T) {
+	s, _ := testStore(t)
+	ctx := t.Context()
+	launcherExec(t, s, `ALTER TABLE run_events ADD CONSTRAINT refuse_enqueue CHECK (kind <> 'run_enqueued')`)
+	req, err := NewQueuedRun("o/r", 1, "main", "r", s.Identity)
+	require.NoError(t, err)
+	_, err = s.EnqueueRun(ctx, req)
+	require.ErrorContains(t, err, "refuse_enqueue")
+	_, err = s.GetLauncherRun(ctx, req.Repo, req.Issue)
+	require.ErrorIs(t, err, pgx.ErrNoRows)
+	require.Zero(t, engineerCount(t, s, "run_status_history"))
+	_, err = s.AcquireClaim(ctx, launcherClaim(t, s, req.Issue))
+	require.NoError(t, err)
+}
+
+func TestQueuedFirstClaimTimeAndReclaim(t *testing.T) {
+	s, _ := testStore(t)
+	ctx := t.Context()
+	req, err := NewQueuedRun("o/r", 1, "release", "r", s.Identity)
+	require.NoError(t, err)
+	queued, err := s.EnqueueRun(ctx, req)
+	require.NoError(t, err)
+	var queuedAt time.Time
+	require.NoError(t, s.conn.QueryRow(ctx, "SELECT created_at FROM agent_runs WHERE run_id=$1", queued.ID).Scan(&queuedAt))
+
+	listed, err := s.ListClaimCandidates(ctx, []string{"o/r"})
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	require.True(t, listed[0].FirstQueuedStart)
+	cutoff, err := s.QueuedFirstClaimTime(queued.ID)
+	require.NoError(t, err)
+	require.Nil(t, cutoff, "an enqueue with no recorded claim has no cutoff override")
+	first, err := s.ClaimReady(ctx, listed[0], "", s.Identity, time.Now())
+	require.NoError(t, err)
+	require.Equal(t, queued.ID, first.ID)
+	require.Equal(t, queued.Parent, first.Parent)
+	require.Equal(t, queued.Branch, first.Branch)
+	require.Equal(t, queued.Worktree, first.Worktree)
+	require.NotNil(t, first.Lease)
+	require.NotContains(t, first.Metadata, "reclaimed")
+	var firstAt time.Time
+	require.NoError(t, s.conn.QueryRow(ctx, `SELECT recorded_at FROM run_status_history
+WHERE agent_run_id=$1 AND new_status='claimed' AND new_orchestration_generation=$2`, first.ID, first.Generation()).Scan(&firstAt))
+	require.True(t, queuedAt.Before(firstAt))
+	require.NoError(t, s.CancelClaim(ctx, first, "finite_planning_enqueue_failed"))
+	_, err = s.CommandResume("o/r", 1, false, "owner", "investigated")
+	require.NoError(t, err)
+
+	// A stale selection sees ready again, but its generation lost ownership.
+	_, err = s.ClaimReady(ctx, listed[0], "", s.Identity, time.Now())
+	require.ErrorIs(t, err, pgx.ErrNoRows)
+	listed, err = s.ListClaimCandidates(ctx, []string{"o/r"})
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	require.False(t, listed[0].FirstQueuedStart)
+	require.Equal(t, "ready", listed[0].Status)
+	require.Equal(t, first.Generation(), listed[0].Generation())
+	reclaimed, err := s.ClaimReady(ctx, listed[0], "", s.Identity, time.Now())
+	require.NoError(t, err)
+	require.NotEqual(t, first.Generation(), reclaimed.Generation())
+	require.Equal(t, true, reclaimed.Metadata["reclaimed"])
+	var reclaimedAt time.Time
+	require.NoError(t, s.conn.QueryRow(ctx, `SELECT recorded_at FROM run_status_history
+WHERE agent_run_id=$1 AND new_status='claimed' AND new_orchestration_generation=$2`, reclaimed.ID, reclaimed.Generation()).Scan(&reclaimedAt))
+	require.True(t, firstAt.Before(reclaimedAt))
+
+	cutoff, err = s.QueuedFirstClaimTime(queued.ID)
+	require.NoError(t, err)
+	require.NotNil(t, cutoff)
+	require.True(t, cutoff.Equal(firstAt), "first claim %v, got %v", firstAt, cutoff)
+
+	// Simulate a historical cancelled row with no records of its first claim.
+	legacy := launcherClaim(t, s, 2)
+	legacy.Status = "cancelled"
+	legacy, err = insertLauncherRun(ctx, s.conn, legacy)
+	require.NoError(t, err)
+	_, err = s.CommandResume("o/r", 2, false, "owner", "investigated")
+	require.NoError(t, err)
+	_, err = reclaimLauncher(t, s, 2)
+	require.NoError(t, err)
+	cutoff, err = s.QueuedFirstClaimTime(legacy.ID)
+	require.NoError(t, err)
+	require.Nil(t, cutoff, "a historical row keeps created_at even after a recorded reclaim")
 }

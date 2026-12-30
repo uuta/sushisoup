@@ -11,7 +11,11 @@ schema and migration notes are in `app/db/README.md`.
   `review_executions`, `pm_step_executions`). GitHub issues are the queue and the
   implementation-contract source; issue labels are a projection written only by
   the label projector.
-- Only the launcher creates or upserts the initial `agent_runs` row.
+- Only the launcher creates the initial `agent_runs` row. A label claim inserts
+  `claimed` directly. The `sushisoup run` command inserts `ready` without a
+  lease and commits the `run_enqueued` event with it. Both inserts leave an
+  existing row untouched. The launcher claims a durable `ready` row by run ID
+  and observed generation, using its recorded workspace coordinates and base.
 - Before acting on a row, verify external reality from GitHub, the stored Herdr
   Engineer identity, and git worktrees/branches.
 - `agent_runs.status` holds only the coarse workflow states: `ready`, `claimed`,

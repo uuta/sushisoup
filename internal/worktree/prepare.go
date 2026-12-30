@@ -87,6 +87,10 @@ func OriginBranch(ctx context.Context, environment []string, main, branch string
 // UnusedFeature reports the kind of existing work and any local path separately.
 func UnusedFeature(ctx context.Context, repo config.Repository, number int, environment []string) (kind, path string, err error) {
 	main, wt, branch := repo.MainCheckout(), repo.Worktree(number), fmt.Sprintf("feat/%d", number)
+	return unusedFeature(ctx, main, wt, branch, environment)
+}
+
+func unusedFeature(ctx context.Context, main, wt, branch string, environment []string) (kind, path string, err error) {
 	git := func(dir string, args ...string) gh.Result { return RunGitContext(ctx, environment, dir, args...) }
 	registered, err := registeredWorktrees(git, main)
 	if err != nil {
@@ -127,7 +131,20 @@ func UnusedFeature(ctx context.Context, repo config.Repository, number int, envi
 }
 
 func PrepareContext(ctx context.Context, repo config.Repository, number int, base string, reuse, dry bool, w io.Writer, environment []string) (string, error) {
-	main, wt, branch := repo.MainCheckout(), repo.Worktree(number), fmt.Sprintf("feat/%d", number)
+	return prepareContext(ctx, repo, number, repo.Worktree(number), fmt.Sprintf("feat/%d", number), base, reuse, dry, w, environment)
+}
+
+// PrepareRecordedContext uses the workspace coordinates of a durable run.
+func PrepareRecordedContext(ctx context.Context, repo config.Repository, number int, basename, branch, base string, reuse, dry bool, w io.Writer, environment []string) (string, error) {
+	if basename == "" || basename == "." || basename == ".." || filepath.Base(basename) != basename {
+		return "", fmt.Errorf("invalid recorded worktree basename %q", basename)
+	}
+	root, _ := filepath.Split(repo.Worktree(number))
+	return prepareContext(ctx, repo, number, root+basename, branch, base, reuse, dry, w, environment)
+}
+
+func prepareContext(ctx context.Context, repo config.Repository, number int, wt, branch, base string, reuse, dry bool, w io.Writer, environment []string) (string, error) {
+	main := repo.MainCheckout()
 	ref := fmt.Sprintf("%s#%d", repo.FullName, number)
 	if dry {
 		fmt.Fprintf(w, "DRY: would prepare worktree %s on branch %s for %s (base origin/%s)\n", wt, branch, ref, base)
@@ -164,7 +181,7 @@ func PrepareContext(ctx context.Context, repo config.Repository, number int, bas
 	if !reuse {
 		// A worktree add can attach an existing empty directory. Check for late
 		// arrivals before adding, and use -b to refuse a racing branch creation.
-		kind, path, err := UnusedFeature(ctx, repo, number, environment)
+		kind, path, err := unusedFeature(ctx, main, wt, branch, environment)
 		if err != nil {
 			return "", err
 		}

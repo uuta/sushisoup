@@ -50,10 +50,13 @@ func TestCLIArgumentsPrecedeEnvironment(t *testing.T) {
 		{[]string{"engineer-result", "--repo", "o/r", "--issue", "1", "--step", "4e69ae39-f987-49e7-8438-3a6c0b729091", "--generation", "870e6498-c83b-4312-b00a-4db113e584c7",
 			"--base-sha", strings.Repeat("b", 40), "--head-sha", "HEAD", "--result-kind", "candidate", "--verification-evidence", "[]"}, 2},
 		{[]string{"model-settings", "unknown"}, 2},
+		{[]string{"run"}, 2},
+		{[]string{"run", "--base", "release", "o/r#1"}, 2},
+		{[]string{"run", "o/r#1", "--base", "release", "--base=release"}, 2},
 		{[]string{"pr-watcher", "--unexpected"}, 2},
 		{[]string{"review-service", "status", "--repo", "o/r"}, 2},
 	}
-	for _, cmd := range []string{"doctor", "slice", "run-evidence", "check-identity", "launcher", "pr-watcher", "issue-label-projector", "workflow-monitor", "escape-observer", "review-service", "pm-step-service", "engineer-result", "mark-pr-open", "record-ci-failure-classification", "record-review-comment-resolution", "base-sync", "mark-blocked", "resume", "model-settings", "provision-labels"} {
+	for _, cmd := range []string{"doctor", "slice", "run-evidence", "check-identity", "launcher", "run", "pr-watcher", "issue-label-projector", "workflow-monitor", "escape-observer", "review-service", "pm-step-service", "engineer-result", "mark-pr-open", "record-ci-failure-classification", "record-review-comment-resolution", "base-sync", "mark-blocked", "resume", "model-settings", "provision-labels"} {
 		tests = append(tests, struct {
 			args []string
 			exit int
@@ -254,4 +257,26 @@ workflow_monitor:
 	require.Zero(t, runWithEnvironment([]string{"provision-labels", "--config", config}, fixtureLoader(home), &diag, &diag), diag.String())
 	require.FileExists(t, filepath.Join(home, "gh.called"))
 	require.NotContains(t, diag.String(), "webhook-sentinel")
+}
+
+func TestRunRoutesBothIssueForms(t *testing.T) {
+	home := t.TempDir()
+	t.Chdir(t.TempDir())
+	configDir := filepath.Join(home, ".config", "sushisoup")
+	require.NoError(t, os.MkdirAll(configDir, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(configDir, "repositories.yml"), []byte(`repositories:
+  - full_name: o/r
+    workspace_root: /unused
+    default_branch: main
+    enabled: false
+`), 0600))
+	for _, ref := range []string{"o/r#1", "https://github.com/o/r/issues/1"} {
+		t.Run(ref, func(t *testing.T) {
+			var out, stderr bytes.Buffer
+			code := runWithEnvironment([]string{"run", ref, "--base=release"}, fixtureLoader(home, runtimeenv.FileKey+"="), &out, &stderr)
+			require.Equal(t, 2, code)
+			require.Empty(t, out.String())
+			require.Contains(t, stderr.String(), "enabled repository o/r")
+		})
+	}
 }

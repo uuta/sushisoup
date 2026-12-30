@@ -37,7 +37,7 @@ func TestChooseBase(t *testing.T) {
 		{"issue branch", []string{"base:feat/42"}, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, explicit, err := chooseBase("main", tc.labels, 42, func(ref string) (bool, error) {
+			got, explicit, err := chooseBase("main", tc.labels, nil, 42, func(ref string) (bool, error) {
 				result := git(".", "check-ref-format", ref)
 				require.Contains(t, []int{0, 1}, result.Code)
 				return result.Code == 0, nil
@@ -271,6 +271,7 @@ func TestAlternateBaseResume(t *testing.T) {
 	db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(claim)).
 		RunAndReturn(func(_ context.Context, run store.LauncherRun) (store.LauncherRun, error) {
 			row = run
+			row.ID = "recorded-id"
 			return run, nil
 		}).Once()
 	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready", "base:release")}).Twice()
@@ -285,18 +286,23 @@ func TestAlternateBaseResume(t *testing.T) {
 	require.Equal(t, tip, launcherGit(t, wt, "rev-parse", "HEAD"))
 	launcherGit(t, wt, "commit", "--allow-empty", "-m", "existing feature work")
 	feature := launcherGit(t, wt, "rev-parse", "HEAD")
-	row.Status = "ready"
+	row.Status, row.Worktree, row.Branch = "ready", "recorded", "feat/recorded"
+	recordedPath := filepath.Join(filepath.Dir(wt), row.Worktree)
+	launcherGit(t, repo.MainCheckout(), "worktree", "move", wt, recordedPath)
+	launcherGit(t, recordedPath, "branch", "-m", row.Branch)
 	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "base:main", "base:missing")}).Twice()
-	db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(claim)).
-		RunAndReturn(func(_ context.Context, run store.LauncherRun) (store.LauncherRun, error) { return run, nil }).Once()
+	claimed := row
+	claimed.Status = "claimed"
+	db.EXPECT().ClaimReady(mock.Anything, row, "", c.id, mock.Anything).Return(claimed, nil).Once()
 	db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 	db.EXPECT().EnqueuePlanning(mock.Anything, mock.Anything, mock.MatchedBy(func(input map[string]any) bool {
-		return input["parent_branch"] == "release" && input["base_sha"] == tip
+		return input["parent_branch"] == "release" && input["base_sha"] == tip && input["worktree"] == recordedPath && input["branch"] == row.Branch
 	})).Return(nil).Once()
 	code, err = c.once([]config.Repository{repo}, []store.LauncherRun{row}, 0)
 	require.NoError(t, err)
 	require.Zero(t, code, log.String())
-	require.Equal(t, feature, launcherGit(t, wt, "rev-parse", "HEAD"))
+	require.Equal(t, feature, launcherGit(t, recordedPath, "rev-parse", "HEAD"))
+	require.NoDirExists(t, wt)
 }
 
 func TestAlternateBasePreparationRefusesLateFeature(t *testing.T) {

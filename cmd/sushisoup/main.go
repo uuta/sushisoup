@@ -134,7 +134,7 @@ func databaseCommand(args []string, load runtimeenv.Loader, out, errout io.Write
 	return 0
 }
 
-const usage = "usage: sushisoup {version|slice|init|herdr-server|up|doctor|db|check-identity|launcher|pr-watcher|issue-label-projector|workflow-monitor|escape-observer|run-evidence|review-service|pm-step-service|engineer-result|mark-pr-open|record-ci-failure-classification|record-review-comment-resolution|base-sync|mark-blocked|resume|model-settings|provision-labels}"
+const usage = "usage: sushisoup {version|slice|init|herdr-server|up|doctor|db|check-identity|launcher|run|pr-watcher|issue-label-projector|workflow-monitor|escape-observer|run-evidence|review-service|pm-step-service|engineer-result|mark-pr-open|record-ci-failure-classification|record-review-comment-resolution|base-sync|mark-blocked|resume|model-settings|provision-labels}"
 
 func run(args []string, out, errout io.Writer) int {
 	return runWithEnvironment(args, runtimeenv.Load, out, errout)
@@ -202,6 +202,8 @@ func runWithEnvironment(args []string, load runtimeenv.Loader, out, errout io.Wr
 		return pmservice.Command(args, ".", load, out, errout)
 	case "review-service":
 		return reviewservice.Command(args, ".", load, out, errout)
+	case "run":
+		return launcher.RunCommand(args, ".", load, out, errout)
 	case "launcher":
 		return launcher.Command(args, ".", load, out, errout)
 	case "pr-watcher":
