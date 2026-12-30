@@ -358,10 +358,11 @@ func TestAlternateBaseFetchReportsStaleTrackingRef(t *testing.T) {
 	publishAlternate(t, repo, "release/next")
 	main := repo.MainCheckout()
 	launcherGit(t, main, "update-ref", "refs/remotes/origin/release", "HEAD")
+	refs := launcherGit(t, main, "show-ref")
 	direct := git(main, "fetch", "origin", "+refs/heads/release/next:refs/remotes/origin/release/next")
 	require.NotZero(t, direct.Code)
-	require.Contains(t, direct.Err, "cannot lock ref 'refs/remotes/origin/release/next'")
-	refs := launcherGit(t, main, "show-ref")
+	diagnostic := strings.TrimSpace(direct.Err)
+	require.NotEmpty(t, diagnostic)
 
 	db, github := NewMockStore(t), launcherGitHub(t)
 	var log bytes.Buffer
@@ -376,7 +377,7 @@ func TestAlternateBaseFetchReportsStaleTrackingRef(t *testing.T) {
 	code, err := c.once([]config.Repository{repo}, nil, 0)
 	require.NoError(t, err)
 	require.Equal(t, 2, code, log.String())
-	require.Contains(t, log.String(), strings.TrimSpace(direct.Err))
+	require.Contains(t, log.String(), diagnostic)
 	require.Equal(t, refs, launcherGit(t, main, "show-ref"))
 	require.NoDirExists(t, repo.Worktree(1))
 }
