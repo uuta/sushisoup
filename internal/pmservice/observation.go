@@ -46,7 +46,7 @@ func (w *worker) publishObservation(run *store.PMRun, note store.Observation) er
 		if note.ExistingIssue != nil && *note.ExistingIssue == issue {
 			return fmt.Errorf("existing observation targets the task number in the work repository")
 		}
-		if err := basesync.ValidateExternalTaskText(run.SourceRepository, issue, note.Summary, note.Location, note.Concern, note.Benefit); err != nil {
+		if err := basesync.ValidateExternalTaskText(run.SourceRepository, run.Repository, issue, note.Summary, note.Location, note.Concern, note.Benefit); err != nil {
 			return err
 		}
 		enabled, err := w.workIssuesEnabled(repo)

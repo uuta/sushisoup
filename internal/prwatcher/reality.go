@@ -282,8 +282,9 @@ func (c *Client) FetchPRReality(repo string, pr, threshold int) (PRReality, erro
 	head := text(data.Get("headRefOid"))
 	rollup, present := data.Lookup("statusCheckRollup")
 	entries, array := rollup.([]any)
+	hasChecks := len(entries) > 0
 	created, _ := parseTimestamp(data.Get("createdAt"))
-	checks, confirmedEmpty, e := c.fetchRequiredChecks(repo, pr, rollup, head)
+	checks, checksVerified, e := c.fetchRequiredChecks(repo, pr, rollup, head)
 	if e != nil {
 		return reality, e
 	}
@@ -319,7 +320,7 @@ func (c *Client) FetchPRReality(repo string, pr, threshold int) (PRReality, erro
 		MergeFacts: &store.MergeObservation{MergedAt: text(data.Get("mergedAt")), MergeCommitSHA: text(objectOrEmpty(data.Get("mergeCommit")).Get("oid")),
 			MergedBy: jsonString(objectOrEmpty(data.Get("mergedBy")).Get("login")), HeadSHA: head, BaseBranch: text(data.Get("baseRefName")), PRNumber: integerIdentity(id)},
 		Exists: true, PRNumber: id, HeadBranch: text(data.Get("headRefName")),
-		CreatedAt: created, RollupKnown: present && array && (len(entries) > 0 || confirmedEmpty), RollupHasChecks: len(entries) != 0,
+		CreatedAt: created, RollupKnown: present && array && checksVerified && hasChecks == (len(checks) > 0), RollupHasChecks: hasChecks,
 		Merged: merged, Closed: state == "CLOSED", CIGreen: green,
 		MustFixReviewComments: len(keys) > 0, MustFixCommentKeys: keys,
 		ReviewComments: comments, ReviewedLogins: CompletedReviewerLogins(data),

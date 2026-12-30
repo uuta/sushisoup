@@ -31,9 +31,21 @@ func (w *Runner) CheckIssueCommits(wt, base, remote, head, repo string, issue in
 	return w.checkCommits(wt, base, remote, head, issueCommitValidator(repo, issue), alreadyPublished...)
 }
 
-func (w *Runner) CheckExternalTaskCommits(wt, base, remote, head, source string, issue int, alreadyPublished ...string) error {
-	return w.checkCommits(wt, base, remote, head, func(text string) error {
-		return ValidateExternalTaskText(source, issue, text)
+func (w *Runner) CheckExternalTaskCommits(wt, base, remote, head, source, repo string, issue int, runID string, alreadyPublished ...string) error {
+	attribution := regexp.MustCompile(`(?:^|[^a-zA-Z0-9-])` + regexp.QuoteMeta(runID) + `(?:$|[^a-zA-Z0-9-])`)
+	return w.checkCommits(wt, base, remote, head, func(messages string) error {
+		if messages == "" {
+			return nil
+		}
+		for _, message := range strings.Split(strings.TrimSuffix(messages, "\x00"), "\x00") {
+			if err := ValidateExternalTaskText(source, repo, issue, message); err != nil {
+				return err
+			}
+			if runID == "" || !attribution.MatchString(message) {
+				return baseError("every external-task commit must include the assigned run ID " + runID)
+			}
+		}
+		return nil
 	}, alreadyPublished...)
 }
 
@@ -90,16 +102,22 @@ func issueCommitValidator(repo string, issue int) func(string) error {
 	}
 }
 
-func ValidateExternalTaskText(source string, issue int, texts ...string) error {
-	source = regexp.QuoteMeta(source)
-	number := fmt.Sprint(issue)
-	reference := regexp.MustCompile(`(?i)(?:(?:^|[^a-z0-9_.-])(?:https?://|//)?(?:www\.)?github\.com/` + source + `/issues/0*` + number + `\b|(?:^|[^a-z0-9_.-])` + source + `#0*` + number + `\b)`)
+func ValidateExternalTaskText(source, repo string, issue int, texts ...string) error {
+	number := `0*` + fmt.Sprint(issue) + `\b`
+	issueReference := func(repository string) *regexp.Regexp {
+		name := regexp.QuoteMeta(repository)
+		return regexp.MustCompile(`(?i)(?:^|[^a-z0-9_.-])(?:(?:https?://|//)?(?:www\.)?github\.com/` + name + `/issues/|` + name + `#)` + number)
+	}
+	sourceRef, workRef := issueReference(source), issueReference(repo)
+	bareRef := regexp.MustCompile(`(?i)(?:^|[^a-z0-9_./-])#` + number)
 	for _, text := range texts {
-		if reference.MatchString(text) {
+		switch {
+		case sourceRef.MatchString(text):
 			return baseError("outgoing text references the source issue; attribute the task by run ID")
-		}
-		if issueClosingKeyword.MatchString(text) {
+		case issueClosingKeyword.MatchString(text):
 			return baseError("outgoing text uses a GitHub issue-closing keyword; attribute the task by run ID")
+		case workRef.MatchString(text), bareRef.MatchString(text):
+			return baseError("outgoing text references the same-number work issue; attribute the task by run ID")
 		}
 	}
 	return nil

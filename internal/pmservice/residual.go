@@ -59,7 +59,7 @@ func (w *worker) createResidualIssue(run *store.PMRun, job *store.PMStep, head s
 		return nil, prePR(code, reason)
 	}
 	if !run.HasWritableTaskIssue() {
-		if err := basesync.ValidateExternalTaskText(run.SourceRepository, run.Issue, finding.Title, body); err != nil {
+		if err := basesync.ValidateExternalTaskText(run.SourceRepository, run.Repository, run.Issue, finding.Title, body); err != nil {
 			return notAttempted("external_residual_text_refused", err.Error())
 		}
 		enabled, err := w.workIssuesEnabled(run.Repository)

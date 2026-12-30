@@ -131,20 +131,20 @@ func (c *MergeClient) ObserveMerge(run *store.WatcherRun) (*store.MergeObservati
 	// Keep Python's short circuit order, including malformed nested .get values.
 	// The PR's actual base is authoritative: an owner may retarget a PR away
 	// from the run's parent_branch, so the base ref is not a coordinate.
-	mismatch := !pyjson.Equal(pr.Get("number"), number) || !pyjson.Equal(pr.Get("url"), "https://api.github.com/"+endpoint) || !pyjson.Equal(h.Get("ref"), run.Branch)
+	mismatch := !pyjson.Equal(pr.Get("number"), number) || !strings.EqualFold(text(pr.Get("url")), "https://api.github.com/"+endpoint) || !pyjson.Equal(h.Get("ref"), run.Branch)
 	if !mismatch {
 		name, e := mergeGet(h.Get("repo"), "full_name")
 		if e != nil {
 			return nil, e
 		}
-		mismatch = !pyjson.Equal(name, repo)
+		mismatch = !strings.EqualFold(text(name), repo)
 	}
 	if !mismatch {
 		name, e := mergeGet(b.Get("repo"), "full_name")
 		if e != nil {
 			return nil, e
 		}
-		mismatch = !pyjson.Equal(name, repo)
+		mismatch = !strings.EqualFold(text(name), repo)
 	}
 	if !run.HasWritableTaskIssue() && text(b.Get("ref")) != run.ParentBranch {
 		mismatch = true

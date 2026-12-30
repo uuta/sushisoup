@@ -29,87 +29,121 @@ func externalWatchRun() *store.WatcherRun {
 	return run
 }
 
-func TestExternalWatcherCheckGrace(t *testing.T) {
+func externalWatchData(created time.Time) *pyjson.Object {
+	data := realityData()
+	data.Set("baseRefName", "main")
+	data.Set("createdAt", created.Format(time.RFC3339))
+	return data
+}
+
+func TestExternalWatcherLateChecksReachReady(t *testing.T) {
+	c, github, _ := client(t)
+	db, notifier := NewMockStore(t), NewMockNotifier(t)
+	run := externalWatchRun()
 	created := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
-	for _, tc := range []struct {
-		name                       string
-		elapsed                    time.Duration
-		failedRead, check, expired bool
-	}{
-		{name: "waiting", elapsed: 14 * time.Minute},
-		{name: "confirmed-empty", elapsed: 15 * time.Minute, expired: true},
-		{name: "late-check", elapsed: 14 * time.Minute, check: true},
-		{name: "failed-read", elapsed: 16 * time.Minute, failedRead: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	now := created.Add(time.Minute)
+	deps := PassDependencies{DB: db, Fetch: c, CIClient: *c, Notifier: notifier, Now: func() time.Time { return now }, Stderr: &bytes.Buffer{}}
+	for _, green := range []bool{false, true} {
+		data := externalWatchData(created)
+		checks, want := "[]", "pr_watching"
+		actions := []string{}
+		if green {
+			now = created.Add(14 * time.Minute)
+			data.Set("statusCheckRollup", []any{pyjson.O("name", "test", "detailsUrl", jobURL)})
+			checks, want = rawCheck("pass"), "ready_to_merge"
+			actions = []string{c.ActionsRunID(jobURL, run.Repository)}
+			require.NotEmpty(t, actions[0])
+		}
+		realityReads(t, github, data, "[[]]", threadPage(t, []any{}, false, nil), 0, checks, "abc")
+		db.EXPECT().ListPRWatchRuns().Return([]*store.WatcherRun{run}, nil).Once()
+		db.EXPECT().RecordIssueLabelProjectionObservation(run.RunID, run.Status, 45, run.Branch, mock.Anything, mock.Anything).Return(run, true, nil).Once()
+		db.EXPECT().ForeignCommitCheck(run.RunID, 45, "abc", run.ParentBranch).Return(&store.ForeignCommitObservation{}, "", nil).Once()
+		db.EXPECT().MarkRequiredCheckFailuresObsolete(run.RunID, 45, "abc").Return(nil, nil).Once()
+		db.EXPECT().PruneCIRetryValidationUnavailable(run.RunID, store.CIRetryPrune{
+			PRNumber: 45, CurrentHeadSHA: "abc", CurrentActionsRunIDs: actions, ExpectedStatus: run.Status,
+		}).Return(store.CIRetryMutation{Run: run, Applied: true}, nil).Once()
+		db.EXPECT().ListReviewComments(run.RunID).Return(nil, nil).Twice()
+		next := *run
+		next.Status = want
+		db.EXPECT().UpdatePRFields(run.RunID, mock.MatchedBy(func(fields store.PRFields) bool {
+			return valueOrZero(fields.Status) == want && valueOrZero(fields.PRNumber) == 45 &&
+				fields.Metadata.Watcher.Verified && valueOrZero(fields.Metadata.Watcher.CIGreen) == green
+		})).Return(&next, nil).Once()
+		if green {
+			notifier.EXPECT().Ready(&next, mock.Anything, 0).Return(true, nil).Once()
+		}
+		rows, err := CheckOnce(deps)
+		require.NoError(t, err)
+		require.Equal(t, []*store.WatcherRun{&next}, rows)
+		run = &next
+	}
+}
+
+func TestExternalWatcherFailedChecksDoNotReconcile(t *testing.T) {
+	created := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	for _, code := range []int{1, 2} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
 			c, github, _ := client(t)
-			data := realityData()
-			data.Set("baseRefName", "main")
-			data.Set("createdAt", created.Format(time.RFC3339))
-			if tc.failedRead {
-				expect(github, realityArgs, 0, jsonText(t, data), "")
-				expect(github, inlineArgs, 0, "[[]]", "")
-				expect(github, threadArgs(""), 0, threadPage(t, []any{}, false, nil), "")
-				expect(github, checkArgs(true), 2, "", "server disconnected")
-			} else {
-				checks := "[]"
-				if tc.check {
-					data.Set("statusCheckRollup", []any{pyjson.O("name", "test", "detailsUrl", jobURL)})
-					checks = rawCheck("pass")
-				}
-				realityReads(t, github, data, "[[]]", threadPage(t, []any{}, false, nil), 0, checks, "abc")
+			data := externalWatchData(created)
+			data.Set("statusCheckRollup", []any{pyjson.O("name", "test", "detailsUrl", jobURL)})
+			expect(github, realityArgs, 0, jsonText(t, data), "")
+			expect(github, inlineArgs, 0, "[[]]", "")
+			expect(github, threadArgs(""), 0, threadPage(t, []any{}, false, nil), "")
+			expect(github, checkArgs(true), code, "", "server disconnected")
+			if code == 1 {
+				expect(github, checkArgs(false), code, "", "server disconnected")
+				expect(github, headArgs, 0, jsonText(t, pyjson.O("headRefOid", "abc")), "")
 			}
 			run := externalWatchRun()
 			db := NewMockStore(t)
-			if tc.expired || tc.failedRead {
-				db.EXPECT().ListPRWatchRuns().Return([]*store.WatcherRun{run}, nil).Once()
-			}
+			// Allow only listing the run. Any retry prune, block, budget write,
+			// or readiness update would be an unexpected call.
+			db.EXPECT().ListPRWatchRuns().Return([]*store.WatcherRun{run}, nil).Once()
 			var logs bytes.Buffer
-			deps := PassDependencies{DB: db, Fetch: c, Now: func() time.Time { return created.Add(tc.elapsed) },
-				Stderr: &logs, Notifier: &LiveNotifier{Notifications: runnotify.Notifier{GH: func([]string) gh.Result {
-					t.Fatal("external watcher attempted a blocked issue notification")
-					return gh.Result{}
-				}}},
-				FetchIssueContract: func(string, int) (string, string, error) {
-					t.Fatal("external watcher attempted to read an issue contract")
-					return "", "", nil
-				},
-			}
-			if tc.expired {
-				db.EXPECT().RecordIssueLabelProjectionObservation(run.RunID, run.Status, 45, run.Branch, mock.Anything, mock.Anything).Return(run, true, nil).Once()
-			}
-			if tc.expired {
-				reason := "no checks reported 15 minutes after PR creation; enable workflows on the work repository and verify they run on this PR"
-				blocked := *run
-				blocked.Status, blocked.BlockReason = "blocked", &reason
-				db.EXPECT().MarkBlocked(run.RunID, reason, mock.Anything, []string{run.Status}).Return(&blocked, nil).Once()
-				rows, err := CheckOnce(deps)
-				require.NoError(t, err)
-				require.Equal(t, []*store.WatcherRun{&blocked}, rows)
-				return
-			}
-			if tc.failedRead {
-				rows, err := CheckOnce(deps)
-				require.NoError(t, err)
-				require.Empty(t, rows)
-				require.Contains(t, logs.String(), "deferring PR watch")
-				return
-			}
-			// Independently drive the existing CI/review stages with the real
-			// decoded observation, isolating GitHub from unrelated watcher reads.
-			reality, err := c.FetchPRReality("o/r", 45, 4)
+			rows, err := CheckOnce(PassDependencies{
+				DB: db, Fetch: c, Now: func() time.Time { return created.Add(16 * time.Minute) }, Stderr: &logs,
+			})
 			require.NoError(t, err)
-			require.True(t, reality.RollupKnown)
-			require.Equal(t, tc.check, reality.RollupHasChecks)
-			require.Equal(t, tc.check, reality.CIGreen)
-			s := newReconcileState(run, reality, db, nil, deps.Notifier, &logs)
-			s.now = deps.Now
-			_, stop, err := s.externalChecks()
-			require.NoError(t, err)
-			require.False(t, stop)
-			require.Equal(t, tc.check, s.reality.CIGreen)
+			require.Empty(t, rows)
+			require.Contains(t, logs.String(), "deferring PR watch")
 		})
 	}
+}
+
+func TestExternalWatcherCheckTimeoutIsolatesSameNumberIssue(t *testing.T) {
+	created := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	c, github, _ := client(t)
+	db := NewMockStore(t)
+	external := externalWatchRun()
+	local := *external
+	local.RunID, local.SourceRepository, local.Approval, local.PRNumber = fixtureRunID(13), "", nil, nil
+	var issueCalls [][]string
+	notifier := &LiveNotifier{Notifications: runnotify.Notifier{GH: func(args []string) gh.Result {
+		issueCalls = append(issueCalls, args)
+		return gh.Result{}
+	}}}
+	var issueReads []string
+	deps := PassDependencies{DB: db, Fetch: c, Notifier: notifier, Now: func() time.Time { return created.Add(15 * time.Minute) },
+		Stderr: &bytes.Buffer{}, FetchIssueContract: func(repo string, issue int) (string, string, error) {
+			issueReads = append(issueReads, fmt.Sprintf("%s#%d", repo, issue))
+			return "", "", nil
+		}}
+	realityReads(t, github, externalWatchData(created), "[[]]", threadPage(t, []any{}, false, nil), 0, "[]", "abc")
+	db.EXPECT().ListPRWatchRuns().Return([]*store.WatcherRun{external, &local}, nil).Once()
+	db.EXPECT().RecordIssueLabelProjectionObservation(external.RunID, external.Status, 45, external.Branch, mock.Anything, mock.Anything).Return(external, true, nil).Once()
+	reason := "no checks reported 15 minutes after PR creation; enable workflows on the work repository and verify they run on this PR"
+	blocked := *external
+	blocked.Status, blocked.BlockReason = "blocked", &reason
+	db.EXPECT().MarkBlocked(external.RunID, reason, mock.Anything, []string{external.Status}).Return(&blocked, nil).Once()
+	localReason := "PR watcher cannot verify a run without pr_number"
+	localBlocked := local
+	localBlocked.Status, localBlocked.BlockReason = "blocked", &localReason
+	db.EXPECT().MarkBlocked(local.RunID, localReason, mock.Anything, []string{local.Status}).Return(&localBlocked, nil).Once()
+	rows, err := CheckOnce(deps)
+	require.NoError(t, err)
+	require.Equal(t, []*store.WatcherRun{&blocked, &localBlocked}, rows)
+	require.Empty(t, issueReads)
+	require.Equal(t, [][]string{{"issue", "comment", "12", "--repo", "o/r", "--body", runnotify.BlockedCommentBody(localReason, local.RunID)}}, issueCalls)
 }
 
 func TestExternalMergeUsesOnlyRecordedWorkPR(t *testing.T) {
@@ -119,6 +153,9 @@ func TestExternalMergeUsesOnlyRecordedWorkPR(t *testing.T) {
 			g := NewMockMergeGitHub(t)
 			pr := mergePull()
 			objectOrEmpty(pr.Get("base")).Set("ref", base)
+			objectOrEmpty(objectOrEmpty(pr.Get("base")).Get("repo")).Set("full_name", "O/R")
+			objectOrEmpty(objectOrEmpty(pr.Get("head")).Get("repo")).Set("full_name", "O/R")
+			pr.Set("url", "https://api.github.com/repos/O/R/pulls/45")
 			expectMergeRead(t, g, "repos/o/r/pulls/45", false, pr)
 			c := &MergeClient{GitHub: g}
 			if base != "main" {

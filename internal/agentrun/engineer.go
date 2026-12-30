@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/uuta/sushisoup/internal/gh"
@@ -234,7 +235,7 @@ func submitOnce(db Store, a store.EngineerReport, tree string, d Dependencies) (
 	if e != nil {
 		return nil, false, e
 	}
-	if gh.RemoteRepository(strip(remote)) != a.Repo {
+	if !strings.EqualFold(gh.RemoteRepository(strip(remote)), a.Repo) {
 		return nil, false, store.EngineerRejected("worktree origin does not match the assigned repository")
 	}
 	if _, e = git("merge-base", "--is-ancestor", a.Base, a.Head); e != nil {

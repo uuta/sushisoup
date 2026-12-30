@@ -135,7 +135,7 @@ func (w *Runner) command(args []string, out, errout io.Writer, setup ...func() (
 				if err != nil {
 					return err
 				}
-				if strings.Contains(destination, "\n") || gh.RemoteRepository(destination) != selected.Repo {
+				if strings.Contains(destination, "\n") || !strings.EqualFold(gh.RemoteRepository(destination), selected.Repo) {
 					return baseError("push destination does not match the assigned GitHub repository")
 				}
 				if selected.SourceRepository != "" {
@@ -143,7 +143,7 @@ func (w *Runner) command(args []string, out, errout io.Writer, setup ...func() (
 					if err != nil {
 						return err
 					}
-					return w.CheckExternalTaskCommits(*wt, base, *remote, head, selected.SourceRepository, selected.Issue, published.FetchedSHA)
+					return w.CheckExternalTaskCommits(*wt, base, *remote, head, selected.SourceRepository, selected.Repo, selected.Issue, selected.ID, published.FetchedSHA)
 				}
 				return w.CheckFollowupIssueCommits(*wt, base, *remote, *branch, head, selected.Repo, selected.Issue)
 			})

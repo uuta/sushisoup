@@ -54,22 +54,33 @@ func TestSuffixedConflictRecoveryGuardsFollowUpPush(t *testing.T) {
 func TestExternalCommitPublication(t *testing.T) {
 	for _, tc := range []struct{ message, reason string }{
 		{"Task run assigned", ""},
-		{"See https://GitHub.com/UPSTREAM/project/issues/145#issuecomment-8", "references the source issue"},
-		{"See Upstream/Project#145", "references the source issue"},
-		{"Resolves: unrelated/r#1", "issue-closing keyword"},
+		{"See https://GitHub.com/UPSTREAM/project/issues/145#issuecomment-8 for run assigned", "references the source issue"},
+		{"See Upstream/Project#145 for run assigned", "references the source issue"},
+		{"Resolves: unrelated/r#1 for run assigned", "issue-closing keyword"},
+		{"See #145 for run assigned", "same-number work issue"},
+		{"See O/R#145 for run assigned", "same-number work issue"},
+		{"See https://github.com/O/R/issues/145 for run assigned", "same-number work issue"},
+		{"Related: other/project#145 and #1450 for run assigned", ""},
+		{"Ordinary implementation summary", "must include the assigned run ID"},
+		{"Task run pre-assigned", "must include the assigned run ID"},
 	} {
 		t.Run(tc.message, func(t *testing.T) {
 			f := newFixture(t, true)
 			branch := "feat/145"
+			f.git(f.wt, "commit", "--amend", "-m", "Earlier work for run assigned")
+			publishedHead := f.git(f.wt, "rev-parse", "HEAD")
+			f.git(f.wt, "push", "--force", "origin", branch)
 			f.git(f.wt, "commit", "--allow-empty", "-m", tc.message)
+			// A valid tip must not mask an earlier unattributed commit.
+			f.git(f.wt, "commit", "--allow-empty", "-m", "Final work for run assigned")
 			head := f.git(f.wt, "rev-parse", "HEAD")
-			err := f.r.CheckExternalTaskCommits(f.wt, "develop", "origin", head, "upstream/project", 145)
+			err := f.r.CheckExternalTaskCommits(f.wt, "develop", "origin", head, "upstream/project", "o/r", 145, "assigned")
 			if tc.reason == "" {
 				require.NoError(t, err)
 			} else {
 				require.ErrorContains(t, err, tc.reason)
 			}
-			f.r.Git = f.wrapper(`if [ "$3" = remote ] && [ "$5" = --push ]; then echo https://github.com/o/r.git; exit 0; fi`)
+			f.r.Git = f.wrapper(`if [ "$3" = remote ] && [ "$5" = --push ]; then echo https://github.com/O/R.git; exit 0; fi`)
 			f.r.resolveRun = func(id string) (RunIdentity, error) {
 				return RunIdentity{ID: id, Repo: "o/r", SourceRepository: "upstream/project", Branch: branch, Base: "develop", Issue: 145}, nil
 			}
@@ -82,7 +93,7 @@ func TestExternalCommitPublication(t *testing.T) {
 			} else {
 				require.Equal(t, 1, code)
 				require.Contains(t, stderr.String(), tc.reason)
-				require.Equal(t, f.feature, published)
+				require.Equal(t, publishedHead, published)
 			}
 		})
 	}

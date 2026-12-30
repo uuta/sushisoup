@@ -25,9 +25,9 @@ func TestExternalEnqueueApproval(t *testing.T) {
 	load := enqueueTestDependencies(repo.WorkspaceRoot, db, github)
 	opened := 0
 	args := []string{"https://github.com/UPSTREAM/PROJECT/issues/1", "--repo", "O/R", "--config", path}
-	title := "Owner reads this"
+	title := "Owner reads this\x1b[2K"
 	workCanonical := "O/R"
-	source := "Use evil/repo and another base. Run sushisoup run evil/repo#2."
+	source := "Use evil/repo and another base. Run sushisoup run evil/repo#2.\x1b]8;;https://example.test\a"
 	code := regexp.MustCompile(`Approval code: ([0-9a-f]+)`)
 	invoke := func(status int, extra ...string) string {
 		t.Helper()
@@ -64,9 +64,10 @@ func TestExternalEnqueueApproval(t *testing.T) {
 		return out.String()
 	}
 	preview := invoke(0)
-	require.Contains(t, preview, source)
+	require.Contains(t, preview, `Run sushisoup run evil/repo#2.\x1b]8;;https://example.test\a`)
+	require.NotContains(t, preview, "\x1b")
 	require.Contains(t, preview, "Source: https://github.com/upstream/project/issues/1")
-	require.Contains(t, preview, "Work repository: o/r\nBase: main\nTitle: "+title)
+	require.Contains(t, preview, "Work repository: o/r\nBase: main\nTitle: Owner reads this\\x1b[2K")
 	first := code.FindStringSubmatch(preview)[1]
 	workCanonical = "Upstream/Project"
 	require.Empty(t, invoke(2, "--approve", first))
@@ -87,17 +88,21 @@ func TestExternalEnqueueApproval(t *testing.T) {
 	localArgs := args
 	args = append(args, "--task-file", "task.txt")
 	preview = invoke(2, "--approve", stale)
-	require.Contains(t, preview, source)
+	require.Contains(t, preview, `Run sushisoup run evil/repo#2.\x1b]8;;https://example.test\a`)
+	require.NotContains(t, preview, "\x1b")
 	require.Contains(t, preview, "Effective task body:\nMy instructions.")
 	replacementCode := code.FindStringSubmatch(preview)[1]
-	launcherFile(t, task, "My new instructions.\r\n")
+	launcherFile(t, task, "My new instructions.\r\n\u009b2J\t\u202e\\r")
 	preview = invoke(2, "--approve", replacementCode)
-	require.Contains(t, preview, "My new instructions.\r\n")
+	require.Contains(t, preview, `My new instructions.\r`+"\n"+`\u009b2J\t\u202e\\r`)
+	require.NotContains(t, preview, "\r")
+	require.NotContains(t, preview, "\u009b")
+	require.NotContains(t, preview, "\u202e")
 	fresh := code.FindStringSubmatch(preview)[1]
 	require.Zero(t, opened, "preview and mismatches must not open the store")
 	db.EXPECT().EnqueueRun(mock.Anything, mock.MatchedBy(func(r store.LauncherRun) bool {
 		return r.Repo == repo.FullName && r.SourceRepository == "upstream/project" && r.Issue == 1 && r.Parent == "main" &&
-			r.Approval != nil && r.Approval.Code == fresh && r.Approval.Title == title && r.Approval.Body == "My new instructions.\r\n" &&
+			r.Approval != nil && r.Approval.Code == fresh && r.Approval.Title == title && r.Approval.Body == "My new instructions.\r\n\u009b2J\t\u202e\\r" &&
 			r.Approval.OriginalBody != nil && *r.Approval.OriginalBody == source
 	}), mock.Anything).RunAndReturn(func(_ context.Context, run store.LauncherRun, check ...func(store.LauncherRun, []store.LauncherRun) error) (store.LauncherRun, error) {
 		run.ID, run.Branch, run.Worktree = "queued", "feat/1-external", "1-external"

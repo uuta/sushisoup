@@ -129,14 +129,14 @@ func (w *worker) matchingPR(run *store.PMRun, head string, hostArgs ...string) (
 		if e != nil {
 			return nil, e
 		}
-		if repository.Get("full_name") != repo {
+		if !strings.EqualFold(text(repository, "full_name"), repo) {
 			continue
 		}
 		user, e := strictObject(getDefault(h, "user"))
 		if e != nil {
 			return nil, e
 		}
-		if user.Get("login") != owner || h.Get("ref") != branch {
+		if !strings.EqualFold(text(user, "login"), owner) || h.Get("ref") != branch {
 			continue
 		}
 		owned = append(owned, row)
@@ -164,13 +164,13 @@ func (w *worker) matchingPR(run *store.PMRun, head string, hostArgs ...string) (
 		if e != nil {
 			return nil, e
 		}
-		mismatch = repository.Get("full_name") != repo
+		mismatch = !strings.EqualFold(text(repository, "full_name"), repo)
 	}
 	if mismatch {
 		return nil, prePR(prCoordinatesMismatch, "existing PR does not match reviewed head/base/repository coordinates")
 	}
 	if !run.HasWritableTaskIssue() {
-		if err := basesync.ValidateExternalTaskText(run.SourceRepository, run.Issue, text(row, "title"), text(row, "body")); err != nil {
+		if err := basesync.ValidateExternalTaskText(run.SourceRepository, run.Repository, run.Issue, text(row, "title"), text(row, "body")); err != nil {
 			return nil, prePR(prCoordinatesMismatch, err.Error())
 		}
 	}
@@ -315,7 +315,7 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 		body += "\n\n" + section
 	}
 	if !run.HasWritableTaskIssue() {
-		if err := basesync.ValidateExternalTaskText(run.SourceRepository, run.Issue, title, body); err != nil {
+		if err := basesync.ValidateExternalTaskText(run.SourceRepository, run.Repository, run.Issue, title, body); err != nil {
 			return 0, prePR("external_pr_text_refused", err.Error())
 		}
 	}

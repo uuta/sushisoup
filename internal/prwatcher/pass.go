@@ -127,6 +127,11 @@ func CheckOnce(d PassDependencies) ([]*store.WatcherRun, error) {
 			continue
 		}
 		owned := reality.Exists && equalPR(integerIdentity(reality.PRNumber), run.PRNumber) && reality.HeadBranch == run.Branch
+		if owned && !run.HasWritableTaskIssue() && !reality.Merged && !reality.Closed &&
+			reality.BaseBranch == run.ParentBranch && !reality.RollupKnown {
+			fmt.Fprintf(d.Stderr, "WARN: deferring PR watch for run %s: required checks observation could not be verified\n", run.RunID)
+			continue
+		}
 		absent := !reality.Exists && equalPR(integerIdentity(reality.PRNumber), run.PRNumber)
 		if owned || absent {
 			var row *store.WatcherRun

@@ -33,10 +33,10 @@ func (s *reconcileState) externalChecks() (*store.WatcherRun, bool, error) {
 		return row, true, err
 	}
 	r := s.reality
-	if r.RollupKnown && r.RollupHasChecks && len(r.RequiredChecks) > 0 {
+	if r.RollupHasChecks {
 		return s.current, false, nil
 	}
-	if r.RollupKnown && !r.RollupHasChecks && len(r.RequiredChecks) == 0 && !r.CreatedAt.IsZero() {
+	if !r.CreatedAt.IsZero() {
 		now := s.now
 		if now == nil {
 			now = time.Now

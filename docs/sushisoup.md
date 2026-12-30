@@ -65,7 +65,9 @@ Run the command once to preview the source title and body, resolved work
 repository and base, and approval code. Use `--task-file PATH` to supply your
 own task body. The preview includes both bodies in that case. The original
 stays in the enqueue record as evidence and the replacement is the approved
-contract. A preview writes nothing.
+contract. The preview shows control characters and literal backslashes as
+escape sequences so the terminal cannot interpret them. A preview writes
+nothing.
 
 ```sh
 sushisoup run https://github.com/upstream/project/issues/123 --repo owner/fork --base main
@@ -81,9 +83,10 @@ logins. Approve only text you have read and are prepared to let it act on.
 
 Use the printed run ID with `sushisoup run-evidence --run ID` and
 `sushisoup resume --run ID`. Slack identifies the run by its ID, source, base
-and status. Use the run ID in commits, pull requests and filed findings.
-Publication refuses links or qualified references to the source issue and
-GitHub closing directives. The runner opens the PR in the fork. The owner can
+and status. Include the assigned run ID in each commit message, pull request
+and filed finding. Publication refuses references to either task issue,
+including bare issue numbers that would link the same-number fork issue,
+and GitHub closing directives. The runner opens the PR in the fork. The owner can
 open an upstream PR by hand later.
 
 A confirmed empty check rollup keeps an external PR out of `ready_to_merge`.

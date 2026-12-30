@@ -270,7 +270,7 @@ func (w *Runner) Integrate(wt, base, remote, expected, managed string, fetch, sn
 	if len(selected) != 0 && selected[0].SourceRepository != "" {
 		run := selected[0]
 		message += "\n\nTask run " + run.ID + "."
-		if err := ValidateExternalTaskText(run.SourceRepository, run.Issue, message); err != nil {
+		if err := ValidateExternalTaskText(run.SourceRepository, run.Repo, run.Issue, message); err != nil {
 			return o, err
 		}
 	}

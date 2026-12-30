@@ -7,8 +7,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/uuta/sushisoup/internal/config"
@@ -83,11 +85,27 @@ func (t externalEnqueue) preview(out io.Writer, repo string) {
 	if t.approval.OriginalBody != nil {
 		original = *t.approval.OriginalBody
 	}
-	fmt.Fprintf(out, "Source: %s\nWork repository: %s\nBase: %s\nTitle: %s\n\nSource body:\n%s\n", store.TaskIssueURL(t.source, t.number), repo, t.base, t.approval.Title, original)
+	fmt.Fprintf(out, "Source: %s\nWork repository: %s\nBase: %s\nTitle: %s\n\nSource body:\n%s\n", store.TaskIssueURL(t.source, t.number), repo, t.base, previewText(t.approval.Title), previewText(original))
 	if t.approval.OriginalBody != nil {
-		fmt.Fprintf(out, "\nEffective task body:\n%s\n", t.approval.Body)
+		fmt.Fprintf(out, "\nEffective task body:\n%s\n", previewText(t.approval.Body))
 	}
 	fmt.Fprintf(out, "\nApproval code: %s\nRepeat the same command with --approve %s to queue the run.\n", t.approval.Code, t.approval.Code)
+}
+
+// Preserve line breaks and printable text while making control characters
+// and literal backslashes distinguishable in the preview.
+func previewText(text string) string {
+	var out strings.Builder
+	for _, r := range text {
+		switch {
+		case r == '\n', unicode.IsPrint(r) && r != '\\':
+			out.WriteRune(r)
+		default:
+			quoted := strconv.QuoteRuneToASCII(r)
+			out.WriteString(quoted[1 : len(quoted)-1])
+		}
+	}
+	return out.String()
 }
 
 func (c cycle) enqueueExternal(repo config.Repository, t externalEnqueue) (string, error) {

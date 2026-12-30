@@ -472,6 +472,7 @@ func (c *Client) fetchRequiredChecks(repo string, pr int, rollup any, head strin
 		return nil, false, e
 	}
 	fallback := strings.Contains(pytext.Lower(r.Err), "no required checks reported")
+	requiredRead := fallback || strings.TrimSpace(r.Out) != ""
 	var raw []any
 	if !fallback {
 		raw, e = parseChecks(r)
@@ -486,7 +487,7 @@ func (c *Client) fetchRequiredChecks(repo string, pr int, rollup any, head strin
 			return nil, false, e
 		}
 		if strings.Contains(pytext.Lower(r.Err), "no checks reported") {
-			return []RequiredCheck{}, r.Code == 0 || r.Code == 1, nil
+			return []RequiredCheck{}, requiredRead && (r.Code == 0 || r.Code == 1), nil
 		}
 		raw, e = parseChecks(r)
 		if e != nil {
@@ -534,7 +535,7 @@ func (c *Client) fetchRequiredChecks(repo string, pr int, rollup any, head strin
 		}
 		checks = append(checks, RequiredCheck{Name: name, URL: url, Bucket: bucket, State: text(o.Get("state")), Workflow: text(o.Get("workflow")), Description: RedactFailureText(o.Get("description")), Evidence: evidence})
 	}
-	return checks, r.Code == 0 && strings.TrimSpace(r.Out) != "" && len(checks) == 0, nil
+	return checks, requiredRead && (len(checks) > 0 || r.Code == 0 && strings.TrimSpace(r.Out) != ""), nil
 }
 func (c *Client) FetchPRHeadSHA(repo string, pr int) (string, error) {
 	o, e := c.rereadPR(repo, pr, "headRefOid", "after required checks")
