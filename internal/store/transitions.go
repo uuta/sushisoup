@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+
+	"github.com/uuta/sushisoup/internal/gh"
 )
 
 // runTransitions is the sole policy for run status changes. Empty means insertion.
@@ -44,7 +46,7 @@ func transitionValue(previous, next string) string {
 // RegisterRunTransitionAlerts also sees manual SQL and finished runs. The migration
 // records activation time; predeployment history is audited separately, not paged.
 func (s *Store) RegisterRunTransitionAlerts(ctx context.Context, repos []string) error {
-	rows, err := s.conn.Query(ctx, `SELECT r.run_id::text,r.repository_full_name,r.github_issue_number,
+	rows, err := s.conn.Query(ctx, `SELECT r.run_id::text,r.repository_full_name,r.github_issue_number,r.source_repository,r.parent_branch,
  r.runner_id,r.machine_id,h.new_orchestration_generation::text,h.history_id,
  COALESCE(h.previous_status,''),h.new_status
  FROM run_status_history h JOIN agent_runs r ON r.run_id=h.agent_run_id
@@ -62,7 +64,9 @@ func (s *Store) RegisterRunTransitionAlerts(ctx context.Context, repos []string)
 		var n MonitorNotification
 		var repo, previous, next string
 		var issue int
-		if err := rows.Scan(&n.RunID, &repo, &issue, &n.Runner, &n.Machine, &n.Generation, &n.EpisodeID, &previous, &next); err != nil {
+		var source gh.TaskSource
+		var base string
+		if err := rows.Scan(&n.RunID, &repo, &issue, &source.SourceRepository, &base, &n.Runner, &n.Machine, &n.Generation, &n.EpisodeID, &previous, &next); err != nil {
 			rows.Close()
 			return err
 		}
@@ -73,7 +77,10 @@ func (s *Store) RegisterRunTransitionAlerts(ctx context.Context, repos []string)
 		n.Rule = "unlisted_run_transition"
 		n.Level = "warning"
 		n.Threshold = 1
-		n.Message = fmt.Sprintf("sushisoup unlisted run transition\nhttps://github.com/%s/issues/%d\n%s -> %s\nhistory_id: %d\ngeneration: %s\nObservation only; transition was allowed.", repo, issue, previous, next, n.EpisodeID, n.Generation)
+		n.Message = fmt.Sprintf("sushisoup unlisted run transition\n%s\n%s -> %s\nhistory_id: %d\ngeneration: %s\nObservation only; transition was allowed.", source.IssueURL(repo, issue), previous, next, n.EpisodeID, n.Generation)
+		if !source.HasWritableIssue() {
+			n.Message += fmt.Sprintf("\nrun: %s\nwork repository: %s\nbase: %s", n.RunID, repo, base)
+		}
 		alerts = append(alerts, n)
 	}
 	rows.Close()

@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 
+	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/runnotify"
 	"github.com/uuta/sushisoup/internal/store"
 	"strconv"
@@ -28,7 +30,7 @@ func (w *worker) fileObservation(run *store.PMRun) {
 	if reserved == nil {
 		return
 	}
-	if err = w.publishObservation(repo, issue, reserved.Observation); err != nil {
+	if err = w.publishObservation(run, reserved.Observation); err != nil {
 		fmt.Fprintf(w.errout, "WARN: observation from submission %s for %s#%d not filed; not retried: %s\n", reserved.SubmissionID, repo, issue, err)
 	}
 }
@@ -36,9 +38,22 @@ func (w *worker) fileObservation(run *store.PMRun) {
 // publishObservation performs the single GitHub write. A comment goes only to
 // an open Issue in the run repository that carries the observation label;
 // any other target is refused without writing.
-func (w *worker) publishObservation(repo string, issue int, note store.Observation) error {
+func (w *worker) publishObservation(run *store.PMRun, note store.Observation) error {
+	repo := run.Repository
+	attribution := fmt.Sprintf("#%d", run.Issue)
+	if !run.HasWritableIssue() {
+		if note.ExistingIssue != nil && *note.ExistingIssue == run.Issue {
+			return fmt.Errorf("observation target is the same-number work repository issue")
+		}
+		enabled, err := w.workIssuesEnabled(repo)
+		if err != nil || !enabled {
+			return err
+		}
+		attribution = "run " + run.RunID
+		repo = gh.ResidualHost + "/" + repo
+	}
 	points := fmt.Sprintf("- Location: %s\n- Concern: %s\n- Benefit: %s", note.Location, note.Concern, note.Benefit)
-	args := []string{"issue", "create", "--repo", repo, "--title", note.Summary, "--label", observationLabel, "--body", fmt.Sprintf("%s\n\nNoticed by the sushisoup Engineer while working on #%d. Not queued for sushisoup; the owner decides whether to adopt it.", points, issue)}
+	args := []string{"issue", "create", "--repo", repo, "--title", note.Summary, "--label", observationLabel, "--body", fmt.Sprintf("%s\n\nNoticed by the sushisoup Engineer while working on %s. Not queued for sushisoup; the owner decides whether to adopt it.", points, attribution)}
 	if note.ExistingIssue != nil {
 		target := strconv.Itoa(*note.ExistingIssue)
 		raw, err := w.gh([]string{"issue", "view", target, "--repo", repo, "--json", "state,labels"})
@@ -55,7 +70,10 @@ func (w *worker) publishObservation(repo string, issue int, note store.Observati
 		if view.State != "OPEN" || !slices.ContainsFunc(view.Labels, func(l struct{ Name string }) bool { return l.Name == observationLabel }) {
 			return fmt.Errorf("existing_issue #%s is not an open %s Issue", target, observationLabel)
 		}
-		args = []string{"issue", "comment", target, "--repo", repo, "--body", fmt.Sprintf("Noticed again by the sushisoup Engineer while working on #%d: %s\n\n%s", issue, note.Summary, points)}
+		args = []string{"issue", "comment", target, "--repo", repo, "--body", fmt.Sprintf("Noticed again by the sushisoup Engineer while working on %s: %s\n\n%s", attribution, note.Summary, points)}
+	}
+	if err := runPublication(run).ValidatePublication(note.Summary + "\n" + args[len(args)-1]); err != nil {
+		return err
 	}
 	_, err := w.gh(args)
 	return err
@@ -71,4 +89,19 @@ func (w *worker) gh(args []string) (string, error) {
 		return "", fmt.Errorf("gh exited %d", r.Code)
 	}
 	return r.Out, nil
+}
+
+func (w *worker) workIssuesEnabled(repo string) (bool, error) {
+	raw, err := w.gh([]string{"api", "repos/" + repo, "--hostname", gh.ResidualHost, "--jq", ".has_issues"})
+	if err != nil {
+		return false, err
+	}
+	switch strings.TrimSpace(raw) {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, fmt.Errorf("could not verify Issues setting for %s", repo)
+	}
 }

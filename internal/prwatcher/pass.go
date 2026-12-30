@@ -82,6 +82,10 @@ func (d PassDependencies) reconcile(run *store.WatcherRun, r PRReality) (*store.
 	s.ciValidator = d.CIRetry
 	s.ciRerunner = d.CIRerun
 	s.ciClient = d.CIClient
+	if !run.HasWritableIssue() && len(r.RequiredChecks) == 0 {
+		created, err := time.Parse(time.RFC3339Nano, r.CreatedAt)
+		s.noExternalChecks = err == nil && !d.Now().Before(created.Add(15*time.Minute))
+	}
 	return s.reconcile()
 }
 
@@ -124,9 +128,13 @@ func CheckOnce(d PassDependencies) ([]*store.WatcherRun, error) {
 			fmt.Fprintf(d.Stderr, "WARN: deferring PR watch for %s#%d: %s\n", repo, issue, e)
 			continue
 		}
+		if !run.HasWritableIssue() && !reality.Merged && !reality.Closed && reality.ChecksReadFailed {
+			fmt.Fprintf(d.Stderr, "WARN: deferring PR watch for run %s: checks read was unverified\n", run.RunID)
+			continue
+		}
 		owned := reality.Exists && equalPR(integerIdentity(reality.PRNumber), run.PRNumber) && reality.HeadBranch == run.Branch
 		absent := !reality.Exists && equalPR(integerIdentity(reality.PRNumber), run.PRNumber)
-		if owned || absent {
+		if run.HasWritableIssue() && (owned || absent) {
 			var row *store.WatcherRun
 			var applied bool
 			e = safeNotify(func() error {

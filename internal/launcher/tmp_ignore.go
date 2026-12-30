@@ -19,6 +19,9 @@ func TmpIgnoreSlackText(repo string, issue int) string {
 }
 
 func (c cycle) warnTmpIgnore(run store.LauncherRun, tree string) {
+	if !run.HasWritableIssue() {
+		return
+	}
 	if _, present := run.Metadata["tmp_ignore_warning"]; present {
 		return
 	}

@@ -130,22 +130,27 @@ func TestSiblingRunIsolation(t *testing.T) {
 func TestRunsPerBaseMigration(t *testing.T) {
 	db, _ := testStore(t)
 	ctx := t.Context()
-	apply := func(direction string) error {
-		raw, err := os.ReadFile("../../app/db/039_runs_per_base." + direction + ".sql")
+	apply := func(name, direction string) error {
+		raw, err := os.ReadFile("../../app/db/" + name + "." + direction + ".sql")
 		require.NoError(t, err)
 		_, err = db.conn.Exec(ctx, string(raw))
 		return err
 	}
-	require.NoError(t, apply("down"))
+	require.NoError(t, apply("040_external_tasks", "down"))
+	const migration = "039_runs_per_base"
+	require.NoError(t, apply(migration, "down"))
+	insert := func(number int, base, status string, pr *int) error {
+		_, err := db.conn.Exec(ctx, `INSERT INTO agent_runs
+            (repository_full_name,github_issue_number,parent_branch,branch_name,status,pr_number,block_reason,runner_id,machine_id,worktree_basename,tmux_window,metadata)
+            VALUES ('o/r',$1,$2,'feat/'||$1::int||'-'||$2,$3,$4,CASE WHEN $3='blocked' THEN 'waiting for owner' END,'runner','machine',$1::int||'-'||$2,'window',jsonb_build_object('orchestration_generation',gen_random_uuid(),'orchestration_mode','finite_steps','review_backend','noninteractive'))`, number, base, status, pr)
+		return err
+	}
 	for i, status := range watcherStatuses {
-		run, err := db.AcquireClaim(ctx, launcherClaim(t, db, i+1))
-		require.NoError(t, err)
 		base := "main"
 		if status == "blocked" {
 			base = "develop"
 		}
-		launcherExec(t, db, `UPDATE agent_runs SET status=$2,parent_branch=$3,pr_number=$4,
- block_reason=CASE WHEN $2='blocked' THEN 'waiting for owner' END WHERE run_id=$1`, run.ID, status, base, 100+i)
+		require.NoError(t, insert(i+1, base, status, new(100+i)))
 	}
 	snapshot := func() string {
 		var raw string
@@ -153,21 +158,16 @@ func TestRunsPerBaseMigration(t *testing.T) {
 		return raw
 	}
 	original := snapshot()
-	require.NoError(t, apply("up"))
+	require.NoError(t, apply(migration, "up"))
 	require.JSONEq(t, original, snapshot())
-	require.NoError(t, apply("down"))
+	require.NoError(t, apply(migration, "down"))
 	require.JSONEq(t, original, snapshot())
-	require.NoError(t, apply("up"))
+	require.NoError(t, apply(migration, "up"))
 
-	queued := launcherClaim(t, db, 1)
-	queued.Parent = "develop"
-	_, err := db.EnqueueRun(ctx, queued)
-	require.NoError(t, err)
+	require.NoError(t, insert(1, "develop", "ready", nil))
 	multi := snapshot()
-	require.ErrorContains(t, apply("down"), "could not create unique index")
+	require.ErrorContains(t, apply(migration, "down"), "could not create unique index")
 	launcherExec(t, db, "ROLLBACK")
 	require.JSONEq(t, multi, snapshot())
-	queued.Parent = "release"
-	_, err = db.EnqueueRun(ctx, queued)
-	require.NoError(t, err)
+	require.NoError(t, insert(1, "release", "ready", nil))
 }

@@ -1,8 +1,6 @@
 package store
 
 import (
-	"fmt"
-
 	"github.com/uuta/sushisoup/internal/basesync"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
@@ -124,8 +122,10 @@ ORDER BY e.generation,d.finding_ordinal`, current.Get("run_id"), job.Generation,
 		}
 		plan = &RewritePlan{
 			Title: pyjson.Str(row.Get("title")), Contract: pyjson.Str(row.Get("body")),
-			URL:         fmt.Sprintf("https://github.com/%s/issues/%d", run.Repository, run.Issue),
 			InitialBase: pyjson.Str(row.Get("initial")), HeadSHA: pyjson.Str(step.Get("head_sha")),
+		}
+		if run.HasWritableIssue() {
+			plan.URL = run.IssueURL(run.Repository, run.Issue)
 		}
 		plan.RestoreSHA, _ = step.Get("restore_sha").(string)
 		reserved, e := reservedRestore(tx.tx, run.RunID, job.Generation, job.ID)

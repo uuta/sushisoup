@@ -128,20 +128,20 @@ func (c *MergeClient) ObserveMerge(run *store.WatcherRun) (*store.MergeObservati
 	// Keep Python's short circuit order, including malformed nested .get values.
 	// The PR's actual base is authoritative: an owner may retarget a PR away
 	// from the run's parent_branch, so the base ref is not a coordinate.
-	mismatch := !pyjson.Equal(pr.Get("number"), number) || !pyjson.Equal(pr.Get("url"), "https://api.github.com/"+endpoint) || !pyjson.Equal(h.Get("ref"), run.Branch)
+	mismatch := !pyjson.Equal(pr.Get("number"), number) || !gh.SameRepository(pr.Get("url"), "https://api.github.com/"+endpoint) || !pyjson.Equal(h.Get("ref"), run.Branch)
 	if !mismatch {
 		name, e := mergeGet(h.Get("repo"), "full_name")
 		if e != nil {
 			return nil, e
 		}
-		mismatch = !pyjson.Equal(name, repo)
+		mismatch = !gh.SameRepository(name, repo)
 	}
 	if !mismatch {
 		name, e := mergeGet(b.Get("repo"), "full_name")
 		if e != nil {
 			return nil, e
 		}
-		mismatch = !pyjson.Equal(name, repo)
+		mismatch = !gh.SameRepository(name, repo)
 	}
 	if mismatch {
 		return outcome("pr_coordinates_mismatch")
@@ -158,9 +158,13 @@ func (c *MergeClient) ObserveMerge(run *store.WatcherRun) (*store.MergeObservati
 	if len(s) != 40 || strings.Trim(s, "0123456789abcdef") != "" {
 		return nil, runtimeError("merged PR has no valid head SHA")
 	}
-	events, e := c.read(fmt.Sprintf("repos/%s/issues/%s/timeline?per_page=100", repo, strconv.Itoa(run.Issue)), true)
-	if e != nil {
-		return nil, e
+	var events []any
+	if run.HasWritableIssue() {
+		result, err := c.read(fmt.Sprintf("repos/%s/issues/%s/timeline?per_page=100", repo, strconv.Itoa(run.Issue)), true)
+		if err != nil {
+			return nil, err
+		}
+		events = result.([]any)
 	}
 	badTime := func() (*store.MergeObservation, error) {
 		return nil, runtimeError("GitHub merge/timeline timestamps are malformed")
@@ -180,7 +184,7 @@ func (c *MergeClient) ObserveMerge(run *store.WatcherRun) (*store.MergeObservati
 	if !ok || !typed || raw != pytext.Strip(raw) || !aware(raw) {
 		return badTime()
 	}
-	for _, event := range events.([]any) {
+	for _, event := range events {
 		ev, ok := event.(*pyjson.Object)
 		if !ok {
 			return badTime()
@@ -196,9 +200,9 @@ func (c *MergeClient) ObserveMerge(run *store.WatcherRun) (*store.MergeObservati
 			}
 		}
 	}
-	if run.PRNumber == nil {
+	if run.HasWritableIssue() && run.PRNumber == nil {
 		linked := false
-		for _, event := range events.([]any) {
+		for _, event := range events {
 			ev := event.(*pyjson.Object)
 			if !pyjson.Equal(ev.Get("event"), "cross-referenced") {
 				continue
@@ -257,7 +261,7 @@ func ReconcileMerges(db Store, repos map[string]config.Repository, observer Merg
 		if !ok || !cfg.Enabled {
 			continue
 		}
-		label := repo + "#" + strconv.Itoa(run.Issue)
+		label := run.TaskReference(repo, run.Issue, run.RunID)
 		evidence, e := observer.ObserveMerge(run)
 		if e != nil {
 			if !(runtimeFamily(e) || reviewprotocol.IsClass(e, reviewprotocol.ClassKeyError, reviewprotocol.ClassTypeError, reviewprotocol.ClassAttributeError)) {
@@ -275,7 +279,7 @@ func ReconcileMerges(db Store, repos map[string]config.Repository, observer Merg
 			return nil, reviewprotocol.NewError(reviewprotocol.ClassKeyError, "outcome")
 		}
 		if outcome != "merged" {
-			if run.Status == "blocked" && (outcome == "no_matching_pr" || (outcome == "not_merged" && valueOrZero(evidence.PRState) == "closed")) {
+			if run.HasWritableIssue() && run.Status == "blocked" && (outcome == "no_matching_pr" || (outcome == "not_merged" && valueOrZero(evidence.PRState) == "closed")) {
 				eligible[repo] = append(eligible[repo], run)
 			}
 			fmt.Fprintf(stderr, "Merge reconciliation %s: %s\n", label, outcome)

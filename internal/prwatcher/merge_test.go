@@ -39,20 +39,24 @@ func expectMergeRead(t *testing.T, g *MockMergeGitHub, endpoint string, pages bo
 // observe_merge: exact ordered urlencode and REST argv.
 func TestMergeDiscovery(t *testing.T) {
 	for _, tc := range []struct {
-		name, outcome string
-		events        []any
+		name, outcome, source string
+		events                []any
 	}{
-		{"no_link", "issue_link_unverified", []any{}},
-		{"other_link", "issue_link_unverified", mergeLinkTimeline("450")},
-		{"matching_link", "merged", mergeTimeline()},
+		{"no_link", "issue_link_unverified", "", []any{}},
+		{"other_link", "issue_link_unverified", "", mergeLinkTimeline("450")},
+		{"matching_link", "merged", "", mergeTimeline()},
+		{"external_without_issue_read", "merged", "upstream/tool", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewMockMergeGitHub(t)
 			r := mergeRun()
 			r.Set("pr_number", nil)
+			r.Set("source_repository", tc.source)
 			expectMergeRead(t, g, "repos/o/r/pulls?state=all&head=o%3Afeat%2F12&base=main&per_page=100", true, []any{[]any{pyjson.O("number", 45)}})
 			expectMergeRead(t, g, "repos/o/r/pulls/45", false, mergePull())
-			expectMergeRead(t, g, "repos/o/r/issues/12/timeline?per_page=100", true, []any{[]any{}, tc.events})
+			if tc.source == "" {
+				expectMergeRead(t, g, "repos/o/r/issues/12/timeline?per_page=100", true, []any{[]any{}, tc.events})
+			}
 			now := time.Date(2026, 9, 18, 0, 0, 0, 0, time.UTC)
 			o, e := (&MergeClient{GitHub: g, Now: func() time.Time { return now }}).ObserveMerge(fixtureAs[store.WatcherRun](r))
 			require.NoError(t, e)

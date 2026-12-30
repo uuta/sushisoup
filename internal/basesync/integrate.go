@@ -202,7 +202,7 @@ func (w *Runner) mergeInProgress(wt string) (bool, error) {
 
 // Integrate ports integrate_base. Only merge changes history; every obstacle
 // returns data and leaves local work intact. The second guard follows snapshot.
-func (w *Runner) Integrate(wt, base, remote, expected, managed string, fetch, snapshot bool) (MergeOutcome, error) {
+func (w *Runner) Integrate(wt, base, remote, expected, managed string, fetch, snapshot bool, runs ...RunIdentity) (MergeOutcome, error) {
 	d, e := w.Diagnose(wt, base, remote, expected, managed, fetch, true)
 	o := MergeOutcome{Diagnosis: d}
 	if e != nil {
@@ -267,6 +267,9 @@ func (w *Runner) Integrate(wt, base, remote, expected, managed string, fetch, sn
 		}
 	}
 	message := fmt.Sprintf("Merge %s (%s) into %s\n\nBase-branch recovery: %s was %d commit(s) behind %s.", ref, sha, d.Branch, d.Branch, d.Behind, ref)
+	if len(runs) != 0 && !runs[0].HasWritableIssue() {
+		message += "\n\nRun: " + runs[0].ID
+	}
 	if _, e = w.assertBranch(wt, expected, "merge", managed, remote, true); e != nil {
 		return o, e
 	}

@@ -82,7 +82,29 @@ func getDefault(o *pyjson.Object, key string) any {
 	}
 	return v
 }
-func (w *worker) matchingPR(run *store.PMRun, head string, hostArgs ...string) (*int, error) {
+
+type matchedPR struct {
+	number      int
+	title, body string
+}
+
+func (pr *matchedPR) validateText(run *store.PMRun, residualSection string) error {
+	body := pr.body
+	if !run.HasWritableIssue() && residualSection != "" {
+		body = strings.TrimSuffix(body, "\n\n"+residualSection)
+	}
+	for _, value := range []string{pr.title, body} {
+		if err := runPublication(run).ValidatePublication(value); err != nil {
+			return prePR(prCoordinatesMismatch, err.Error())
+		}
+		if run.HasWritableIssue() && basesync.NonClosingIssueReferences(value, run.Repository, run.Issue) != value {
+			return prePR(prCoordinatesMismatch, "the existing PR contains a closing reference to the shared issue; replace it with a non-closing reference before resuming")
+		}
+	}
+	return nil
+}
+
+func (w *worker) matchingPR(run *store.PMRun, head string, hostArgs ...string) (*matchedPR, error) {
 	repo, branch := run.Repository, run.Branch
 	owner := strings.SplitN(repo, "/", 2)[0]
 	r := w.d.GH.Run(append([]string{"api", "-X", "GET", "repos/" + repo + "/pulls", "-f", "state=open", "-f", "head=" + owner + ":" + branch, "-f", "per_page=100"}, hostArgs...))
@@ -129,14 +151,14 @@ func (w *worker) matchingPR(run *store.PMRun, head string, hostArgs ...string) (
 		if e != nil {
 			return nil, e
 		}
-		if repository.Get("full_name") != repo {
+		if !gh.SameRepository(repository.Get("full_name"), repo) {
 			continue
 		}
 		user, e := strictObject(getDefault(h, "user"))
 		if e != nil {
 			return nil, e
 		}
-		if user.Get("login") != owner || h.Get("ref") != branch {
+		if !gh.SameRepository(user.Get("login"), owner) || h.Get("ref") != branch {
 			continue
 		}
 		owned = append(owned, row)
@@ -164,16 +186,10 @@ func (w *worker) matchingPR(run *store.PMRun, head string, hostArgs ...string) (
 		if e != nil {
 			return nil, e
 		}
-		mismatch = repository.Get("full_name") != repo
+		mismatch = !gh.SameRepository(repository.Get("full_name"), repo)
 	}
 	if mismatch {
 		return nil, prePR(prCoordinatesMismatch, "existing PR does not match reviewed head/base/repository coordinates")
-	}
-	for _, key := range []string{"title", "body"} {
-		original := text(row, key)
-		if basesync.NonClosingIssueReferences(original, repo, run.Issue) != original {
-			return nil, prePR(prCoordinatesMismatch, "the existing PR contains a closing reference to the shared issue; replace it with a non-closing reference before resuming")
-		}
 	}
 
 	value, exists := row.Lookup("number")
@@ -199,7 +215,7 @@ func (w *worker) matchingPR(run *store.PMRun, head string, hostArgs ...string) (
 	if err != nil {
 		return nil, err
 	}
-	return &number, nil
+	return &matchedPR{number: number, title: text(row, "title"), body: text(row, "body")}, nil
 }
 
 var reviewedSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -238,13 +254,27 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 	}
 	repo, writerRepo := run.Repository, run.Repository
 	var hostArgs []string
-	if text(input, "review_status") == "residual" {
+	if !run.HasWritableIssue() || text(input, "review_status") == "residual" {
 		hostArgs = []string{"--hostname", gh.ResidualHost}
 		writerRepo = gh.ResidualHost + "/" + repo
 	}
+	result := protocolDocument(job.Result)
+	body, title := text(result, "body"), text(result, "title")
+	if run.HasWritableIssue() {
+		body = basesync.NonClosingIssueReferences(body, repo, run.Issue)
+		title = basesync.NonClosingIssueReferences(title, repo, run.Issue)
+	} else {
+		body += "\n\nTask run: " + run.RunID
+		for _, value := range []string{title, body} {
+			if err := runPublication(run).ValidatePublication(value); err != nil {
+				return 0, prePR("external_task_publication_rejected", err.Error())
+			}
+		}
+	}
 	wt := worktree(cfg, run)
 	stage := prLocalHeadVerificationFailed
-	var existing *int
+	var existing *matchedPR
+	externalResidual := !run.HasWritableIssue() && text(input, "review_status") == "residual"
 	err = guarded(func() error {
 		actual, e := gittext.CheckedHeadContext(w.d.cliContext(), w.d.Git, w.d.Environment, wt)
 		if e != nil {
@@ -257,6 +287,11 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 		existing, e = w.matchingPR(run, head, hostArgs...)
 		if e != nil {
 			return e
+		}
+		if existing != nil && !externalResidual {
+			if e := existing.validateText(run, ""); e != nil {
+				return e
+			}
 		}
 		stage = prBranchPublicationFailed
 		if existing == nil {
@@ -297,10 +332,13 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 	if err != nil {
 		return 0, err
 	}
+	// The numeric links come from verified filings. The finding titles are still task text.
+	for _, link := range links {
+		if err := runPublication(run).ValidatePublication(strings.Join(strings.Fields(link.Title), " ")); err != nil {
+			return 0, prePR("external_task_publication_rejected", err.Error())
+		}
+	}
 	section := pmprotocol.ResidualIssueSection(links)
-	result := protocolDocument(job.Result)
-	body := basesync.NonClosingIssueReferences(text(result, "body"), repo, run.Issue)
-	title := basesync.NonClosingIssueReferences(text(result, "title"), repo, run.Issue)
 	proof := gh.ResidualPR{Repository: repo, HeadSHA: head,
 		HeadBranch: run.Branch, BaseBranch: run.ParentBranch, Section: section}
 	if section != "" {
@@ -336,14 +374,23 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 		return w.db.PMRecordResidualPR(run, job, number, section)
 	}
 	if existing != nil {
-		return *existing, recordResidualPR(*existing)
+		if externalResidual {
+			if err := existing.validateText(run, section); err != nil {
+				return 0, err
+			}
+		}
+		return existing.number, recordResidualPR(existing.number)
 	}
 	if section != "" {
 		if err := w.db.PMRecordResidualPR(run, job, 0, ""); err != nil {
 			return 0, err
 		}
 	}
-	command := runtimeenv.Command(context.Background(), w.d.Environment, "gh", "pr", "create", "--repo", writerRepo, "--base", run.ParentBranch, "--head", strings.SplitN(repo, "/", 2)[0]+":"+run.Branch, "--title", title, "--body", body)
+	writerHead := run.Branch
+	if run.HasWritableIssue() {
+		writerHead = strings.SplitN(repo, "/", 2)[0] + ":" + writerHead
+	}
+	command := runtimeenv.Command(context.Background(), w.d.Environment, "gh", "pr", "create", "--repo", writerRepo, "--base", run.ParentBranch, "--head", writerHead, "--title", title, "--body", body)
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
@@ -416,10 +463,13 @@ func (w *worker) preparePR(cfg config.Repository, run *store.PMRun, job *store.P
 		if verified == nil {
 			return uncertainPR(prCreatedIdentityUnverified)
 		}
-		if err := recordResidualPR(*verified); err != nil {
+		if err := verified.validateText(run, section); err != nil {
 			return err
 		}
-		number = *verified
+		if err := recordResidualPR(verified.number); err != nil {
+			return err
+		}
+		number = verified.number
 		return nil
 	})
 	return

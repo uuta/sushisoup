@@ -52,7 +52,15 @@ func completion(run *store.PMRun, wt, id string, base any, binary string) (strin
 	}
 	prefix := pyshlex.Join([]string{binary, "engineer-result", "--run", run.RunID, "--step", id, "--generation", generation, "--base-sha", baseSHA}) + " --head-sha " + store.CurrentEngineerHead
 	evidence := ` --verification-evidence '<JSON object with commands, outcomes, and evidence paths>'`
-	return strings.NewReplacer("{{command}}", prefix+" --result-kind candidate"+evidence, "{{blocked_command}}", prefix+" --result-kind blocked"+evidence, "{{worktree}}", wt, "{{branch}}", run.Branch, "{{step}}", id, "{{generation}}", generation, "{{base}}", baseSHA, "{{default_contract}}", pmprotocol.DefaultContract(), "{{repo}}", run.Repository).Replace(completionTemplate), nil
+	observationTarget := "Submit the observation without looking up issues or supplying existing_issue."
+	if run.HasWritableIssue() {
+		observationTarget = "First list every open candidate (this paginates; do not cap the count) with " +
+			"`gh api --paginate 'repos/" + run.Repository + "/issues?labels=observation&state=open&per_page=100' --jq " +
+			`'.[] | select(.pull_request == null) | "\(.number) \(.title)"'` + "`; " +
+			`when one already covers the same point, add "existing_issue": <its number> to the JSON.` +
+			" The runner comments only on an open Issue labeled observation."
+	}
+	return strings.NewReplacer("{{command}}", prefix+" --result-kind candidate"+evidence, "{{blocked_command}}", prefix+" --result-kind blocked"+evidence, "{{worktree}}", wt, "{{branch}}", run.Branch, "{{step}}", id, "{{generation}}", generation, "{{base}}", baseSHA, "{{default_contract}}", pmprotocol.DefaultContract(), "{{observation_target}}", observationTarget).Replace(completionTemplate), nil
 }
 func engineerArgv(policy []string, worktree string) ([]string, error) {
 	engine, model, effort := policy[0], policy[1], policy[2]
@@ -313,6 +321,12 @@ func (w *worker) handoff(cfg config.Repository, run *store.PMRun, job *store.PMS
 	if err != nil {
 		return herdr.Delivery{}, err
 	}
+	if !run.HasWritableIssue() {
+		contract = "\n\n" + run.TaskSource.ExternalTaskInstructions(run.RunID) + "\n" + contract
+		if job.Kind != "planning" && !rewrite {
+			instructions = run.ExternalTaskPrompt() + instructions
+		}
+	}
 	prompt, err := reviewprocess.InteractiveProviderPrompt(w.tipsCheckout, strings.TrimRightFunc(instructions, pytext.Space)+contract, policy[0])
 	if err != nil {
 		return herdr.Delivery{}, err
@@ -388,9 +402,13 @@ func (w *worker) prepareRewrite(cfg config.Repository, run *store.PMRun, job *st
 			return nil, "", fmt.Errorf("old Engineer workspace close is unconfirmed (%s): %s", closed, reason)
 		}
 		git := basesync.Runner{Git: w.d.Git, Environment: w.d.Environment}
+		runID := ""
+		if !run.HasWritableIssue() {
+			runID = run.RunID
+		}
 		restore, err := git.RestoreBaseTree(wt, run.ParentBranch, "origin", run.Branch, cfg.DefaultBranch, plan.InitialBase, plan.HeadSHA, job.ID, plan.ReservedRestore, func(restore basesync.RestoreOutcome) error {
 			return w.db.PMReserveRestore(run, job, restore)
-		})
+		}, runID)
 		if err != nil {
 			return nil, "", err
 		}

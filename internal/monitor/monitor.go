@@ -152,7 +152,7 @@ func buildAlert(o Observation, threshold config.MonitorThreshold, matchesStatus 
 			history = "history: partial; this interval began after baseline"
 		}
 	}
-	n.Message = fmt.Sprintf("sushisoup workflow monitor [%s]\n%s#%d\nhttps://github.com/%s/issues/%d\nstage: %s\nrule: %s\nobserved: %s\nthreshold: %s\norchestration generation: %s\n%s", threshold.Level, o.Run.Repo, o.Run.Issue, o.Run.Repo, o.Run.Issue, o.Run.Status, threshold.Rule, Duration(n.Observed), Duration(seconds), o.Run.Generation, history)
+	n.Message = fmt.Sprintf("sushisoup workflow monitor [%s]\n%s\n%s\nstage: %s\nrule: %s\nobserved: %s\nthreshold: %s\norchestration generation: %s\n%s", threshold.Level, o.Run.TaskReference(o.Run.Repo, o.Run.Issue, o.Run.ID), monitorTaskLocation(o.Run), o.Run.Status, threshold.Rule, Duration(n.Observed), Duration(seconds), o.Run.Generation, history)
 	return n
 }
 

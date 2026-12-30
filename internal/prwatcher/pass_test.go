@@ -4,14 +4,17 @@ import (
 	"bytes"
 	"fmt"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"github.com/uuta/sushisoup/internal/config"
+	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
+	"github.com/uuta/sushisoup/internal/runnotify"
 	"github.com/uuta/sushisoup/internal/store"
 )
 
@@ -354,4 +357,76 @@ func TestCheckOncePreservesQueuedRunFirstClaim(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, []*store.WatcherRun{&blocked}, rows)
+}
+
+func TestExternalChecksObservation(t *testing.T) {
+	for _, scenario := range []string{"starting", "late", "absent", "unverified"} {
+		t.Run(scenario, func(t *testing.T) {
+			run := reconcileRun()
+			run.Set("source_repository", "upstream/tool")
+			db, fetch := NewMockStore(t), NewMockRealityFetcher(t)
+			client, g, _ := client(t)
+			row := fixtureAs[store.WatcherRun](run)
+			now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+			r := reconcileReality()
+			r.CreatedAt = now.Add(-14 * time.Minute).Format(time.RFC3339)
+			r.RequiredChecks = nil
+			r.CIGreen = false
+			r.BaseBranch = "main"
+			r.Mergeable = "MERGEABLE"
+			first, second := "no required checks reported on the 'feat/12' branch", "no checks reported on the 'feat/12' branch"
+			code, raw := 1, ""
+			var currentRollup any
+			switch scenario {
+			case "late":
+				code, raw, second, currentRollup = 0, rawCheck("pass"), "", rollup()
+			case "unverified":
+				first, second = "temporary network error", "temporary network error"
+			}
+			if scenario != "starting" {
+				now = now.Add(2 * time.Minute)
+			}
+			expect(g, checkArgs(true), 1, "", first)
+			expect(g, checkArgs(false), code, raw, second)
+			checks, verified, err := client.fetchRequiredChecks("o/r", 45, currentRollup, r.HeadSHA)
+			require.NoError(t, err)
+			r.RequiredChecks, r.ChecksReadFailed, r.CIGreen = checks, !verified, len(checks) > 0
+			db.EXPECT().ListPRWatchRuns().Return([]*store.WatcherRun{row}, nil).Once()
+			fetch.EXPECT().FetchPRReality("o/r", 45, 4).Return(r, nil).Once()
+			n := &LiveNotifier{Notifications: runnotify.Notifier{Get: func(string) string { return "" }, GH: func(args []string) gh.Result {
+				t.Fatalf("unexpected issue call %q", args)
+				return gh.Result{}
+			}}}
+			switch scenario {
+			case "absent":
+				blocked := *row
+				blocked.Status = "blocked"
+				db.EXPECT().MarkBlocked(row.RunID, mock.MatchedBy(func(reason string) bool {
+					return strings.Contains(reason, "No CI checks reported within 15 minutes")
+				}), (*store.WatcherMetadata)(nil), []string{"pr_watching"}).Return(&blocked, nil).Once()
+			case "late", "starting":
+				db.EXPECT().ForeignCommitCheck(row.RunID, 45, "abc", "main").Return(fixtureAs[store.ForeignCommitObservation](cleanBaseCheck()), "", nil).Once()
+				db.EXPECT().MarkRequiredCheckFailuresObsolete(row.RunID, 45, "abc").Return(nil, nil).Once()
+				db.EXPECT().PruneCIRetryValidationUnavailable(row.RunID, mock.Anything).Return(store.CIRetryMutation{Run: row, Applied: true}, nil).Once()
+				db.EXPECT().ListReviewComments(row.RunID).Return(nil, nil).Times(2)
+				to := "pr_watching"
+				if scenario == "late" {
+					to = "ready_to_merge"
+				}
+				updated := *row
+				updated.Status = to
+				db.EXPECT().UpdatePRFields(row.RunID, mock.MatchedBy(func(fields store.PRFields) bool {
+					return fields.Status != nil && *fields.Status == to
+				})).Return(&updated, nil).Once()
+			}
+			results, err := CheckOnce(PassDependencies{DB: db, Fetch: fetch, Notifier: n, Now: func() time.Time { return now }, Stderr: &bytes.Buffer{}})
+			require.NoError(t, err)
+			if scenario == "unverified" {
+				require.Empty(t, results, "do not reconcile or prune retry evidence on a failed checks read")
+			} else {
+				require.Len(t, results, 1)
+			}
+			require.Len(t, g.Calls, 2)
+		})
+	}
 }

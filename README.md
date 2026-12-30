@@ -121,6 +121,8 @@ If you already run the sushisoup launchd jobs, see [Switch from launchd to sushi
 
 Put the goal, requested changes, non-goals, acceptance criteria, and required verification in the **issue body**. Then start it with `sushisoup run 'owner/repo#123'` or add `status:ready`. Use either `--base BRANCH` with the command or one `base:<branch>` label to target an existing branch on origin. If you started the runner with `sushisoup up --config PATH`, pass the same `--config PATH` to `sushisoup run`. See [starting a run from the command line](docs/sushisoup.md#starting-a-run-from-the-command-line).
 
+For a read-only source issue or a task from a different repository, preview and approve an [external task run](docs/sushisoup.md#running-a-task-from-another-repository).
+
 The issue body is the work contract. Issue comments are not included in that contract. Edit the body to change requirements; do not rely on a comment to update an assignment already in progress.
 
 ### Draft issues from a goal

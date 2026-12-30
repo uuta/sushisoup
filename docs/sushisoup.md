@@ -39,11 +39,61 @@ Otherwise it looks in the sushisoup checkout you invoke it from, then under
 or started the launcher by hand with a different file, pass that same path
 to `sushisoup run --config PATH`.
 
-The issue must be open on github.com and its repository must be enabled.
+For a task in its own work repository, the issue must be open on github.com and the repository must be enabled.
 Success prints the run ID and exits 0. The launcher picks up the queued row
 when capacity is available, regardless of status labels. A refusal exits 2
 and writes its reason to stderr. For an existing run, it shows the run ID
 and status.
+
+## Running a task from another repository
+
+Add the work repository to `repositories.yml` and start the services with
+`sushisoup up`. Use the same `--config` path for both commands when you
+supply one. The GitHub CLI account needs read access to the source issue and
+permission to push a feature branch and open a PR in the work repository.
+Configure the CLI to use github.com.
+
+1. Sync the fork and chosen branch yourself before starting. Use GitHub's
+   **Sync fork** menu or `gh repo sync OWNER/FORK -b BRANCH`. Ensure the
+   managed checkout and its push destination point to the fork.
+   See [Sync a fork](https://docs.github.com/en/pull-requests/how-tos/work-with-forks/syncing-a-fork).
+2. Enable Actions and the relevant workflows in the fork. Verify that at least
+   one workflow runs on the work repository's PR and that required checks,
+   branch filters, permissions, and any required secrets are configured for
+   the chosen base. See [Enable a workflow](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows#enabling-a-workflow).
+3. Preview the task, read the entire title and body, then repeat the command
+   with the displayed approval code.
+
+   ```sh
+   sushisoup run https://github.com/UPSTREAM/REPO/issues/123 --repo OWNER/FORK --base main
+   sushisoup run https://github.com/UPSTREAM/REPO/issues/123 --repo OWNER/FORK --base main --approve CODE
+   ```
+
+The preview creates no run and escapes terminal controls. The approval binds
+the source, exact task text, work repository and base. A mismatch displays the
+current preview and requires its new code. Omit `--base` to use the work
+repository's configured `default_branch`. The source labels, comments and
+later edits have no role in the run. To supply your own body, add
+`--task-file PATH` to both commands. The source body remains in the run
+evidence, separate from the approved contract.
+
+The Engineer has full access and runs with your logins. Approve the text only
+after reading it and accepting that risk. The approval step adds no Engineer
+isolation.
+
+The branch, PR, reviews and CI belong to the work repository. Commits must
+include the run ID. Use that ID for task attribution and leave both task issue
+references and GitHub closing directives out of public text. Ask questions
+on the work PR, or use the blocked workflow before a PR exists. You can open
+an upstream PR manually when the work is ready.
+
+Use `sushisoup run-evidence --run RUN_ID` to see the status, source, base,
+block reason and recorded evidence. Slack reports external runs by run ID.
+If GitHub confirms there are still no checks 15 minutes after the work PR
+opened, the watcher blocks the run. Enable and trigger the fork's workflows,
+then use `sushisoup resume --run RUN_ID`. If Issues are disabled in the work
+repository, observations stay in the run record. A residual finding that
+requires filing blocks until Issues are enabled and the run is resumed.
 
 ## Choosing a run base
 

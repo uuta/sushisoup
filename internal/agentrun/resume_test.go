@@ -2,6 +2,7 @@ package agentrun
 
 import (
 	"fmt"
+	"github.com/uuta/sushisoup/internal/runnotify"
 	"github.com/uuta/sushisoup/internal/store"
 	"strings"
 	"testing"
@@ -158,4 +159,21 @@ func TestResumePRPolicy(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestExternalBlockedAndResumeKeepBothIssuesUntouched(t *testing.T) {
+	db, d := ownerDB(t, true)
+	g := NewMockGitHub(t)
+	d.GH = g
+	row := fixtureRow[store.PMRun](t, pyjson.O("run_id", testRunID, "status", "blocked", "source_repository", "upstream/tool", "block_reason", "waiting for owner"))
+	n := runnotify.Notifier{GH: g.Run}
+	require.NoError(t, n.CommentBlocked("o/r", 1, testRunID, row.BlockReason, row.TaskSource))
+	g.EXPECT().Run([]string{"api", "user", "--hostname", gh.ResidualHost, "--jq", ".login"}).Return(gh.Result{Out: "operator"}).Once()
+	db.EXPECT().ReadPMRun(testRunID).Return(row, nil).Once()
+	db.EXPECT().CommandResume(testRunID, false, "operator", "inspected").Return(&store.ResumeResult{Status: "ready"}, nil).Once()
+	code, out, stderr := runOwner(t, "resume", []string{"--run", testRunID, "--reason", "inspected"}, d)
+	require.Zero(t, code, stderr)
+	require.Contains(t, out, testRunID)
+	require.Contains(t, out, "status=ready")
+	require.Len(t, g.Calls, 1, "the only GitHub call is actor identification")
 }

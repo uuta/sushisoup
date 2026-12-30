@@ -123,7 +123,7 @@ func TestMatchingPRPythonInteger(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || got == nil || *got != tc.want {
+			if err != nil || got == nil || got.number != tc.want {
 				t.Fatalf("number=%v error=%v", got, err)
 			}
 		})

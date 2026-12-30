@@ -61,7 +61,7 @@ func listArgs(repo string) []string {
 	return []string{"issue", "list", "--repo", repo, "--label", "status:ready", "--state", "open", "--json", "number", "--limit", "50"}
 }
 func viewArgs(repo string, n int) []string {
-	return issueReadArgs(repo, n)
+	return issueReadArgs(repo, n, true)
 }
 func readyEventArgs(repo string, number int) []string {
 	return []string{"api", fmt.Sprintf("repos/%s/issues/%d/timeline?per_page=100", repo, number), "--paginate", "--jq", `.[] | select(.event == "labeled" and .label.name == "status:ready") | .id`}

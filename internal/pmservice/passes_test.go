@@ -550,6 +550,14 @@ func TestCompletionCarriesDefaultContract(t *testing.T) {
 	require.Contains(t, got, "The runner comments only on an open Issue labeled observation.")
 	require.Contains(t, got, "never create Issues or comments yourself")
 	require.Contains(t, got, "Only the run's first observation is filed.")
+
+	run.Set("source_repository", "upstream/tool")
+	external, err := completion(fixtureRow[store.PMRun](t, run), "/fixture/worktree", passID, "base", "/opt/sushisoup")
+	require.NoError(t, err)
+	require.Contains(t, external, "--observation '<JSON object")
+	require.Contains(t, external, "Submit the observation without looking up issues or supplying existing_issue.")
+	require.NotContains(t, external, "gh api")
+	require.NotContains(t, external, "upstream/tool")
 }
 
 func TestPMTriageDecision(t *testing.T) {

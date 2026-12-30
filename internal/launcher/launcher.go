@@ -65,6 +65,7 @@ type issue struct {
 	Snapshot         store.IssueSnapshot
 	Labels           []string
 	ReadyEvent       string
+	RunID            string
 }
 
 type launchPlan struct {
@@ -73,7 +74,12 @@ type launchPlan struct {
 	reuse bool
 }
 
-func (i issue) ref() string { return fmt.Sprintf("%s#%d", i.Repo.FullName, i.Number) }
+func (i issue) ref() string {
+	if i.RunID != "" {
+		return "run " + i.RunID
+	}
+	return fmt.Sprintf("%s#%d", i.Repo.FullName, i.Number)
+}
 func (i issue) ready() bool {
 	return slices.Contains(i.Labels, "status:ready") && !slices.Contains(i.Labels, "status:in-progress") && !slices.Contains(i.Labels, "status:blocked")
 }
@@ -430,6 +436,9 @@ func (c cycle) log(format string, args ...any) { fmt.Fprintf(c.w, format+"\n", a
 func (c cycle) once(repos []config.Repository, known []store.LauncherRun, active int) (int, error) {
 	byKey := map[string][]store.LauncherRun{}
 	for _, r := range known {
+		if !r.HasWritableIssue() && c.o.runID == "" {
+			continue
+		}
 		key := fmt.Sprintf("%s#%d", r.Repo, r.Issue)
 		byKey[key] = append(byKey[key], r)
 	}
@@ -456,7 +465,10 @@ func (c cycle) once(repos []config.Repository, known []store.LauncherRun, active
 		if exists {
 			durable = runs[0]
 		}
-		i, e := c.fetch(*selected, c.o.issue)
+		if !exists {
+			durable.Issue = c.o.issue
+		}
+		i, e := c.taskIssue(*selected, durable)
 		if e != nil {
 			c.log("WARN: pre-claim issue read failed: %v", e)
 			return 2, nil
@@ -517,10 +529,10 @@ func (c cycle) once(repos []config.Repository, known []store.LauncherRun, active
 			}
 			for _, run := range candidates {
 				number := run.Issue
-				if c.o.issueGiven && number != c.o.issue {
+				if c.o.issueGiven && (number != c.o.issue || !run.HasWritableIssue()) {
 					continue
 				}
-				i, err := c.fetch(r, number)
+				i, err := c.taskIssue(r, run)
 				if err != nil {
 					c.log("WARN: pre-claim issue read failed for %s#%d: %v; retrying next cycle", r.FullName, number, err)
 					continue
@@ -631,13 +643,25 @@ func (c cycle) list(r config.Repository) ([]int, error) {
 
 // One GraphQL response supplies both evidence and planning. Refuse truncated
 // labels rather than recording an incomplete issue snapshot.
-func issueReadArgs(repo string, n int) []string {
+func issueReadArgs(repo string, n int, withLabels bool) []string {
+	labels, filter := " labels(first:100){nodes{name} pageInfo{hasNextPage}}", `.data.repository.issue | if .labels.pageInfo.hasNextPage then error("issue labels truncated") else .labels = .labels.nodes end`
+	if !withLabels {
+		labels, filter = "", ".data.repository.issue"
+	}
 	parts := strings.SplitN(repo, "/", 2)
-	return []string{"api", "graphql", "-f", `query=query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){number title url state body lastEditedAt labels(first:100){nodes{name} pageInfo{hasNextPage}}}}}`, "-f", "owner=" + parts[0], "-f", "name=" + parts[1], "-F", fmt.Sprintf("number=%d", n), "--jq", `.data.repository.issue | if .labels.pageInfo.hasNextPage then error("issue labels truncated") else .labels = .labels.nodes end`}
+	args := []string{"api", "graphql", "-f", `query=query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){number title url state body lastEditedAt` + labels + `}}}`, "-f", "owner=" + parts[0], "-f", "name=" + parts[1], "-F", fmt.Sprintf("number=%d", n), "--jq", filter}
+	if !withLabels {
+		args = append(args, "--hostname", gh.ResidualHost)
+	}
+	return args
 }
 
 func (c cycle) fetch(r config.Repository, n int) (*issue, error) {
-	result := c.gh.Run(issueReadArgs(r.FullName, n))
+	return c.fetchIssue(r, n, true)
+}
+
+func (c cycle) fetchIssue(r config.Repository, n int, withLabels bool) (*issue, error) {
+	result := c.gh.Run(issueReadArgs(r.FullName, n, withLabels))
 	if result.Code != 0 {
 		c.log("WARN: gh api graphql failed for %s#%d: %s", r.FullName, n, strings.TrimSpace(result.Err))
 		return nil, errors.New("GitHub issue read failed")
@@ -656,7 +680,7 @@ func (c cycle) fetch(r config.Repository, n int) (*issue, error) {
 			return nil, fmt.Errorf("GitHub issue read missing %s", field)
 		}
 	}
-	if _, ok := data["labels"].([]any); !ok {
+	if _, ok := data["labels"].([]any); withLabels && !ok {
 		return nil, errors.New("GitHub issue read missing labels")
 	}
 	i, e := decodeIssue(r, data)
@@ -724,11 +748,27 @@ func (c cycle) cancel(r store.LauncherRun, reason string) error {
 	}
 	return c.db.CancelClaim(c.ctx, r, reason)
 }
+func (c cycle) taskIssue(repo config.Repository, run store.LauncherRun) (*issue, error) {
+	if run.HasWritableIssue() {
+		return c.fetch(repo, run.Issue)
+	}
+	if run.ApprovedTask == nil {
+		return nil, errors.New("external run has no approved task")
+	}
+	task := run.ApprovedTask
+	return &issue{Repo: repo, Number: run.Issue, RunID: run.ID, Title: task.Title, Body: task.Body,
+		Snapshot: store.IssueSnapshot{Title: task.Title, Body: task.Body, State: "OPEN"}}, nil
+}
+
 func (c cycle) dispatch(i launchPlan) (int, error) {
 	run := i.run
 	dbReady := run.Status == "ready"
 	var e error
-	c.log("Claiming %s \"%s\"", i.ref(), i.Title)
+	title := i.Title
+	if !run.HasWritableIssue() {
+		title = previewText(title)
+	}
+	c.log("Claiming %s \"%s\"", i.ref(), title)
 	current := &i.issue
 	if c.o.dry {
 		c.log("DRY: would acquire agent_runs claim lease for %s (worktree_basename=%s, tmux_window=%s)", i.ref(), run.Worktree, run.Window)
@@ -742,7 +782,7 @@ func (c cycle) dispatch(i launchPlan) (int, error) {
 			c.log("ERROR: DB claim failed for %s: %T: %v\n       Aborting dispatch before GitHub label mutation or terminal work.", i.ref(), e, e)
 			return 2, nil
 		}
-		current, e = c.fetch(i.Repo, i.Number)
+		current, e = c.taskIssue(i.Repo, run)
 		if e != nil {
 			c.log("WARN: issue snapshot read failed for %s: %v", i.ref(), e)
 			return 0, c.cancel(run, "issue_snapshot_read_failed")
@@ -782,6 +822,12 @@ func (c cycle) dispatch(i launchPlan) (int, error) {
 		return 2, nil
 	}
 	input := map[string]any{"repository": i.Repo.FullName, "issue": i.Number, "issue_title": current.Title, "issue_url": current.URL, "issue_contract": current.Body, "worktree": tree, "branch": run.Branch, "parent_branch": run.Parent, "base_sha": base, "required_outcome": requiredOutcome}
+	if !run.HasWritableIssue() {
+		delete(input, "issue")
+		delete(input, "issue_url")
+		input["run_id"] = run.ID
+		input["task_instructions"] = run.TaskSource.ExternalTaskInstructions(run.ID)
+	}
 	if c.o.dry {
 		c.log("DRY: would enqueue finite planning step for %s; no PM pane would be created", i.ref())
 		return 0, nil

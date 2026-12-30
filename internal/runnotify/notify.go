@@ -27,15 +27,19 @@ func DecodeGH(r gh.Result) error {
 }
 
 func (n Notifier) Comment(run *pyjson.Object) error {
+	source, _ := run.Get("source_repository").(string)
 	var reason *string
 	if text, ok := run.Get("block_reason").(string); ok {
 		reason = &text
 	}
 	repo := pyjson.Str(run.Get("repository_full_name"))
-	return n.CommentBlocked(repo, integer(run.Get("github_issue_number")), pyjson.Str(run.Get("run_id")), reason)
+	return n.CommentBlocked(repo, integer(run.Get("github_issue_number")), pyjson.Str(run.Get("run_id")), reason, gh.TaskSource{SourceRepository: source})
 }
 
-func (n Notifier) CommentBlocked(repo string, issue int, runID string, reason *string) error {
+func (n Notifier) CommentBlocked(repo string, issue int, runID string, reason *string, source gh.TaskSource) error {
+	if !source.HasWritableIssue() {
+		return nil
+	}
 	if reason == nil {
 		return &reviewprotocol.Error{Class: "TypeError", Message: "blocked comment reason must be a string"}
 	}

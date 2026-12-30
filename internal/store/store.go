@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/pytext"
 	"github.com/uuta/sushisoup/internal/runtimeenv"
 )
@@ -52,6 +53,7 @@ func Environment(get func(string) string) (string, Identity, error) {
 }
 
 type Run struct {
+	gh.TaskSource
 	RunID                   string
 	Repo                    string
 	Issue                   int
@@ -135,7 +137,7 @@ func (s *Store) Schema(ctx context.Context) (int, bool, error) {
 }
 func scan(row pgx.Row) (r Run, e error) {
 	var metadata []byte
-	e = row.Scan(&r.Repo, &r.Issue, &r.Status, &r.Runner, &r.Machine, &r.PR, &metadata, &r.RunID)
+	e = row.Scan(&r.Repo, &r.Issue, &r.Status, &r.Runner, &r.Machine, &r.PR, &metadata, &r.RunID, &r.SourceRepository)
 	if e == nil {
 		decoder := json.NewDecoder(bytes.NewReader(metadata))
 		decoder.UseNumber()

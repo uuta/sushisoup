@@ -733,7 +733,9 @@ func (w *worker) notify(run *store.PMRun, reason string) {
 		github = w.d.GH.Run
 	}
 	n := runnotify.Notifier{GH: github, Err: w.errout}
-	if err = guarded(func() error { return n.CommentBlocked(current.Repository, current.Issue, current.RunID, current.BlockReason) }); err != nil {
+	if err = guarded(func() error {
+		return n.CommentBlocked(current.Repository, current.Issue, current.RunID, current.BlockReason, current.TaskSource)
+	}); err != nil {
 		fmt.Fprintf(w.errout, "WARN: Engineer blocker notification failed: %s\n", class(err))
 	}
 }
@@ -757,6 +759,13 @@ func (w *worker) enqueueReview(cfg config.Repository, run *store.PMRun) error {
 	}
 	document := protocolDocument(raw)
 	input := pyjson.O("repository", repo, "issue", run.Issue, "review_execution_id", id, "review_generation", current.Generation, "head_sha", current.HeadSHA, "source_review_status", document.Get("status"), "review_summary", document.Get("summary"), "blocker_kind", document.Get("blocker_kind"), "must_fix", document.Get("must_fix"), "verification", document.Get("verification"))
+	if !run.HasWritableIssue() {
+		input.Delete("issue")
+		input.Set("run_id", run.RunID)
+		input.Set("issue_title", run.ApprovedTask.Title)
+		input.Set("issue_contract", run.ApprovedTask.Body)
+		input.Set("task_instructions", run.TaskSource.ExternalTaskInstructions(run.RunID))
+	}
 	if value, ok := document.Lookup("unverifiable_external"); ok {
 		input.Set("unverifiable_external", value)
 	}

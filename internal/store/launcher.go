@@ -19,7 +19,14 @@ import (
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
 )
 
+type ApprovedTask struct {
+	Title        string  `json:"title"`
+	Body         string  `json:"body"`
+	OriginalBody *string `json:"original_body,omitempty"`
+}
+
 type LauncherRun struct {
+	ApprovedTask *ApprovedTask
 	Run
 	Parent, Branch, Worktree, Window, ID string
 	LockedBy                             *string
@@ -41,7 +48,7 @@ func (r LauncherRun) Mode() string {
 	return v
 }
 func (r *LauncherRun) scan(row pgx.Row, extra ...any) error {
-	fields := []any{&r.Repo, &r.Issue, &r.Status, &r.Runner, &r.Machine, &r.PR, &r.Metadata, &r.Parent, &r.Branch, &r.LockedBy, &r.Lease, &r.Worktree, &r.Window, &r.ID}
+	fields := []any{&r.Repo, &r.Issue, &r.Status, &r.Runner, &r.Machine, &r.PR, &r.Metadata, &r.Parent, &r.Branch, &r.LockedBy, &r.Lease, &r.Worktree, &r.Window, &r.ID, &r.SourceRepository, &r.ApprovedTask}
 	return row.Scan(append(fields, extra...)...)
 }
 
@@ -132,7 +139,7 @@ func (s *Store) ResolveRun(ctx context.Context, id, repo string, issue int) (Lau
 		}
 		return run, err
 	}
-	runs, err := issueRuns(ctx, s.conn, repo, issue)
+	runs, err := issueRuns(ctx, s.conn, repo, issue, "")
 	if err != nil {
 		return LauncherRun{}, err
 	}
@@ -154,8 +161,8 @@ func AmbiguousRuns(repo string, issue int, runs []LauncherRun) error {
 	return reviewprotocol.NewError(reviewprotocol.ClassValueError, fmt.Sprintf("%s#%d has several runs. Select one with --run <id>:\n%s", repo, issue, strings.Join(choices, "\n")))
 }
 
-func issueRuns(ctx context.Context, db reviewDB, repo string, issue int) ([]LauncherRun, error) {
-	rows, err := db.Query(ctx, "SELECT "+launcherColumns+" FROM agent_runs WHERE repository_full_name=$1 AND github_issue_number=$2 ORDER BY parent_branch", repo, issue)
+func issueRuns(ctx context.Context, db reviewDB, repo string, issue int, source string) ([]LauncherRun, error) {
+	rows, err := db.Query(ctx, "SELECT "+launcherColumns+" FROM agent_runs WHERE repository_full_name=$1 AND github_issue_number=$2 AND source_repository=$3 ORDER BY parent_branch", repo, issue, source)
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +217,11 @@ func NewClaim(repo string, issue int, parent, short string, id Identity, now tim
 type ExistingRunError struct{ Run LauncherRun }
 
 func (e *ExistingRunError) Error() string {
-	return fmt.Sprintf("run %s already exists for %s#%d (status %s)", e.Run.ID, e.Run.Repo, e.Run.Issue, e.Run.Status)
+	repo := e.Run.Repo
+	if !e.Run.HasWritableIssue() {
+		repo = e.Run.SourceRepository
+	}
+	return fmt.Sprintf("run %s already exists for %s#%d (status %s)", e.Run.ID, repo, e.Run.Issue, e.Run.Status)
 }
 
 func (s *Store) AcquireClaim(ctx context.Context, r LauncherRun) (LauncherRun, error) {
@@ -232,7 +243,7 @@ func (s *Store) createLauncherRun(ctx context.Context, r LauncherRun, validate [
 	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", fmt.Sprintf("%s#%d", r.Repo, r.Issue)); err != nil {
 		return LauncherRun{}, err
 	}
-	runs, err := issueRuns(ctx, tx, r.Repo, r.Issue)
+	runs, err := issueRuns(ctx, tx, r.Repo, r.Issue, r.SourceRepository)
 	if err != nil {
 		return LauncherRun{}, err
 	}
@@ -248,6 +259,11 @@ func (s *Store) createLauncherRun(ctx context.Context, r LauncherRun, validate [
 	r.ID, err = UUID()
 	if err != nil {
 		return LauncherRun{}, err
+	}
+	if !r.HasWritableIssue() {
+		r.Branch = "feat/run-" + r.ID
+		r.Worktree = "run-" + r.ID
+		r.Window += "-" + r.ID
 	}
 	taken := func(branch, worktree string) bool {
 		return slices.ContainsFunc(runs, func(other LauncherRun) bool {
@@ -271,7 +287,7 @@ func (s *Store) createLauncherRun(ctx context.Context, r LauncherRun, validate [
 	metadata := maps.Clone(r.Metadata)
 	metadata["ready_label_event"] = r.ReadyEvent
 	run, err := scanLauncher(tx.QueryRow(ctx, insertLauncherSQL, pgx.NamedArgs{
-		"id": r.ID, "repo": r.Repo, "issue": r.Issue, "parent": r.Parent, "branch": r.Branch,
+		"id": r.ID, "repo": r.Repo, "source": r.SourceRepository, "task": r.ApprovedTask, "issue": r.Issue, "parent": r.Parent, "branch": r.Branch,
 		"status": r.Status, "runner": r.Runner, "machine": r.Machine, "locked_by": r.LockedBy,
 		"lease_until": r.Lease, "worktree": r.Worktree, "window": r.Window, "metadata": metadata,
 	}))

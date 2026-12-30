@@ -19,6 +19,15 @@ func (w *worker) fileResidualIssues(run *store.PMRun, job *store.PMStep, head st
 	if text(input, "review_status") != "residual" {
 		return nil, nil
 	}
+	if !run.HasWritableIssue() {
+		enabled, err := w.workIssuesEnabled(run.Repository)
+		if err != nil {
+			return nil, prePR("work_repository_issues_unverified", err.Error())
+		}
+		if !enabled {
+			return nil, prePR("work_repository_issues_disabled", "The work repository has Issues disabled. Enable Issues to file the required residual finding before opening the PR.")
+		}
+	}
 	findings, err := handoffItems(input, "must_fix")
 	if err != nil || len(findings) == 0 {
 		return nil, prePR("residual_findings_missing", "final review must supply the residual findings before PR preparation")
@@ -44,8 +53,15 @@ func (w *worker) fileResidualIssues(run *store.PMRun, job *store.PMStep, head st
 }
 
 func (w *worker) createResidualIssue(run *store.PMRun, job *store.PMStep, head string, index int, finding *store.ResidualIssue) (*store.ResidualIssue, error) {
-	body := fmt.Sprintf("Parent issue #%d\nReviewed head_sha: `%s`\n\nTitle: %s\nLocation: %s\nSeverity: %s\n\nDescription:\n%s\n\nEvidence:\n%s\n\nContract:\n%s\n\nFiled automatically from residual final-review finding after sushisoup base-rewrite + fix bound. Triage or resolve before release; not queued automatically (`status:ready` omitted).",
-		run.Issue, head, finding.Title, finding.Location, finding.Severity, finding.Description, finding.Evidence, finding.Contract)
+	parent := fmt.Sprintf("Parent issue #%d", run.Issue)
+	if !run.HasWritableIssue() {
+		parent = "Task run: " + run.RunID
+	}
+	body := fmt.Sprintf("%s\nReviewed head_sha: `%s`\n\nTitle: %s\nLocation: %s\nSeverity: %s\n\nDescription:\n%s\n\nEvidence:\n%s\n\nContract:\n%s\n\nFiled automatically from residual final-review finding after sushisoup base-rewrite + fix bound. Triage or resolve before release; not queued automatically (`status:ready` omitted).",
+		parent, head, finding.Title, finding.Location, finding.Severity, finding.Description, finding.Evidence, finding.Contract)
+	if err := runPublication(run).ValidatePublication(finding.Title + "\n" + body); err != nil {
+		return nil, prePR("external_task_publication_rejected", err.Error())
+	}
 	ctx, cancel := context.WithTimeout(w.d.cliContext(), duration(w.d.PRWriterTimeout, 60*time.Second))
 	defer cancel()
 	cmd := runtimeenv.Command(ctx, w.d.Environment, "gh", "issue", "create", "--repo", gh.ResidualHost+"/"+run.Repository,

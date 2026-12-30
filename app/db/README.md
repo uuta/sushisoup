@@ -791,3 +791,19 @@ launcher requires the old unique key, so keep it stopped across this cutover.
 Verify with one sandbox issue on two bases. Check that each run gets its own
 branch, worktree and PR, that the issue stays open after the first merge, and
 that it closes after the last unfinished run completes.
+
+## External task sources (migration 040)
+
+Migration 040 adds the source repository to the run identity and stores the
+owner-approved title and body on the run. Existing runs keep their issue,
+base, IDs, branches and worktrees. Each external claim snapshots the same
+approved text, including after a resume. Any replaced source body is stored
+separately in the approval record and appears as evidence in `run-evidence`.
+
+Apply migrations 039 and 040 using the same stopped-service cutover described
+above. Rehearse both directions on a copy of the database before migrating
+production. Migration 040 refuses to roll back while any external run exists.
+After installing the matching build and restarting the services, use a
+source repository where the runner has read access only. Verify that the work
+PR becomes ready in the configured fork and that neither the source issue nor
+a same-number work issue receives a mutation or cross-reference.
