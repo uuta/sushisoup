@@ -132,3 +132,12 @@ func TestResumeHelp(t *testing.T) {
 		t.Fatalf("exit=%d: %s", code, b.String())
 	}
 }
+
+func TestCancelHelp(t *testing.T) {
+	run := isolatedRun(t)
+	var b bytes.Buffer
+	code := run([]string{"cancel", "--help"}, &b, &b)
+	if code != 0 || b.String() != "usage: sushisoup cancel --run <id> --reason <text>\n" {
+		t.Fatalf("exit=%d: %s", code, b.String())
+	}
+}

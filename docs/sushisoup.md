@@ -317,6 +317,18 @@ references. Preparation and Engineer follow-up pushes check incoming commits
 for closing references to the shared issue. GitHub projection failures leave
 the recorded run transitions intact.
 
+### Cancel an external run
+
+Run `sushisoup cancel --run <id> --reason '<text>'` to cancel a blocked run
+started from another repository's issue. Close any recorded PR first and
+resolve any applying or uncertain PR writer. Cancellation records your GitHub
+login and reason. The finished-run sweep closes the workspace, and the
+worktree and branch stay on disk.
+
+For a run with a recorded PR, reopen the PR and resume while the run is still
+blocked if you want to continue. A cancelled run without a PR can be resumed
+with `sushisoup resume --run <id>` once its workspace has been cleaned up.
+
 ## Engineer verification and blockers
 
 Initial and fix handoffs instruct mobile engineers to discover/start an installed
