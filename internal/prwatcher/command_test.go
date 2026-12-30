@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/mock"
@@ -433,6 +434,65 @@ func TestWorktreeCleanupFailureFollowsMergeCompletion(t *testing.T) {
 	require.Equal(t, 1, db.opens)
 	require.Contains(t, logs.String(), "WARN: finished worktree cleanup: cleanup failed")
 	require.Contains(t, logs.String(), "status=done")
+}
+
+func TestWatcherRemovesMergedWorktreeWithoutIssueLink(t *testing.T) {
+	dir := watcherCheckout(t)
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		require.NoError(t, err, string(out))
+		return strings.TrimSpace(string(out))
+	}
+	git("symbolic-ref", "HEAD", "refs/heads/main")
+	git("add", "go.mod")
+	git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "initial")
+	wt := filepath.Join(dir, ".worktrees", "12")
+	git("worktree", "add", "-b", "feat/12", wt)
+	head := git("-C", wt, "rev-parse", "HEAD")
+	require.Empty(t, git("-C", wt, "status", "--porcelain"))
+	path := filepath.Join(t.TempDir(), "config.json")
+	cfg := fmt.Sprintf(`{"repositories":[{"full_name":"o/r","workspace_root":%q,"main_checkout_path":%q,"default_branch":"main"}]}`, dir, dir)
+	require.NoError(t, os.WriteFile(path, []byte(cfg), 0600))
+
+	db, g := newWatcherTestSession(t), NewMockMergeGitHub(t)
+	pr := mergePull()
+	objectOrEmpty(pr.Get("head")).Set("sha", head)
+	for range 2 { // Reconciliation and cleanup each read current GitHub evidence.
+		expectMergeRead(t, g, "repos/o/r/pulls/45", false, pr)
+		expectMergeRead(t, g, "repos/o/r/issues/12/timeline?per_page=100", true, []any{[]any{}})
+	}
+	run := mergeRun()
+	run.Set("status", "blocked")
+	run.Set("worktree_basename", "12")
+	done := run.Copy()
+	done.Set("status", "done")
+	done.Set("metadata", pyjson.O("herdr_workspace_close", pyjson.O("state", "closed")))
+	doneRow := fixtureAs[store.WatcherRun](done)
+	db.MockStore.EXPECT().ListMergeReconciliationRuns().Return(fixtureRows[store.WatcherRun]([]*pyjson.Object{run}), nil).Once()
+	facts := mock.MatchedBy(func(f *store.MergeObservation) bool {
+		return f.Outcome == "merged" && f.PRNumber != nil && f.PRNumber.Int64() == 45 && f.HeadSHA == head
+	})
+	complete := db.MockStore.EXPECT().CompleteObservedMerge(fixtureMatch[*store.WatcherRun](run), 45, facts).Return(doneRow, nil).Once()
+	pass := db.MockStore.EXPECT().ListPRWatchRuns().Return(nil, nil).Once().NotBefore(complete)
+	workspace := db.MockCleanupStore.EXPECT().ListFinishedWorkspaceRuns().Return(nil, nil).Once().NotBefore(pass)
+	sweep := db.MockCleanupStore.EXPECT().ListWorktreeCleanupRuns().Return([]*store.WatcherRun{doneRow}, nil).Once().NotBefore(workspace)
+	db.MockCleanupStore.EXPECT().CleanupFinishedWorktree(doneRow, mock.Anything).RunAndReturn(func(current *store.WatcherRun, prepare func(*store.WatcherRun) (store.WorktreeCleanup, func() store.WorktreeCleanup)) error {
+		intent, remove := prepare(current)
+		require.NotNil(t, remove, intent.Reason)
+		result := remove()
+		require.Equal(t, "removed", result.Outcome, result.Reason)
+		require.Equal(t, head, result.HeadSHA)
+		return nil
+	}).Once().NotBefore(sweep)
+	db.MockStore.EXPECT().Close().Once()
+
+	var out, logs bytes.Buffer
+	code := RunWatcher([]string{"--once", "--config", path}, dir, WatcherDependencies{Open: db.open, Merge: &MergeClient{GitHub: g}}, &out, &logs)
+	require.Equal(t, 0, code, logs.String())
+	require.Equal(t, "o/r#12: status=done pr=45\n", logs.String())
+	require.NoDirExists(t, wt)
+	require.Empty(t, git("branch", "--list", "feat/12"))
 }
 
 func finishedWorkspaceRun() *pyjson.Object {

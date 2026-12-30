@@ -200,26 +200,28 @@ func (c *MergeClient) ObserveMerge(run *store.WatcherRun) (*store.MergeObservati
 			}
 		}
 	}
-	linked := !run.HasWritableIssue()
-	for _, event := range events {
-		ev := event.(*pyjson.Object)
-		if !pyjson.Equal(ev.Get("event"), "cross-referenced") {
-			continue
-		}
-		var value any = ev.Get("source")
-		for _, key := range []string{"issue", "pull_request", "url"} {
-			value, e = mergeGet(value, key)
-			if e != nil {
-				return nil, e
+	if run.HasWritableIssue() && run.PRNumber == nil {
+		linked := false
+		for _, event := range events {
+			ev := event.(*pyjson.Object)
+			if !pyjson.Equal(ev.Get("event"), "cross-referenced") {
+				continue
+			}
+			var value any = ev.Get("source")
+			for _, key := range []string{"issue", "pull_request", "url"} {
+				value, e = mergeGet(value, key)
+				if e != nil {
+					return nil, e
+				}
+			}
+			if pyjson.Equal(value, pr.Get("url")) {
+				linked = true
+				break
 			}
 		}
-		if pyjson.Equal(value, pr.Get("url")) {
-			linked = true
-			break
+		if !linked {
+			return outcome("issue_link_unverified")
 		}
-	}
-	if !linked {
-		return outcome("issue_link_unverified")
 	}
 	html, exists := pr.Lookup("html_url")
 	if !exists {

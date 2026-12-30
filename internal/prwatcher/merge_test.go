@@ -20,7 +20,10 @@ func mergePull() *pyjson.Object {
 	return pyjson.O("number", 45, "url", "https://api.github.com/repos/o/r/pulls/45", "html_url", "https://github.com/o/r/pull/45", "state", "closed", "merged", true, "merged_at", "2026-09-17T11:41:48Z", "head", pyjson.O("ref", "feat/12", "sha", strings.Repeat("a", 40), "repo", pyjson.O("full_name", "o/r")), "base", pyjson.O("ref", "main", "repo", pyjson.O("full_name", "o/r")))
 }
 func mergeTimeline() []any {
-	return []any{pyjson.O("event", "cross-referenced", "source", pyjson.O("issue", pyjson.O("pull_request", pyjson.O("url", "https://api.github.com/repos/o/r/pulls/45"))))}
+	return mergeLinkTimeline("45")
+}
+func mergeLinkTimeline(pr string) []any {
+	return []any{pyjson.O("event", "cross-referenced", "source", pyjson.O("issue", pyjson.O("pull_request", pyjson.O("url", "https://api.github.com/repos/o/r/pulls/"+pr))))}
 }
 func expectMergeRead(t *testing.T, g *MockMergeGitHub, endpoint string, pages bool, v any) {
 	t.Helper()
@@ -35,17 +38,34 @@ func expectMergeRead(t *testing.T, g *MockMergeGitHub, endpoint string, pages bo
 
 // observe_merge: exact ordered urlencode and REST argv.
 func TestMergeDiscovery(t *testing.T) {
-	g := NewMockMergeGitHub(t)
-	r := mergeRun()
-	r.Set("pr_number", nil)
-	expectMergeRead(t, g, "repos/o/r/pulls?state=all&head=o%3Afeat%2F12&base=main&per_page=100", true, []any{[]any{pyjson.O("number", 45)}})
-	expectMergeRead(t, g, "repos/o/r/pulls/45", false, mergePull())
-	expectMergeRead(t, g, "repos/o/r/issues/12/timeline?per_page=100", true, []any{[]any{}, mergeTimeline()})
-	now := time.Date(2026, 9, 18, 0, 0, 0, 0, time.UTC)
-	o, e := (&MergeClient{GitHub: g, Now: func() time.Time { return now }}).ObserveMerge(fixtureAs[store.WatcherRun](r))
-	require.NoError(t, e)
-	require.Equal(t, "merged", fixtureJSON(o).Get("outcome"))
-	require.Equal(t, "2026-09-18T00:00:00+00:00", fixtureJSON(o).Get("observed_at"))
+	for _, tc := range []struct {
+		name, outcome, source string
+		events                []any
+	}{
+		{"no_link", "issue_link_unverified", "", []any{}},
+		{"other_link", "issue_link_unverified", "", mergeLinkTimeline("450")},
+		{"matching_link", "merged", "", mergeTimeline()},
+		{"external_without_issue_read", "merged", "upstream/tool", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewMockMergeGitHub(t)
+			r := mergeRun()
+			r.Set("pr_number", nil)
+			r.Set("source_repository", tc.source)
+			expectMergeRead(t, g, "repos/o/r/pulls?state=all&head=o%3Afeat%2F12&base=main&per_page=100", true, []any{[]any{pyjson.O("number", 45)}})
+			expectMergeRead(t, g, "repos/o/r/pulls/45", false, mergePull())
+			if tc.source == "" {
+				expectMergeRead(t, g, "repos/o/r/issues/12/timeline?per_page=100", true, []any{[]any{}, tc.events})
+			}
+			now := time.Date(2026, 9, 18, 0, 0, 0, 0, time.UTC)
+			o, e := (&MergeClient{GitHub: g, Now: func() time.Time { return now }}).ObserveMerge(fixtureAs[store.WatcherRun](r))
+			require.NoError(t, e)
+			require.Equal(t, tc.outcome, o.Outcome)
+			if tc.outcome == "merged" {
+				require.Equal(t, "2026-09-18T00:00:00+00:00", fixtureJSON(o).Get("observed_at"))
+			}
+		})
+	}
 }
 func TestMergeBadByteEscapes(t *testing.T) {
 	g := NewMockMergeGitHub(t)
@@ -82,7 +102,7 @@ func TestMergeCandidates(t *testing.T) {
 	}
 }
 
-// observe_merge: exact coordinates, explicit merge truth, timestamps and link.
+// observe_merge: exact coordinates, explicit merge truth, and timestamps for recorded PRs.
 func TestMergeOutcomes(t *testing.T) {
 	for _, tc := range []struct {
 		name, outcome, err string
@@ -103,9 +123,9 @@ func TestMergeOutcomes(t *testing.T) {
 		{name: "bad_coordinates", err: "GitHub PR coordinates are malformed", edit: func(p *pyjson.Object) { p.Set("head", true) }},
 		{name: "bad_sha", err: "merged PR has no valid head SHA", edit: func(p *pyjson.Object) { objectOrEmpty(p.Get("head")).Set("sha", strings.Repeat("A", 40)) }},
 		{name: "non_ascii_sha", err: "merged PR has no valid head SHA", edit: func(p *pyjson.Object) { objectOrEmpty(p.Get("head")).Set("sha", strings.Repeat("a", 39)+"ａ") }},
-		{name: "no_link", outcome: "issue_link_unverified", events: []any{}},
-		{name: "other_link", outcome: "issue_link_unverified", events: []any{pyjson.O("event", "cross-referenced", "source", pyjson.O("issue", pyjson.O("pull_request", pyjson.O("url", "https://api.github.com/repos/o/r/pulls/450"))))}},
-		{name: "reopened", outcome: "issue_reopened_after_merge", events: append(mergeTimeline(), pyjson.O("event", "reopened", "created_at", "2026-09-17T12:00:00Z"))},
+		{name: "no_link", outcome: "merged", events: []any{}},
+		{name: "other_link", outcome: "merged", events: mergeLinkTimeline("450")},
+		{name: "reopened", outcome: "issue_reopened_after_merge", events: []any{pyjson.O("event", "reopened", "created_at", "2026-09-17T12:00:00Z")}},
 		{name: "earlier_reopen", outcome: "merged", events: append(mergeTimeline(), pyjson.O("event", "reopened", "created_at", "2026-09-17T11:00:00+00:00"))},
 		{name: "naive", err: "GitHub merge/timeline timestamps are malformed", edit: func(p *pyjson.Object) { p.Set("merged_at", "2026-09-17T12:00:00") }},
 		{name: "bad_time", err: "GitHub merge/timeline timestamps are malformed", edit: func(p *pyjson.Object) { p.Set("merged_at", "bad") }},
@@ -137,6 +157,8 @@ func TestMergeOutcomes(t *testing.T) {
 					require.Equal(t, p.Get("state"), fixtureJSON(o).Get("pr_state"))
 				}
 				if tc.outcome == "merged" {
+					require.Equal(t, "45", o.PRNumber.String())
+					require.Equal(t, objectOrEmpty(p.Get("head")).Get("sha"), o.HeadSHA)
 					require.Equal(t, objectOrEmpty(p.Get("base")).Get("ref"), fixtureJSON(o).Get("base_branch"))
 				}
 			}

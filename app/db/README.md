@@ -378,13 +378,13 @@ uses the watcher's loaded enabled-repository configuration. It does not dispatch
 fixes, spend review budget, or replay pending/uncertain effects.
 
 For a missing PR number, REST lists all PRs for the exact head owner/branch and
-base; there must be exactly one candidate. Both registered and discovered PRs
-must have matching head/base repositories and branches, a confirmed merge, and
-a GitHub Issue timeline cross-reference to that PR. A subsequent Issue reopen
-prevents treating an old merge as completion of new work. Missing links, deleted
-head repositories, ambiguity, retargeting, and failed observations leave the run
-unchanged and log the reason. They require corrected coordinates/evidence or
-operator investigation, not an automatic guess.
+base. There must be exactly one candidate, and the GitHub Issue timeline must
+cross-reference that PR. Both recorded and discovered PRs must have matching
+head/base repositories and head branch, a confirmed merge, and a valid head SHA.
+A subsequent Issue reopen prevents treating an old merge as completion of new
+work. Missing required links, deleted head repositories, ambiguity, and failed
+observations leave the run unchanged and log the reason. They require corrected
+coordinates/evidence or operator investigation.
 
 PR association, merge evidence (`metadata.external_merge`), lease release, and
 `done` commit atomically, comparing the observed generation, owner, status,
