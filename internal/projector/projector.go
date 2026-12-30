@@ -19,7 +19,6 @@ import (
 type Store interface {
 	List(context.Context, []string, *int, int) ([]store.Run, error)
 	Get(context.Context, store.Run) (store.Run, error)
-	ProjectorIssueRuns(context.Context, store.Run) ([]store.Run, error)
 	Lock(context.Context, store.Run) error
 	Unlock(context.Context, store.Run) error
 	Reconciled(context.Context, store.Run) error
@@ -46,10 +45,7 @@ func due(r store.Run, now time.Time) bool {
 	t, e := time.Parse(time.RFC3339Nano, s)
 	return e != nil || now.Sub(t) >= 30*time.Minute
 }
-func reconcile(r store.Run, w io.Writer, run func([]string) gh.Result, siblings ...store.Run) bool {
-	if len(siblings) == 0 {
-		siblings = []store.Run{r}
-	}
+func reconcile(r store.Run, w io.Writer, run func([]string) gh.Result) bool {
 	args := []string{"issue", "view", strconv.Itoa(r.Issue), "--repo", r.Repo, "--json", "labels"}
 	result := run(args)
 	warn := func(message, detail string) bool {
@@ -82,45 +78,28 @@ func reconcile(r store.Run, w io.Writer, run func([]string) gh.Result, siblings 
 	for _, l := range lifecycle {
 		delete(desired, l)
 	}
-	// The order is significant: a blocker wins, then the earliest active stage.
-	priority := []string{"status:blocked", "status:ready", "status:in-progress", "status:pr-open", "status:ready-to-merge"}
-	stage := len(priority)
-	activeAttention := map[string]bool{}
-	knownAttention := map[string]bool{}
-	watchingPR := false
-	for _, sibling := range siblings {
-		target, ok := targets[sibling.Status]
-		if !ok {
-			return warn("unknown agent run status for", "")
-		}
-		if terminal(sibling) {
-			continue
-		}
-		stage = min(stage, slices.Index(priority, target))
-		if sibling.PR == nil {
-			continue
-		}
-		watchingPR = true
-		if !slices.Contains([]string{"pr_open", "pr_watching", "ready_to_merge", "fixing", "blocked"}, sibling.Status) {
-			continue
-		}
-		p, _ := sibling.Metadata[store.ProjectionKey].(map[string]any)
-		observed, _ := p["attention"].(map[string]any)
-		for _, label := range attention {
-			if enabled, ok := observed[label].(bool); ok {
-				knownAttention[label] = true
-				activeAttention[label] = activeAttention[label] || enabled
+	target, ok := targets[r.Status]
+	if !ok {
+		return warn("unknown agent run status for", "")
+	}
+	if target != "" {
+		desired[target] = true
+	}
+	clear := terminal(r) || r.PR == nil
+	p, _ := r.Metadata[store.ProjectionKey].(map[string]any)
+	a, _ := p["attention"].(map[string]any)
+	watch := slices.Contains([]string{"pr_open", "pr_watching", "ready_to_merge", "fixing", "blocked"}, r.Status)
+	for _, l := range attention {
+		if clear {
+			delete(desired, l)
+		} else if watch {
+			if b, ok := a[l].(bool); ok {
+				if b {
+					desired[l] = true
+				} else {
+					delete(desired, l)
+				}
 			}
-		}
-	}
-	if stage < len(priority) {
-		desired[priority[stage]] = true
-	}
-	for _, label := range attention {
-		if activeAttention[label] {
-			desired[label] = true
-		} else if !watchingPR || knownAttention[label] {
-			delete(desired, label)
 		}
 	}
 	var add, remove []string
@@ -186,11 +165,7 @@ func Once(ctx context.Context, s Store, id store.Identity, GH GitHub, now func()
 				skipped = true
 				return
 			}
-			siblings, err := s.ProjectorIssueRuns(ctx, current)
-			if err != nil {
-				return err
-			}
-			ok = reconcile(current, w, GH.Run, siblings...)
+			ok = reconcile(current, w, GH.Run)
 			if ok {
 				err = s.Reconciled(ctx, current)
 			}

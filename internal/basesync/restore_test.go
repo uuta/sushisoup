@@ -10,7 +10,7 @@ import (
 )
 
 func TestRestoreBaseTree(t *testing.T) {
-	for _, scenario := range []string{"restore", "suffixed", "wrong-checkout", "dirty", "untracked", "ignored collision", "staged", "open merge"} {
+	for _, scenario := range []string{"restore", "dirty", "untracked", "ignored collision", "staged", "open merge"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newFixture(t, false)
 			integrated := f.integrate()
@@ -37,31 +37,17 @@ func TestRestoreBaseTree(t *testing.T) {
 				merge := f.git(f.wt, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD")
 				require.NoError(t, os.WriteFile(merge, []byte(f.old+"\n"), 0600))
 			}
-			branch := "feat/145"
-			if scenario == "suffixed" || scenario == "wrong-checkout" {
-				branch += "-12345678"
-			}
-			if scenario == "suffixed" {
-				f.git(f.wt, "branch", "-m", branch)
-				f.git(f.wt, "branch", "feat/145", head)
-			}
 			runner, calls := f.loggingRunner()
 			var reserved RestoreOutcome
 			restore := func() (RestoreOutcome, error) {
-				return runner.RestoreBaseTree(f.wt, "develop", "origin", branch, "main", f.old, head, "test-step", reserved, func(out RestoreOutcome) error {
+				return runner.RestoreBaseTree(f.wt, "develop", "origin", "feat/145", "main", f.old, head, "test-step", reserved, func(out RestoreOutcome) error {
 					require.Equal(t, head, f.git(f.wt, "rev-parse", "HEAD"))
 					reserved = out
 					return nil
 				})
 			}
 			out, err := restore()
-			if scenario == "wrong-checkout" {
-				require.ErrorContains(t, err, "expected feature branch")
-				require.Empty(t, reserved.RestoreSHA)
-				require.Equal(t, head, f.git(f.wt, "rev-parse", "HEAD"))
-				return
-			}
-			if scenario != "restore" && scenario != "suffixed" {
+			if scenario != "restore" {
 				require.Error(t, err)
 				require.Equal(t, head, f.git(f.wt, "rev-parse", "HEAD"))
 				if scenario != "open merge" {
@@ -91,9 +77,6 @@ func TestRestoreBaseTree(t *testing.T) {
 				}
 			}
 			require.Equal(t, 1, writes)
-			if scenario == "suffixed" {
-				require.Equal(t, head, f.git(f.wt, "rev-parse", "feat/145"))
-			}
 		})
 	}
 }

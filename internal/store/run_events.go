@@ -51,8 +51,8 @@ func (*ForeignCommitObservation) watcherEventKind() string { return RunEventFore
 
 // RunEventRecorded also reads legacy notification markers without rewriting them.
 // PR numbers and ready-entry counts retain Python equality for historical JSON.
-func (s *Store) RunEventRecorded(runID string, kind string, payload WatcherEvent) (bool, error) {
-	run, err := s.WatcherRun(runID)
+func (s *Store) RunEventRecorded(repo string, issue int, kind string, payload WatcherEvent) (bool, error) {
+	run, err := s.WatcherRun(repo, issue)
 	if err != nil {
 		return false, err
 	}
@@ -104,8 +104,8 @@ func runEventRecorded(db reviewDB, run *WatcherRun, kind string, payload Watcher
 
 // RecordRunNotification serializes records for the same run. Ready-to-merge
 // records only after a successful send.
-func (s *Store) RecordRunNotification(runID string, kind string, payload WatcherEvent) (recorded bool, err error) {
-	err = lockReviewRun(s, runID, reviewTyped[WatcherRun], func(tx *ReviewTx, run *WatcherRun) error {
+func (s *Store) RecordRunNotification(repo string, issue int, kind string, payload WatcherEvent) (recorded bool, err error) {
+	err = lockReviewRun(s, repo, issue, reviewTyped[WatcherRun], func(tx *ReviewTx, run *WatcherRun) error {
 		exists, err := runEventRecorded(tx.tx, run, kind, payload)
 		if err != nil || exists {
 			return err
@@ -122,20 +122,23 @@ func (s *Store) RecordRunNotification(runID string, kind string, payload Watcher
 // was checked since that resume. The first coordinate checked after a resume
 // is the one the owner resumed; the watcher records that confirmation on the
 // coordinate's own check, so other coordinates never inherit it.
-func (s *Store) ForeignCommitCheck(runID string, pr int, head, base string) (*ForeignCommitObservation, string, error) {
+func (s *Store) ForeignCommitCheck(repo string, issue, pr int, head, base string) (*ForeignCommitObservation, string, error) {
+	if err := validateWatcherCoordinates(repo, issue); err != nil {
+		return nil, "", err
+	}
 	row, err := reviewTyped[struct {
 		Payload  ForeignCommitObservation `json:"payload"`
 		ResumeID string                   `json:"resume_event_id"`
 	}](s.conn, `SELECT c.payload, CASE WHEN l.resume_id > c.event_id AND NOT EXISTS (
-   SELECT 1 FROM run_events o WHERE o.agent_run_id=c.agent_run_id AND o.kind=$6 AND o.event_id>l.resume_id
-    AND (o.payload->>'pr_number', o.payload->>'head_sha', o.payload->>'base_branch') IS DISTINCT FROM ($2::text, $3::text, $4::text))
+   SELECT 1 FROM run_events o WHERE o.agent_run_id=c.agent_run_id AND o.kind=$7 AND o.event_id>l.resume_id
+    AND (o.payload->>'pr_number', o.payload->>'head_sha', o.payload->>'base_branch') IS DISTINCT FROM ($3::text, $4::text, $5::text))
   THEN l.resume_id::text END AS resume_event_id
  FROM (SELECT e.agent_run_id, e.event_id, e.payload FROM run_events e JOIN agent_runs a ON a.run_id=e.agent_run_id
-  WHERE a.run_id=$1 AND e.kind=$6
-   AND e.payload->>'pr_number'=$2 AND e.payload->>'head_sha'=$3 AND e.payload->>'base_branch'=$4
+  WHERE a.repository_full_name=$1 AND a.github_issue_number=$2 AND e.kind=$7
+   AND e.payload->>'pr_number'=$3 AND e.payload->>'head_sha'=$4 AND e.payload->>'base_branch'=$5
   ORDER BY e.event_id DESC LIMIT 1) c
- CROSS JOIN LATERAL (SELECT max(r.event_id) AS resume_id FROM run_events r WHERE r.agent_run_id=c.agent_run_id AND r.kind=$5) l`,
-		runID, strconv.Itoa(pr), head, base, RunEventResumed, RunEventForeignCommitCheck)
+ CROSS JOIN LATERAL (SELECT max(r.event_id) AS resume_id FROM run_events r WHERE r.agent_run_id=c.agent_run_id AND r.kind=$6) l`,
+		repo, issue, strconv.Itoa(pr), head, base, RunEventResumed, RunEventForeignCommitCheck)
 	if err != nil || row == nil {
 		return nil, "", err
 	}
@@ -147,8 +150,8 @@ func (s *Store) ForeignCommitCheck(runID string, pr int, head, base string) (*Fo
 // run has none, has already used its slot, or moved to another generation. The
 // event commits before the one GitHub write, so a failed or uncertain write is
 // never replayed and a later observation in the same run is discarded.
-func (s *Store) reserveObservation(runID string, generation string) (reserved *pyjson.Object, err error) {
-	err = s.finiteLocked(runID, func(tx *ReviewTx, run *pyjson.Object) error {
+func (s *Store) reserveObservation(repo string, issue int, generation string) (reserved *pyjson.Object, err error) {
+	err = s.finiteLocked(repo, issue, func(tx *ReviewTx, run *pyjson.Object) error {
 		if reviewObject(run.Get("metadata")).Get("orchestration_generation") != generation {
 			return nil
 		}
@@ -217,6 +220,6 @@ func (o *EngineerSessionObservation) matches(run *pyjson.Object) bool {
 	return true
 }
 
-func (s *Store) ReserveObservation(runID string, generation string) (*ReservedObservation, error) {
-	return convertRow[ReservedObservation](s.reserveObservation(runID, generation))
+func (s *Store) ReserveObservation(repo string, issue int, generation string) (*ReservedObservation, error) {
+	return convertRow[ReservedObservation](s.reserveObservation(repo, issue, generation))
 }

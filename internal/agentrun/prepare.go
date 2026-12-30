@@ -95,7 +95,7 @@ func compact(value string) *pyjson.Object {
 	return pyjson.O("text", cut, "sha256", reviewprocess.Digest([]byte(value)), "bytes", len(value), "truncated", len(cut) < len(value))
 }
 func prepareCandidate(db Store, a store.EngineerReport, run *store.PMRun, tree string, d Dependencies) (*pyjson.Object, error) {
-	planning, e := db.EngineerPlanning(a.RunID, run.Metadata.Generation, true)
+	planning, e := db.EngineerPlanning(a.Repo, a.Issue, run.Metadata.Generation, true)
 	if e != nil {
 		return nil, e
 	}
@@ -126,7 +126,7 @@ func prepareCandidate(db Store, a store.EngineerReport, run *store.PMRun, tree s
 		return nil, e
 	}
 	request := pyjson.O("contract", contract, "verification", string(verification), "lenses", floor, "optional_lenses", pyjson.O(), "dropped_lenses", dropped)
-	run, e = db.ReadPMRun(a.RunID)
+	run, e = db.ReadPMRun(a.Repo, a.Issue)
 	if e != nil {
 		return nil, e
 	}
@@ -154,7 +154,7 @@ func prepareCandidate(db Store, a store.EngineerReport, run *store.PMRun, tree s
 	var previous *store.ReviewExecution
 	rewrite := run.Rewrite
 	if rewrite == nil || rewrite.StepID != a.Step || rewrite.RestoreSHA != a.Base {
-		previous, e = db.ReviewLatestCompleted(a.RunID, id)
+		previous, e = db.ReviewLatestCompleted(a.Repo, a.Issue, id)
 		if e != nil {
 			return nil, e
 		}
@@ -274,7 +274,7 @@ func prepareCandidate(db Store, a store.EngineerReport, run *store.PMRun, tree s
 		return nil, e
 	}
 	if mode == "follow_up" {
-		raw, e := db.ReviewDispositionHistory(a.RunID, id)
+		raw, e := db.ReviewDispositionHistory(a.Repo, a.Issue, id)
 		if e != nil {
 			return nil, e
 		}
@@ -296,7 +296,7 @@ func prepareCandidate(db Store, a store.EngineerReport, run *store.PMRun, tree s
 		}
 		snapshots = append(snapshots, s)
 	}
-	sticky, e := db.ReviewLineageStandard(a.RunID)
+	sticky, e := db.ReviewLineageStandard(a.Repo, a.Issue)
 	if e != nil {
 		return nil, e
 	}
@@ -312,7 +312,7 @@ func prepareCandidate(db Store, a store.EngineerReport, run *store.PMRun, tree s
 	}
 	path := filepath.Join(directory, "candidate.json")
 	var raw []byte
-	err := db.LockPMRun(a.RunID, func(tx AnchorTx, current *store.PMRun) error {
+	err := db.LockPMRun(a.Repo, a.Issue, func(tx AnchorTx, current *store.PMRun) error {
 		generation := run.Metadata.Generation
 		meta := current.Metadata
 		if meta.Generation != generation || includes(current.Status, "done", "cancelled") {

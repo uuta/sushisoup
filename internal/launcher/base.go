@@ -9,7 +9,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/uuta/sushisoup/internal/config"
 	"github.com/uuta/sushisoup/internal/gittext"
 	"github.com/uuta/sushisoup/internal/store"
 	"github.com/uuta/sushisoup/internal/worktree"
@@ -59,8 +58,8 @@ func chooseBase(defaultBranch string, labels []string, flag *string, number int,
 	return branch, explicit, err
 }
 
-func (c cycle) resolveBase(i issue, flag *string) (string, bool, error) {
-	return chooseBase(i.Repo.DefaultBranch, i.Labels, flag, i.Number, func(ref string) (bool, error) {
+func (c cycle) validateBase(i issue, flag *string) (string, string, error) {
+	parent, explicit, err := chooseBase(i.Repo.DefaultBranch, i.Labels, flag, i.Number, func(ref string) (bool, error) {
 		result := worktree.RunGitContext(c.commandContext(), c.environment, ".", "check-ref-format", ref)
 		switch result.Code {
 		case 0, 1:
@@ -69,51 +68,33 @@ func (c cycle) resolveBase(i issue, flag *string) (string, bool, error) {
 			return false, fmt.Errorf("git check-ref-format failed: %s", strings.TrimSpace(result.Err))
 		}
 	})
-}
-
-func (c cycle) validateBase(i issue, flag *string) (string, string, error) {
-	parent, explicit, err := c.resolveBase(i, flag)
 	if err != nil {
 		return "", "Keep one valid `base:<branch>` label or remove the `base:` labels to use the configured default.", err
 	}
 	if explicit {
-		if err := c.validateOriginBase(i.Repo, parent); err != nil {
-			return "", "Publish that branch, choose an existing branch, or remove the base selection to use the configured default.", err
+		exists, err := worktree.OriginBranch(c.commandContext(), c.environment, i.Repo.MainCheckout(), parent)
+		if err != nil {
+			return "", "", err
+		}
+		if !exists {
+			return "", "Publish that branch, choose an existing branch, or remove the base selection to use the configured default.",
+				baseRefusal(fmt.Sprintf("branch %q is missing on origin", parent))
+		}
+	}
+	if parent != i.Repo.DefaultBranch {
+		kind, path, err := worktree.UnusedFeature(c.commandContext(), i.Repo, i.Number, c.environment)
+		if err != nil {
+			return "", "", fmt.Errorf("could not check existing work: %w", err)
+		}
+		if kind != "" {
+			if path != "" {
+				c.log("Existing feature work for %s at %s", i.ref(), path)
+			}
+			return "", "Relocate the existing work before retrying, or remove the base selection to use the configured default.",
+				baseRefusal(fmt.Sprintf("%s for branch `feat/%d` already exists", kind, i.Number))
 		}
 	}
 	return parent, "", nil
-}
-
-func (c cycle) validateOriginBase(repo config.Repository, parent string) error {
-	exists, err := worktree.OriginBranch(c.commandContext(), c.environment, repo.MainCheckout(), parent)
-	if err != nil {
-		return err
-	}
-	if !exists {
-		return baseRefusal(fmt.Sprintf("branch %q is missing on origin", parent))
-	}
-	return nil
-}
-
-func (c cycle) validateReservedWork(i issue, reserved store.LauncherRun) (string, error) {
-	if reserved.Parent == i.Repo.DefaultBranch && reserved.Branch == fmt.Sprintf("feat/%d", i.Number) {
-		return "", nil
-	}
-	if reserved.Parent == reserved.Branch {
-		return "", baseRefusal(fmt.Sprintf("branch %q is the reserved feature branch", reserved.Parent))
-	}
-	kind, path, err := worktree.UnusedFeature(c.commandContext(), i.Repo, reserved.Branch, reserved.Worktree, c.environment)
-	if err != nil {
-		return "", fmt.Errorf("could not check existing work: %w", err)
-	}
-	if kind != "" {
-		if path != "" {
-			c.log("Existing feature work for %s at %s", i.ref(), path)
-		}
-		return "Relocate the existing work before retrying, or remove the base selection to use the configured default.",
-			baseRefusal(fmt.Sprintf("%s for branch `%s` already exists", kind, reserved.Branch))
-	}
-	return "", nil
 }
 
 func (c cycle) selectBase(i issue, run store.LauncherRun) (launchPlan, bool) {
@@ -126,8 +107,7 @@ func (c cycle) selectBase(i issue, run store.LauncherRun) (launchPlan, bool) {
 			c.authorizeReady(&i, true)
 			run.ReadyEvent = i.ReadyEvent
 		}
-		suffixed := len(run.ID) >= 8 && run.Branch == fmt.Sprintf("feat/%d-%s", run.Issue, run.ID[:8])
-		fresh := run.CommandQueued && !run.PreviouslyClaimed && (run.Parent != i.Repo.DefaultBranch || suffixed)
+		fresh := run.CommandQueued && !run.PreviouslyClaimed && run.Parent != i.Repo.DefaultBranch
 		return launchPlan{issue: i, run: run, reuse: !fresh}, true
 	}
 	if !i.ready() {
@@ -151,16 +131,6 @@ func (c cycle) selectBase(i issue, run store.LauncherRun) (launchPlan, bool) {
 	run, err = store.NewClaim(i.Repo.FullName, i.Number, parent, i.Repo.ShortName(), c.id, time.Now())
 	if err != nil {
 		c.log("ERROR: %s could not prepare claim: %v", i.ref(), err)
-		return launchPlan{}, false
-	}
-	fix, err = c.validateReservedWork(i, run)
-	if err != nil {
-		var refusal baseRefusal
-		if errors.As(err, &refusal) {
-			c.refuseBase(i, refusal.Error(), fix)
-		} else {
-			c.log("WARN: %s workspace validation failed: %v", i.ref(), err)
-		}
 		return launchPlan{}, false
 	}
 	run.ReadyEvent = i.ReadyEvent

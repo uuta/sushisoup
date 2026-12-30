@@ -36,7 +36,7 @@ func TestLegacyMetadataMigration(t *testing.T) {
 				md.Set(key, values[(i+issue)%len(values)])
 			}
 		}
-		require.NoError(t, s.CommandMergeMetadata(testRunID(s, "o/r", issue), md))
+		require.NoError(t, s.CommandMergeMetadata("o/r", issue, md))
 		run, err := s.reviewRun("o/r", issue)
 		require.NoError(t, err)
 		before[issue] = reviewObject(run.Get("metadata")).Copy()
@@ -97,7 +97,7 @@ SELECT run_id,'legacy_metadata','other-actor',(metadata->>'orchestration_generat
 	checkMetadata(before)
 	require.Equal(t, allEvents, events())
 	// A subsequent migration cycle restores its newest value without erasing history.
-	require.NoError(t, s.CommandMergeMetadata(testRunID(s, "o/r", 1), pyjson.O("observations", "new value")))
+	require.NoError(t, s.CommandMergeMetadata("o/r", 1, pyjson.O("observations", "new value")))
 	before[1].Set("observations", "new value")
 	apply("up")
 	checkMetadata(remaining)
@@ -111,7 +111,7 @@ func TestLegacyMetadataMigrationAtomicOnRemovalFailure(t *testing.T) {
 	s, _ := testStore(t)
 	ctx := context.Background()
 	seedCommandRun(t, s, 1)
-	require.NoError(t, s.CommandMergeMetadata(testRunID(s, "o/r", 1), pyjson.O("observations", []any{nil, "keep"})))
+	require.NoError(t, s.CommandMergeMetadata("o/r", 1, pyjson.O("observations", []any{nil, "keep"})))
 	before, err := s.reviewRun("o/r", 1)
 	require.NoError(t, err)
 	_, err = s.conn.Exec(ctx, `CREATE FUNCTION fail_metadata_removal() RETURNS trigger LANGUAGE plpgsql AS $$

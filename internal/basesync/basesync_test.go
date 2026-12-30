@@ -533,7 +533,7 @@ func TestGuardMessages(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, false)
 	for _, tc := range []struct{ branch, managed, remote, want string }{
-		{"", "", "-bad", "refusing to push: no expected feature branch was given. Base recovery must name the branch the run owns; an empty value is refused rather than treated as no constraint."},
+		{"", "", "-bad", "refusing to push: no expected feature branch was given. Base recovery must name the branch the run owns (feat/<issue>); an empty value is refused rather than treated as no constraint."},
 		{"-bad", "", "-bad", "refusing to use '-bad' as the feature branch: a branch name beginning with '-' is read by git as an option (e.g. --upload-pack=..., which would execute a program), not as a ref."},
 		{"+x", "", "origin", "refusing to use '+x' as the feature branch: a branch name beginning with '+' becomes git's force marker in a push refspec. Base recovery only performs plain non-force pushes."},
 		{"bad..name", "", "origin", "refusing to use 'bad..name' as the feature branch: it is not a valid git branch name."},

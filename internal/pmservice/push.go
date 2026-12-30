@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/uuta/sushisoup/internal/store"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -13,12 +14,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/uuta/sushisoup/internal/gh"
-	"github.com/uuta/sushisoup/internal/pmprotocol"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/pytext"
 	"github.com/uuta/sushisoup/internal/reviewprotocol"
 	"github.com/uuta/sushisoup/internal/runtimeenv"
-	"github.com/uuta/sushisoup/internal/store"
 )
 
 type gitReply struct {
@@ -146,14 +145,34 @@ func (w *worker) push(wt, defaultBranch string, run *store.PMRun, head string) e
 			return err
 		}
 	}
-	remoteDefault, err := w.remoteDefaultBranch(wt)
+	r, err := w.pushGit(wt, "ls-remote", "--symref", "--", "origin", "HEAD")
 	if err != nil {
 		return err
 	}
-	if err = w.validateBranch(wt, remoteDefault, "the remote default branch"); err != nil {
+	targets := []string{}
+	valid := r.code == 0
+	if valid {
+		for _, line := range splitlines(r.out) {
+			if !strings.HasPrefix(line, "ref: ") {
+				continue
+			}
+			ref, name, ok := strings.Cut(line[5:], "\t")
+			if !ok {
+				valid = false
+				break
+			}
+			if name == "HEAD" && strings.HasPrefix(ref, "refs/heads/") {
+				targets = append(targets, strings.TrimPrefix(ref, "refs/heads/"))
+			}
+		}
+	}
+	if !valid || len(targets) != 1 {
+		return baseError(fmt.Sprintf("refusing to push: the repository default branch could not be determined safely from remote 'origin' in %s. Recovery will not mutate a branch it cannot prove is not the current remote default; repair remote HEAD resolution and retry.", wt))
+	}
+	if err = w.validateBranch(wt, targets[0], "the remote default branch"); err != nil {
 		return err
 	}
-	if branch == remoteDefault {
+	if branch == targets[0] {
 		return baseError(fmt.Sprintf("refusing to push: %s is the repository default branch. Base recovery only ever operates on an issue's own feature branch; it never modifies or pushes a base or default branch, whatever branch the caller names.", pyjson.Repr(branch)))
 	}
 	actual, err := w.gitOK(wt, "read current branch", "rev-parse", "--abbrev-ref", "HEAD")
@@ -176,59 +195,12 @@ func (w *worker) push(wt, defaultBranch string, run *store.PMRun, head string) e
 	if actual != head {
 		return baseError("local branch HEAD changed after the authorized review")
 	}
-	if err = w.checkClosingCommits(wt, remoteDefault, run, head); err != nil {
-		return err
-	}
-	r, err := w.pushGit(wt, "push", destinations[0], "--", head+":refs/heads/"+branch)
+	r, err = w.pushGit(wt, "push", destinations[0], "--", head+":refs/heads/"+branch)
 	if err != nil {
 		return err
 	}
 	if r.code != 0 {
 		return baseError(fmt.Sprintf("git push origin %s failed in %s: %s", branch, wt, pytext.Strip(r.stderr)))
-	}
-	return nil
-}
-
-func (w *worker) remoteDefaultBranch(wt string) (string, error) {
-	r, err := w.pushGit(wt, "ls-remote", "--symref", "--", "origin", "HEAD")
-	if err != nil {
-		return "", err
-	}
-	targets := []string{}
-	valid := r.code == 0
-	if valid {
-		for _, line := range splitlines(r.out) {
-			if !strings.HasPrefix(line, "ref: ") {
-				continue
-			}
-			ref, name, ok := strings.Cut(line[5:], "\t")
-			if !ok {
-				valid = false
-				break
-			}
-			if name == "HEAD" && strings.HasPrefix(ref, "refs/heads/") {
-				targets = append(targets, strings.TrimPrefix(ref, "refs/heads/"))
-			}
-		}
-	}
-	if !valid || len(targets) != 1 {
-		return "", baseError(fmt.Sprintf("refusing to push: the repository default branch could not be determined safely from remote 'origin' in %s. Recovery will not mutate a branch it cannot prove is not the current remote default; repair remote HEAD resolution and retry.", wt))
-	}
-	return targets[0], nil
-}
-
-func (w *worker) checkClosingCommits(wt, defaultBranch string, run *store.PMRun, head string) error {
-	// Include every commit that could land on the default branch, even when
-	// this PR first lands on an alternate base or the feature tip is published.
-	log, err := w.gitOK(wt, "read commit messages against the remote default branch", "log", "-z", "--format=%H%x00%B", head, "^refs/remotes/origin/"+defaultBranch, "--")
-	if err != nil {
-		return prePR(prBranchPublicationFailed, "cannot check commit messages against the remote default branch; fetch origin and retry")
-	}
-	entries := strings.Split(log, "\x00")
-	for i := 0; i+1 < len(entries); i += 2 {
-		if pmprotocol.ClosesIssue(entries[i+1], run.Repository, run.Issue) {
-			return prePR(prClosingReference, fmt.Sprintf("commit %s contains an issue-closing reference; submit a fresh reviewed HEAD with a non-closing reference", entries[i]))
-		}
 	}
 	return nil
 }

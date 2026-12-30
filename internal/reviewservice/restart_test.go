@@ -215,10 +215,10 @@ func TestRestartWaitsForBothReviewsInPass(t *testing.T) {
 		dir := filepath.Join(root, "tmp/review-executions", id)
 		require.NoError(t, os.MkdirAll(dir, 0700))
 		saveRequest(t, dir, current, request)
-		queued := &store.ReviewExecution{RunID: fixtureRunID, State: "queued", DeadlineAt: current.DeadlineAt}
-		db.EXPECT().ReviewCurrent(fixtureRunID).Return(queued, nil).Once()
+		queued := &store.ReviewExecution{State: "queued", DeadlineAt: current.DeadlineAt}
+		db.EXPECT().ReviewCurrent("o/r", issue).Return(queued, nil).Once()
 		d.GH.(*MockGitHub).EXPECT().Run([]string{"issue", "view", []string{"1", "2"}[issue-1], "--repo", "o/r", "--json", "state"}).Return(gh.Result{Out: `{"state":"OPEN"}`}).Once()
-		db.EXPECT().ReviewClaim(fixtureRunID, mock.Anything).Return(current, nil).Once()
+		db.EXPECT().ReviewClaim("o/r", issue, mock.Anything).Return(current, nil).Once()
 		db.EXPECT().ReviewTransition(id, "owner", "running", "publishing", mock.Anything).RunAndReturn(func(_, _, _, _ string, f store.ReviewTransition) (*store.ReviewExecution, error) {
 			current.State = "publishing"
 			current.ResultSHA256 = f.SHA
@@ -226,16 +226,16 @@ func TestRestartWaitsForBothReviewsInPass(t *testing.T) {
 			return current, nil
 		}).Once()
 		tx := NewMockPublishTx(t)
-		db.EXPECT().ReviewLockedRun(fixtureRunID, mock.Anything).RunAndReturn(func(_ string, fn func(PublishTx, *store.ReviewRunSnapshot) error) error {
-			return fn(tx, &store.ReviewRunSnapshot{RunID: fixtureRunID, Status: "reviewing", Metadata: store.ReviewRunMetadata{ExecutionID: pointer(id), Generation: 1}})
+		db.EXPECT().ReviewLockedRun("o/r", issue, mock.Anything).RunAndReturn(func(_ string, _ int, fn func(PublishTx, *store.ReviewRunSnapshot) error) error {
+			return fn(tx, &store.ReviewRunSnapshot{Status: "reviewing", Metadata: store.ReviewRunMetadata{ExecutionID: pointer(id), Generation: 1}})
 		}).Once()
 		tx.EXPECT().ExecutionForUpdate(id).Return(current, nil).Once()
 		tx.EXPECT().PersistReviewResult(mock.MatchedBy(func(p store.ReviewPublication) bool {
 			return p.ExecutionID == current.ExecutionID && deref(p.ResultSHA256) == deref(current.ResultSHA256)
 		})).Return(nil).Once()
 		tx.EXPECT().PublishComplete(id).Return(nil).Once()
-		db.EXPECT().ReviewBlockFailed(fixtureRunID).Return("", nil).Once()
-		db.EXPECT().ReviewContinue(fixtureRunID).Return(nil).Once()
+		db.EXPECT().ReviewBlockFailed("o/r", issue).Return("", nil).Once()
+		db.EXPECT().ReviewContinue("o/r", issue).Return(nil).Once()
 	}
 	db.EXPECT().ReviewActive().Return(runs, nil).Once()
 	db.EXPECT().ReviewCallEvent(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)

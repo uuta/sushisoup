@@ -21,7 +21,7 @@ func TestCommandMarkBlocked(t *testing.T) {
 			before, err := s.reviewRun("o/r", issue)
 			require.NoError(t, err)
 			reason := "  Specific owner's ~~~ prerequisite 界\u3000"
-			run, err := s.commandMarkBlocked(testRunID(s, "o/r", issue), reason)
+			run, err := s.commandMarkBlocked("o/r", issue, reason)
 			if status == "ready" || status == "pm_started" || status == "done" || status == "cancelled" {
 				require.ErrorContains(t, err, "refusing to move")
 				require.ErrorContains(t, err, "its status is '"+status+"'")
@@ -44,10 +44,10 @@ func TestCommandMarkBlocked(t *testing.T) {
 		})
 	}
 	for _, reason := range []string{"", "\u3000\x1c"} {
-		_, err := s.commandMarkBlocked(testRunID(s, "o/r", 1), reason)
+		_, err := s.commandMarkBlocked("o/r", 1, reason)
 		require.EqualError(t, err, "block_reason is required when status is blocked")
 	}
-	_, err := s.commandMarkBlocked(testRunID(s, "o/r", 99), "blocker")
+	_, err := s.commandMarkBlocked("o/r", 99, "blocker")
 	require.EqualError(t, err, "agent_runs row was not found")
 }
 func TestCommandMarkPROpen(t *testing.T) {
@@ -59,7 +59,7 @@ func TestCommandMarkPROpen(t *testing.T) {
 			launcherExec(t, s, `UPDATE agent_runs SET status=$1,block_reason=CASE WHEN $1 IN ('blocked','fixing') THEN 'old' END,locked_by='owner',lease_until=now()+interval '1 hour',pr_review_fix_rounds=2 WHERE github_issue_number=$2`, status, issue)
 			before, err := s.reviewRun("o/r", issue)
 			require.NoError(t, err)
-			run, err := s.commandMarkPROpen(testRunID(s, "o/r", issue), 8, nil)
+			run, err := s.commandMarkPROpen("o/r", issue, 8, nil)
 			if status != "reviewing" && status != "fixing" {
 				require.ErrorContains(t, err, "refusing to move")
 				after, e := s.reviewRun("o/r", issue)
@@ -77,16 +77,16 @@ func TestCommandMarkPROpen(t *testing.T) {
 			metadata := reviewObject(run.Get("metadata"))
 			require.Equal(t, "preserve", metadata.Get("unmanaged"))
 			require.True(t, pyjson.Equal(pyjson.O("pr_number", 8), metadata.Get("pr_open")))
-			again, e := s.commandMarkPROpen(testRunID(s, "o/r", issue), 8, nil)
+			again, e := s.commandMarkPROpen("o/r", issue, 8, nil)
 			require.ErrorContains(t, e, "refusing to move")
 			require.Nil(t, again)
 		})
 	}
 	for _, pr := range []int{0, -1} {
-		_, err := s.commandMarkPROpen(testRunID(s, "o/r", 2), pr, nil)
+		_, err := s.commandMarkPROpen("o/r", 2, pr, nil)
 		require.EqualError(t, err, "pr_number must be positive when set")
 	}
-	_, err := s.commandMarkPROpen(testRunID(s, "o/r", 99), 7, nil)
+	_, err := s.commandMarkPROpen("o/r", 99, 7, nil)
 	require.EqualError(t, err, "agent_runs row was not found")
 }
 func TestCommandMetadata(t *testing.T) {
@@ -94,7 +94,7 @@ func TestCommandMetadata(t *testing.T) {
 	seedCommandRun(t, s, 1)
 	seedCommandRun(t, s, 2)
 	for _, value := range []*pyjson.Object{pyjson.O("slack_blocked_notified", pyjson.O("generation", 1)), pyjson.O("slack_blocked_notified", pyjson.O("generation", 2)), pyjson.O("slack_pr_open_notified", pyjson.O("pr_number", 7))} {
-		require.NoError(t, s.CommandMergeMetadata(testRunID(s, "o/r", 1), value))
+		require.NoError(t, s.CommandMergeMetadata("o/r", 1, value))
 	}
 	run, err := s.reviewRun("o/r", 1)
 	require.NoError(t, err)
@@ -105,16 +105,16 @@ func TestCommandMetadata(t *testing.T) {
 	other, err := s.reviewRun("o/r", 2)
 	require.NoError(t, err)
 	require.Nil(t, reviewObject(other.Get("metadata")).Get("slack_blocked_notified"))
-	require.EqualError(t, s.CommandMergeMetadata(testRunID(s, "o/r", 99), pyjson.O()), "agent_runs row was not found")
+	require.EqualError(t, s.CommandMergeMetadata("o/r", 99, pyjson.O()), "agent_runs row was not found")
 	for _, tc := range []struct {
 		repo  string
 		issue int
 	}{{"bad", 1}, {"o/ r", 1}, {"o/r", 0}} {
-		_, err = s.commandMarkBlocked(testRunID(s, tc.repo, tc.issue), "reason")
+		_, err = s.commandMarkBlocked(tc.repo, tc.issue, "reason")
 		require.Error(t, err)
-		_, err = s.commandMarkPROpen(testRunID(s, tc.repo, tc.issue), 7, nil)
+		_, err = s.commandMarkPROpen(tc.repo, tc.issue, 7, nil)
 		require.Error(t, err)
-		require.Error(t, s.CommandMergeMetadata(testRunID(s, tc.repo, tc.issue), pyjson.O()))
+		require.Error(t, s.CommandMergeMetadata(tc.repo, tc.issue, pyjson.O()))
 	}
 }
 
@@ -142,7 +142,7 @@ func publishCommandResult(t *testing.T, s *Store, execution, status, blocker str
 		doc.Set("dispositions", []any{pyjson.O("candidate_id", id, "source_lenses", []any{"requirements"}, "disposition", "accepted_must_fix", "reason", "Violation", "result_finding_index", 0)})
 		candidates = []any{pyjson.O("candidate_id", id, "finding", finding)}
 	}
-	require.NoError(t, lockReviewRun(s, testRunID(s, "o/r", 1), reviewOne, func(tx *ReviewTx, _ *pyjson.Object) error {
+	require.NoError(t, lockReviewRun(s, "o/r", 1, reviewOne, func(tx *ReviewTx, _ *pyjson.Object) error {
 		job, err := tx.ExecutionForUpdate(execution)
 		if err != nil {
 			return err
@@ -156,7 +156,7 @@ func publishCommandResult(t *testing.T, s *Store, execution, status, blocker str
 func TestCommandCurrentResult(t *testing.T) {
 	s, _ := testStore(t)
 	seedCommandResult(t, s, "clean", "")
-	result, err := s.CommandCurrentResult(testRunID(s, "o/r", 1))
+	result, err := s.CommandCurrentResult("o/r", 1)
 	require.NoError(t, err)
 	require.Equal(t, "completed", result.State)
 	require.Equal(t, strings.Repeat("a", 40), result.HeadSHA)
@@ -164,11 +164,11 @@ func TestCommandCurrentResult(t *testing.T) {
 	require.Nil(t, result.AppliedAt)
 	for _, sql := range []string{`UPDATE agent_runs SET metadata=metadata||'{"local_review_generation":2}'`, `UPDATE agent_runs SET metadata=metadata||'{"local_review_generation":1,"review_execution_id":"71990bd6-b087-449a-9be4-540b94275aff"}'`} {
 		launcherExec(t, s, sql)
-		result, err = s.CommandCurrentResult(testRunID(s, "o/r", 1))
+		result, err = s.CommandCurrentResult("o/r", 1)
 		require.NoError(t, err)
 		require.Nil(t, result)
 	}
-	result, err = s.CommandCurrentResult(testRunID(s, "other/repo", 1))
+	result, err = s.CommandCurrentResult("other/repo", 1)
 	require.NoError(t, err)
 	require.Nil(t, result)
 }
@@ -189,7 +189,7 @@ func TestApplyCurrentResult(t *testing.T) {
 			if tc.name == "budget" {
 				launcherExec(t, s, `UPDATE agent_runs SET local_review_fix_rounds_used=3`)
 			}
-			result, err := s.applyCurrentResult(testRunID(s, "o/r", 1), selectionExecution, strings.Repeat("a", 40), nil)
+			result, err := s.applyCurrentResult("o/r", 1, selectionExecution, strings.Repeat("a", 40), nil)
 			require.NoError(t, err)
 			require.Equal(t, tc.next, result.Get("next_step"))
 			require.Equal(t, true, result.Get("first_application"))
@@ -200,12 +200,12 @@ func TestApplyCurrentResult(t *testing.T) {
 			require.True(t, pyjson.Equal(tc.used, run.Get("local_review_fix_rounds_used")))
 			require.Equal(t, selectionExecution, reviewObject(run.Get("metadata")).Get("review_execution_consumed"))
 			require.NotNil(t, selectionJob(t, s).Get("consumed_at"))
-			replay, err := s.applyCurrentResult(testRunID(s, "o/r", 1), selectionExecution, strings.Repeat("a", 40), nil)
+			replay, err := s.applyCurrentResult("o/r", 1, selectionExecution, strings.Repeat("a", 40), nil)
 			require.NoError(t, err)
 			require.Equal(t, false, replay.Get("first_application"))
 			require.Equal(t, tc.next, replay.Get("next_step"))
 			if tc.name == "clean" {
-				opened, err := s.commandMarkPROpen(testRunID(s, "o/r", 1), 7, selectionExecution)
+				opened, err := s.commandMarkPROpen("o/r", 1, 7, selectionExecution)
 				require.NoError(t, err)
 				require.Equal(t, "pr_open", opened.Get("status"))
 			}
@@ -242,7 +242,7 @@ func TestCommandPRResultFences(t *testing.T) {
 				if kind == "rollback" {
 					callback = func(*ReviewTx, *pyjson.Object, *pyjson.Object) error { return sentinel }
 				}
-				result, err := s.applyCurrentResult(testRunID(s, "o/r", 1), selectionExecution, head, callback)
+				result, err := s.applyCurrentResult("o/r", 1, selectionExecution, head, callback)
 				switch kind {
 				case "incomplete", "ownership", "wrong-head", "schema":
 					require.Error(t, err)
@@ -260,7 +260,7 @@ func TestCommandPRResultFences(t *testing.T) {
 			}
 			before, err := s.reviewRun("o/r", 1)
 			require.NoError(t, err)
-			_, err = s.commandMarkPROpen(testRunID(s, "o/r", 1), 7, selectionExecution)
+			_, err = s.commandMarkPROpen("o/r", 1, 7, selectionExecution)
 			require.Error(t, err)
 			run, err := s.reviewRun("o/r", 1)
 			require.NoError(t, err)

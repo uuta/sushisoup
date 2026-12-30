@@ -103,11 +103,11 @@ func TestPMHerdrDeferredRetry(t *testing.T) {
 	row := pmTestStep(t, s)
 	require.Equal(t, "pending", row.Get("effect_state"))
 	require.Equal(t, "engineer_delivery_not_attempted", row.Get("error_code"))
-	effects, err := s.pmEffects(testRunID(s, "o/r", 1))
+	effects, err := s.pmEffects("o/r", 1)
 	require.NoError(t, err)
 	require.Empty(t, effects)
 	launcherExec(t, s, `UPDATE pm_step_executions SET effect_started_at=now()-interval '61 seconds'`)
-	effects, err = s.pmEffects(testRunID(s, "o/r", 1))
+	effects, err = s.pmEffects("o/r", 1)
 	require.NoError(t, err)
 	require.Len(t, effects, 1)
 	row, err = s.pmBeginEffect(pmTestID)
@@ -183,7 +183,7 @@ func TestEngineerSessionObservations(t *testing.T) {
 			require.NoError(t, err)
 			gateway.Launchctl = nil // No ambient launchd reads in this transport fixture.
 			sessions := func(issue int) []map[string]any {
-				raw, err := s.RunEvidence(context.Background(), testRunID(s, "o/r", issue))
+				raw, err := s.RunEvidence(context.Background(), "o/r", issue)
 				require.NoError(t, err)
 				var evidence struct {
 					Sessions []map[string]any `json:"engineer_sessions"`
@@ -193,8 +193,7 @@ func TestEngineerSessionObservations(t *testing.T) {
 				return evidence.Sessions
 			}
 			require.Empty(t, sessions(1))
-			_, err = s.ResolveRun(context.Background(), "", "o/r", 99)
-			require.Error(t, err)
+			require.Empty(t, sessions(99))
 			idSession := func(id string) string {
 				return `,"agent_session":{"source":"herdr:` + engine + `","agent":"` + engine + `","kind":"id","value":"` + id + `"}`
 			}

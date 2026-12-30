@@ -480,12 +480,12 @@ func (w *worker) publish(repo string, issue int, worktree string, job *store.Rev
 		}
 		return tx.PublishComplete(job.ExecutionID)
 	}
-	err = w.db.ReviewLockedRun(job.RunID, publish)
+	err = w.db.ReviewLockedRun(repo, issue, publish)
 	if w.d.cliContext().Done() == nil || err == nil {
 		return err
 	}
 	if store.StatementTimedOut(err) {
-		err = w.db.ReviewLockedRun(job.RunID, publish)
+		err = w.db.ReviewLockedRun(repo, issue, publish)
 	}
 	if err != nil && !publicationArtifactFailure(errorCode(err)) {
 		return errUnconfirmedReview

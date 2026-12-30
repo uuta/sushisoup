@@ -3,6 +3,7 @@ package launcher
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"github.com/uuta/sushisoup/internal/config"
@@ -65,14 +67,14 @@ func TestEnqueueBaseChoices(t *testing.T) {
 			repeated := strings.HasPrefix(tc.name, "repeated ")
 			if !repeated {
 				db.EXPECT().Close().Once()
-
+				db.EXPECT().GetLauncherRun(mock.Anything, repo.FullName, 1).Return(store.LauncherRun{}, pgx.ErrNoRows).Once()
 				github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", tc.labels...)}).Once()
 			}
 			if tc.base != "" {
 				db.EXPECT().EnqueueRun(mock.Anything, mock.MatchedBy(func(r store.LauncherRun) bool {
 					return r.Parent == tc.base && r.Branch == "feat/1" && r.Worktree == "1" && r.Generation() != "" && r.ReadyEvent == "" &&
 						r.Mode() == "finite_steps" && r.Metadata["review_backend"] == "noninteractive" && r.Metadata["engineer_terminal_backend"] == "herdr"
-				}), mock.Anything).Return(store.LauncherRun{ID: "queued-run"}, nil).Once()
+				})).Return(store.LauncherRun{ID: "queued-run"}, nil).Once()
 			}
 			var out, stderr bytes.Buffer
 			code := runEnqueue(args, repo.WorkspaceRoot, enqueueTestDependencies(repo.WorkspaceRoot, db, github), &out, &stderr)
@@ -106,7 +108,7 @@ func TestEnqueueUsesExplicitRepositoryConfig(t *testing.T) {
 			db, github := NewMockStore(t), NewMockGitHub(t)
 			if name != "disabled" {
 				db.EXPECT().Close().Once()
-
+				db.EXPECT().GetLauncherRun(mock.Anything, repo.FullName, 1).Return(store.LauncherRun{}, pgx.ErrNoRows).Once()
 				response := issueJSON("OPEN")
 				if name == "closed" {
 					response = issueJSON("CLOSED")
@@ -116,17 +118,11 @@ func TestEnqueueUsesExplicitRepositoryConfig(t *testing.T) {
 					launcherGit(t, repo.MainCheckout(), "branch", "feat/1")
 					args = append(args, "--base", "release")
 				}
-				github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: response}).Twice()
+				github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: response}).Once()
 			}
-			if name != "disabled" {
-				db.EXPECT().EnqueueRun(mock.Anything, mock.Anything, mock.Anything).
-					RunAndReturn(func(_ context.Context, run store.LauncherRun, validate func(store.LauncherRun, bool) error) (store.LauncherRun, error) {
-						if err := validate(run, false); err != nil {
-							return store.LauncherRun{}, err
-						}
-						require.Equal(t, "main", run.Parent)
-						return store.LauncherRun{ID: "ready"}, nil
-					}).Once()
+			if name == "enabled" {
+				db.EXPECT().EnqueueRun(mock.Anything, mock.MatchedBy(func(r store.LauncherRun) bool { return r.Parent == "main" })).
+					Return(store.LauncherRun{ID: "ready"}, nil).Once()
 			}
 			var out, stderr bytes.Buffer
 			code := runEnqueue(args, repo.WorkspaceRoot, enqueueTestDependencies(home, db, github), &out, &stderr)
@@ -180,11 +176,11 @@ func TestEnqueueRepositoryConfigDiscovery(t *testing.T) {
 			d.Lookup, d.Environment = os.Getenv, os.Environ()
 			if tc.base != "" {
 				db.EXPECT().Close().Once()
-
+				db.EXPECT().GetLauncherRun(mock.Anything, repo.FullName, 1).Return(store.LauncherRun{}, pgx.ErrNoRows).Once()
 				github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN")}).Once()
 				db.EXPECT().EnqueueRun(mock.Anything, mock.MatchedBy(func(run store.LauncherRun) bool {
 					return run.Parent == tc.base
-				}), mock.Anything).Return(store.LauncherRun{ID: "queued"}, nil).Once()
+				})).Return(store.LauncherRun{ID: "queued"}, nil).Once()
 			}
 			var out, stderr bytes.Buffer
 			code := runEnqueue(args, tc.dir, func() (Dependencies, error) { return d, nil }, &out, &stderr)
@@ -201,7 +197,7 @@ func TestEnqueueRepositoryConfigDiscovery(t *testing.T) {
 	}
 }
 
-func TestExistingRunReturnsID(t *testing.T) {
+func TestExistingRunRefusal(t *testing.T) {
 	repo := config.Repository{FullName: "o/r", WorkspaceRoot: t.TempDir()}
 	path := filepath.Join(repo.WorkspaceRoot, "runner.yml")
 	enqueueConfig(t, path, repo, true, "main")
@@ -222,27 +218,18 @@ func TestExistingRunReturnsID(t *testing.T) {
 			db, github := NewMockStore(t), NewMockGitHub(t)
 			db.EXPECT().Close().Once()
 			run := store.LauncherRun{Run: store.Run{Repo: "o/r", Issue: 1, Status: tc.status}, ID: "existing-id"}
-			db.EXPECT().EnqueueRun(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, _ store.LauncherRun, validate func(store.LauncherRun, bool) error) (store.LauncherRun, error) {
-				if err := validate(run, true); err != nil {
-					return store.LauncherRun{}, err
-				}
-				return store.LauncherRun{}, &store.ExistingRunError{Run: run}
-			}).Once()
-			if tc.state == "OPEN" && (run.Status == "blocked" || run.Status == "cancelled") {
+			db.EXPECT().GetLauncherRun(mock.Anything, run.Repo, run.Issue).Return(run, nil).Once()
+			if run.Status == "blocked" || run.Status == "cancelled" {
 				db.EXPECT().CanResumeRun(mock.Anything, run.ID).Return(tc.canResume, nil).Once()
 			}
-			github.EXPECT().Run(viewArgs(run.Repo, run.Issue)).Return(gh.Result{Out: issueJSON("OPEN")}).Once()
-			github.EXPECT().Run(viewArgs(run.Repo, run.Issue)).Return(gh.Result{Out: issueJSON(tc.state)}).Once()
+			if tc.canResume {
+				github.EXPECT().Run(viewArgs(run.Repo, run.Issue)).Return(gh.Result{Out: issueJSON(tc.state)}).Once()
+			}
 			var out, stderr bytes.Buffer
 			code := runEnqueue([]string{"o/r#1", "--config", path}, repo.WorkspaceRoot, enqueueTestDependencies(repo.WorkspaceRoot, db, github), &out, &stderr)
-			if tc.state == "CLOSED" {
-				require.Equal(t, 2, code)
-				require.Empty(t, out.String())
-				require.Contains(t, stderr.String(), "o/r#1 must be open")
-				return
-			}
-			require.Zero(t, code)
-			require.Equal(t, "existing-id\n", out.String())
+			require.Equal(t, 2, code)
+			require.Empty(t, out.String())
+			require.Contains(t, stderr.String(), "run existing-id already exists for o/r#1 (status "+tc.status+")")
 			require.Equal(t, tc.hint, strings.Contains(stderr.String(), "sushisoup resume"))
 		})
 	}
@@ -310,7 +297,7 @@ func TestQueuedAlternateBaseResumeAfterFailedSnapshot(t *testing.T) {
 	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(open).Once()
 	db.EXPECT().ClaimReady(mock.Anything, run, mock.Anything).Return(claimed, nil).Once()
 	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Code: 1}).Once()
-	db.EXPECT().CancelClaim(mock.Anything, claimed, "issue_snapshot_read_failed", mock.Anything).Return(nil).Once()
+	db.EXPECT().CancelClaim(mock.Anything, claimed, "issue_snapshot_read_failed").Return(nil).Once()
 	code, err := c.once([]config.Repository{repo}, []store.LauncherRun{run}, 0)
 	require.NoError(t, err)
 	require.Zero(t, code, log.String())
@@ -360,13 +347,7 @@ func TestQueuedFirstClaimWithExistingFeature(t *testing.T) {
 			db.EXPECT().ClaimReady(mock.Anything, run, mock.Anything).Return(claimed, nil).Once()
 			db.EXPECT().RecordIssueSnapshot(mock.Anything, claimed, mock.Anything).Return(nil).Once()
 			if base == "release" {
-				db.EXPECT().CancelClaim(mock.Anything, claimed, "workspace_preparation_failed", mock.Anything).
-					RunAndReturn(func(_ context.Context, _ store.LauncherRun, _ string, closeIssue func() (bool, error)) error {
-						closed, err := closeIssue()
-						require.True(t, closed)
-						return err
-					}).Once()
-				github.EXPECT().Run([]string{"issue", "close", "1", "--repo", repo.FullName}).Return(gh.Result{}).Once()
+				db.EXPECT().CancelClaim(mock.Anything, claimed, "workspace_preparation_failed").Return(nil).Once()
 			} else {
 				db.EXPECT().EnqueuePlanning(mock.Anything, claimed, mock.MatchedBy(func(input map[string]any) bool {
 					return input["parent_branch"] == base && input["branch"] == run.Branch && input["worktree"] == tree && input["base_sha"] == tip
@@ -418,108 +399,10 @@ func TestCommandLosesInsertRace(t *testing.T) {
 	repo := launcherRepo(t)
 	db, github := NewMockStore(t), NewMockGitHub(t)
 	c := baseCycle(t, repo, db, github, &bytes.Buffer{})
-
+	db.EXPECT().GetLauncherRun(mock.Anything, repo.FullName, 1).Return(store.LauncherRun{}, pgx.ErrNoRows).Once()
 	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN")}).Once()
 	conflict := &store.ExistingRunError{Run: store.LauncherRun{Run: store.Run{Repo: repo.FullName, Issue: 1, Status: "claimed"}, ID: "label-winner"}}
-	db.EXPECT().EnqueueRun(mock.Anything, mock.Anything, mock.Anything).Return(store.LauncherRun{}, conflict).Once()
-	id, err := c.enqueue(repo, 1, nil)
-	require.NoError(t, err)
-	require.Equal(t, "label-winner", id)
-}
-
-func TestDispatchReadySiblingUUIDsAndAdmitNewIssue(t *testing.T) {
-	repo := launcherRepo(t)
-	main := launcherGit(t, repo.MainCheckout(), "rev-parse", "HEAD")
-	develop := publishAlternate(t, repo, "develop")
-	db, github := NewMockStore(t), launcherGitHub(t)
-	var log bytes.Buffer
-	c := baseCycle(t, repo, db, github, &log)
-	launcherFile(t, c.o.path, `{"max_active_runs":3}`)
-	first, err := store.NewClaim(repo.FullName, 1, "main", repo.ShortName(), c.id, time.Now())
-	require.NoError(t, err)
-	second, err := store.NewClaim(repo.FullName, 1, "develop", repo.ShortName(), c.id, time.Now())
-	require.NoError(t, err)
-	first.ID, first.Status, first.CommandQueued = "11111111-1111-4111-8111-111111111111", "ready", true
-	second.ID, second.Status, second.CommandQueued = "22222222-2222-4222-8222-222222222222", "ready", true
-	second.Branch, second.Worktree = "feat/1-22222222", "1-22222222"
-
-	github.EXPECT().Run(listArgs(repo.FullName)).Return(gh.Result{Out: `[{"number":1},{"number":2}]`}).Once()
-	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready")}).Times(4)
-	github.EXPECT().Run(viewArgs(repo.FullName, 2)).Return(gh.Result{Out: strings.Replace(issueJSON("OPEN", "status:ready"), `"number":1`, `"number":2`, 1)}).Times(3)
-	expectPlanning := func(run store.LauncherRun, sha string) {
-		db.EXPECT().RecordIssueSnapshot(mock.Anything, run, mock.Anything).Return(nil).Once()
-		db.EXPECT().EnqueuePlanning(mock.Anything, run, mock.MatchedBy(func(input map[string]any) bool {
-			return input["base_sha"] == sha && input["branch"] == run.Branch && filepath.Base(input["worktree"].(string)) == run.Worktree
-		})).Return(nil).Once()
-	}
-	for _, entry := range []struct {
-		run store.LauncherRun
-		sha string
-	}{{first, main}, {second, develop}} {
-		claimed := entry.run
-		claimed.Status = "claimed"
-		db.EXPECT().ClaimReady(mock.Anything, entry.run, mock.Anything).Return(claimed, nil).Once()
-		expectPlanning(claimed, entry.sha)
-	}
-	third, err := store.NewClaim(repo.FullName, 2, "main", repo.ShortName(), c.id, time.Now())
-	require.NoError(t, err)
-	third.ID = "33333333-3333-4333-8333-333333333333"
-	db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(run store.LauncherRun) bool { return run.Issue == 2 })).Return(third, nil).Once()
-	expectPlanning(third, main)
-	code, err := c.once([]config.Repository{repo}, []store.LauncherRun{first, second}, 0)
-	require.NoError(t, err)
-	require.Zero(t, code, log.String())
-	require.Equal(t, main, launcherGit(t, repo.Worktree(1), "rev-parse", "HEAD"))
-	require.Equal(t, develop, launcherGit(t, filepath.Join(repo.WorkspaceRoot, ".worktrees", second.Worktree), "rev-parse", "HEAD"))
-}
-
-func TestLauncherRunSelector(t *testing.T) {
-	repo := config.Repository{FullName: "o/r", Enabled: true}
-	a := store.LauncherRun{ID: "11111111-1111-4111-8111-111111111111", Parent: "main", Branch: "feat/1", Run: store.Run{Repo: repo.FullName, Issue: 1, Status: "done"}}
-	b := store.LauncherRun{ID: "22222222-2222-4222-8222-222222222222", Parent: "develop", Branch: "feat/1-22222222", Run: store.Run{Repo: repo.FullName, Issue: 1, Status: "ready"}}
-	for _, id := range []string{"", b.ID} {
-		db, github := NewMockStore(t), NewMockGitHub(t)
-		var log bytes.Buffer
-		c := cycle{ctx: t.Context(), db: db, gh: github, w: &log, o: options{repo: repo.FullName, repoGiven: true, issue: 1, issueGiven: true, runID: id}}
-		want := store.AmbiguousRuns(repo.FullName, 1, []store.LauncherRun{a, b}).Error()
-		if id != "" {
-			foreign := b
-			foreign.Issue = 2
-			db.EXPECT().ResolveRun(mock.Anything, id, "", 0).Return(foreign, nil).Once()
-			want = "the supplied run does not belong to the supplied issue"
-		}
-		code, err := c.once([]config.Repository{repo}, []store.LauncherRun{a, b}, 0)
-		require.NoError(t, err)
-		require.Equal(t, 2, code)
-		require.Contains(t, log.String(), want)
-	}
-}
-
-func TestEnqueueSiblingWithCanonicalWorktreePresent(t *testing.T) {
-	repo := launcherRepo(t)
-	base := "develop"
-	publishAlternate(t, repo, base)
-	launcherGit(t, repo.MainCheckout(), "worktree", "add", "-b", "feat/1", repo.Worktree(1), "main")
-	db, github := NewMockStore(t), NewMockGitHub(t)
-	var log bytes.Buffer
-	c := baseCycle(t, repo, db, github, &log)
-	const id = "22222222-2222-4222-8222-222222222222"
-	const basename = "1-22222222"
-	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN")}).Times(4)
-	db.EXPECT().EnqueueRun(mock.Anything, mock.MatchedBy(func(run store.LauncherRun) bool {
-		return run.Parent == base
-	}), mock.Anything).RunAndReturn(func(_ context.Context, run store.LauncherRun, validate func(store.LauncherRun, bool) error) (store.LauncherRun, error) {
-		run.ID, run.Branch, run.Worktree = id, "feat/"+basename, basename
-		return run, validate(run, false)
-	}).Twice()
-
-	got, err := c.enqueue(repo, 1, &base)
-	require.NoError(t, err, log.String())
-	require.Equal(t, id, got)
-	require.NoDirExists(t, filepath.Join(repo.WorkspaceRoot, ".worktrees", basename))
-	require.Equal(t, "feat/1", launcherGit(t, repo.Worktree(1), "branch", "--show-current"))
-
-	require.NoError(t, os.Mkdir(filepath.Join(repo.WorkspaceRoot, ".worktrees", basename), 0700))
-	_, err = c.enqueue(repo, 1, &base)
-	require.ErrorContains(t, err, "already exists")
+	db.EXPECT().EnqueueRun(mock.Anything, mock.Anything).Return(store.LauncherRun{}, conflict).Once()
+	_, err := c.enqueue(repo, 1, nil)
+	require.True(t, errors.Is(err, conflict))
 }

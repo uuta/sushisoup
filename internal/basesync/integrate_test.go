@@ -281,20 +281,9 @@ func TestConflictingRecovery(t *testing.T) {
 		t.Run(fmt.Sprint(resolve), func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t, true)
-			branch := "feat/145"
-			if resolve {
-				branch += "-12345678"
-				f.git(f.wt, "branch", "-m", branch)
-				f.git(f.wt, "branch", "feat/145", f.feature)
-				_, err := f.r.Integrate(f.wt, "develop", "origin", "feat/145", "", true, true)
-				if err == nil || !strings.Contains(err.Error(), "expected feature branch") {
-					t.Fatalf("expected branch mismatch, got %v", err)
-				}
-				requireEqual(t, f.git(f.wt, "rev-parse", "HEAD"), f.feature)
-			}
 			f.write(f.wt, "tmp/review-result.json", "{}")
 			var out, errout bytes.Buffer
-			code := f.r.command([]string{"integrate", "--worktree", f.wt, "--base", "develop", "--branch", branch}, &out, &errout)
+			code := f.r.command([]string{"integrate", "--worktree", f.wt, "--base", "develop", "--branch", "feat/145"}, &out, &errout)
 			requireEqual(t, code, 2)
 			requireEqual(t, errout.String(), "")
 			var payload map[string]any
@@ -309,8 +298,7 @@ func TestConflictingRecovery(t *testing.T) {
 					t.Fatalf("missing %q: %s", s, report)
 				}
 			}
-			o, err := f.r.Integrate(f.wt, "develop", "origin", branch, "", true, true)
-			requireEqual(t, err, nil)
+			o := f.integrate()
 			requireEqual(t, o.Status, "refused")
 			requireEqual(t, o.ConflictedPaths, []string{"doc"})
 			requireEqual(t, o.Reason, "a merge is already in progress in this worktree: resolve doc, then `git add` them and `git commit --no-edit`, or abort it with `sushisoup base-sync abort`. Nothing was merged and nothing was discarded.")
@@ -319,12 +307,11 @@ func TestConflictingRecovery(t *testing.T) {
 				f.git(f.wt, "add", "doc")
 				f.git(f.wt, "commit", "--quiet", "--no-edit")
 				requireEqual(t, f.diagnose("develop", true).Behind, 0)
-				requireEqual(t, f.git(f.wt, "rev-parse", "feat/145"), f.feature)
-				if _, e := f.r.Push(f.wt, "develop", branch, "", "origin"); e != nil {
+				if _, e := f.r.Push(f.wt, "develop", "feat/145", "", "origin"); e != nil {
 					t.Fatal(e)
 				}
 			} else {
-				if e := f.r.Abort(f.wt, branch, "", "origin"); e != nil {
+				if e := f.r.Abort(f.wt, "feat/145", "", "origin"); e != nil {
 					t.Fatal(e)
 				}
 				requireEqual(t, f.git(f.wt, "rev-parse", "HEAD"), f.feature)

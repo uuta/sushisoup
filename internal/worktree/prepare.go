@@ -85,8 +85,8 @@ func OriginBranch(ctx context.Context, environment []string, main, branch string
 }
 
 // UnusedFeature reports the kind of existing work and any local path separately.
-func UnusedFeature(ctx context.Context, repo config.Repository, branch, basename string, environment []string) (kind, path string, err error) {
-	return unusedFeature(ctx, repo.MainCheckout(), filepath.Join(repo.WorkspaceRoot, ".worktrees", basename), branch, environment)
+func UnusedFeature(ctx context.Context, repo config.Repository, number int, environment []string) (kind, path string, err error) {
+	return unusedFeature(ctx, repo.MainCheckout(), repo.Worktree(number), fmt.Sprintf("feat/%d", number), environment)
 }
 
 func unusedFeature(ctx context.Context, main, wt, branch string, environment []string) (kind, path string, err error) {

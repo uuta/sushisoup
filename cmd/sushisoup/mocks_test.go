@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 
 	mock "github.com/stretchr/testify/mock"
-	"github.com/uuta/sushisoup/internal/store"
 )
 
 // newMockevidenceStore creates a new instance of mockevidenceStore. It also registers a testing interface on the mock and a cleanup function to assert the mocks expectations.
@@ -81,87 +80,9 @@ func (_c *mockevidenceStore_Close_Call) RunAndReturn(run func()) *mockevidenceSt
 	return _c
 }
 
-// ResolveRun provides a mock function for the type mockevidenceStore
-func (_mock *mockevidenceStore) ResolveRun(context1 context.Context, s string, s1 string, n int) (store.LauncherRun, error) {
-	ret := _mock.Called(context1, s, s1, n)
-
-	if len(ret) == 0 {
-		panic("no return value specified for ResolveRun")
-	}
-
-	var r0 store.LauncherRun
-	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, int) (store.LauncherRun, error)); ok {
-		return returnFunc(context1, s, s1, n)
-	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, int) store.LauncherRun); ok {
-		r0 = returnFunc(context1, s, s1, n)
-	} else {
-		r0 = ret.Get(0).(store.LauncherRun)
-	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, string, string, int) error); ok {
-		r1 = returnFunc(context1, s, s1, n)
-	} else {
-		r1 = ret.Error(1)
-	}
-	return r0, r1
-}
-
-// mockevidenceStore_ResolveRun_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ResolveRun'
-type mockevidenceStore_ResolveRun_Call struct {
-	*mock.Call
-}
-
-// ResolveRun is a helper method to define mock.On call
-//   - context1 context.Context
-//   - s string
-//   - s1 string
-//   - n int
-func (_e *mockevidenceStore_Expecter) ResolveRun(context1 any, s any, s1 any, n any) *mockevidenceStore_ResolveRun_Call {
-	return &mockevidenceStore_ResolveRun_Call{Call: _e.mock.On("ResolveRun", context1, s, s1, n)}
-}
-
-func (_c *mockevidenceStore_ResolveRun_Call) Run(run func(context1 context.Context, s string, s1 string, n int)) *mockevidenceStore_ResolveRun_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 context.Context
-		if args[0] != nil {
-			arg0 = args[0].(context.Context)
-		}
-		var arg1 string
-		if args[1] != nil {
-			arg1 = args[1].(string)
-		}
-		var arg2 string
-		if args[2] != nil {
-			arg2 = args[2].(string)
-		}
-		var arg3 int
-		if args[3] != nil {
-			arg3 = args[3].(int)
-		}
-		run(
-			arg0,
-			arg1,
-			arg2,
-			arg3,
-		)
-	})
-	return _c
-}
-
-func (_c *mockevidenceStore_ResolveRun_Call) Return(launcherRun store.LauncherRun, err error) *mockevidenceStore_ResolveRun_Call {
-	_c.Call.Return(launcherRun, err)
-	return _c
-}
-
-func (_c *mockevidenceStore_ResolveRun_Call) RunAndReturn(run func(context1 context.Context, s string, s1 string, n int) (store.LauncherRun, error)) *mockevidenceStore_ResolveRun_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
 // RunEvidence provides a mock function for the type mockevidenceStore
-func (_mock *mockevidenceStore) RunEvidence(context1 context.Context, s string) (json.RawMessage, error) {
-	ret := _mock.Called(context1, s)
+func (_mock *mockevidenceStore) RunEvidence(context1 context.Context, s string, n int) (json.RawMessage, error) {
+	ret := _mock.Called(context1, s, n)
 
 	if len(ret) == 0 {
 		panic("no return value specified for RunEvidence")
@@ -169,18 +90,18 @@ func (_mock *mockevidenceStore) RunEvidence(context1 context.Context, s string) 
 
 	var r0 json.RawMessage
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string) (json.RawMessage, error)); ok {
-		return returnFunc(context1, s)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, int) (json.RawMessage, error)); ok {
+		return returnFunc(context1, s, n)
 	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string) json.RawMessage); ok {
-		r0 = returnFunc(context1, s)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, int) json.RawMessage); ok {
+		r0 = returnFunc(context1, s, n)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(json.RawMessage)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, string) error); ok {
-		r1 = returnFunc(context1, s)
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string, int) error); ok {
+		r1 = returnFunc(context1, s, n)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -195,11 +116,12 @@ type mockevidenceStore_RunEvidence_Call struct {
 // RunEvidence is a helper method to define mock.On call
 //   - context1 context.Context
 //   - s string
-func (_e *mockevidenceStore_Expecter) RunEvidence(context1 any, s any) *mockevidenceStore_RunEvidence_Call {
-	return &mockevidenceStore_RunEvidence_Call{Call: _e.mock.On("RunEvidence", context1, s)}
+//   - n int
+func (_e *mockevidenceStore_Expecter) RunEvidence(context1 any, s any, n any) *mockevidenceStore_RunEvidence_Call {
+	return &mockevidenceStore_RunEvidence_Call{Call: _e.mock.On("RunEvidence", context1, s, n)}
 }
 
-func (_c *mockevidenceStore_RunEvidence_Call) Run(run func(context1 context.Context, s string)) *mockevidenceStore_RunEvidence_Call {
+func (_c *mockevidenceStore_RunEvidence_Call) Run(run func(context1 context.Context, s string, n int)) *mockevidenceStore_RunEvidence_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -209,9 +131,14 @@ func (_c *mockevidenceStore_RunEvidence_Call) Run(run func(context1 context.Cont
 		if args[1] != nil {
 			arg1 = args[1].(string)
 		}
+		var arg2 int
+		if args[2] != nil {
+			arg2 = args[2].(int)
+		}
 		run(
 			arg0,
 			arg1,
+			arg2,
 		)
 	})
 	return _c
@@ -222,7 +149,7 @@ func (_c *mockevidenceStore_RunEvidence_Call) Return(rawMessage json.RawMessage,
 	return _c
 }
 
-func (_c *mockevidenceStore_RunEvidence_Call) RunAndReturn(run func(context1 context.Context, s string) (json.RawMessage, error)) *mockevidenceStore_RunEvidence_Call {
+func (_c *mockevidenceStore_RunEvidence_Call) RunAndReturn(run func(context1 context.Context, s string, n int) (json.RawMessage, error)) *mockevidenceStore_RunEvidence_Call {
 	_c.Call.Return(run)
 	return _c
 }

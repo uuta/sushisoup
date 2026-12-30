@@ -20,7 +20,6 @@ import (
 	"github.com/uuta/sushisoup/internal/config"
 	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/pathutil"
-	"github.com/uuta/sushisoup/internal/runnotify"
 	"github.com/uuta/sushisoup/internal/runtimeenv"
 	"github.com/uuta/sushisoup/internal/selfupdate"
 	"github.com/uuta/sushisoup/internal/slack"
@@ -33,10 +32,10 @@ type Store interface {
 	ListActive(context.Context) ([]store.LauncherRun, error)
 	AcquireClaim(context.Context, store.LauncherRun) (store.LauncherRun, error)
 	ClaimReady(context.Context, store.LauncherRun, time.Time) (store.LauncherRun, error)
-	EnqueueRun(context.Context, store.LauncherRun, func(store.LauncherRun, bool) error) (store.LauncherRun, error)
-	ResolveRun(context.Context, string, string, int) (store.LauncherRun, error)
+	EnqueueRun(context.Context, store.LauncherRun) (store.LauncherRun, error)
+	GetLauncherRun(context.Context, string, int) (store.LauncherRun, error)
 	CanResumeRun(context.Context, string) (bool, error)
-	CancelClaim(context.Context, store.LauncherRun, string, func() (bool, error)) error
+	CancelClaim(context.Context, store.LauncherRun, string) error
 	RecordIssueSnapshot(context.Context, store.LauncherRun, store.IssueSnapshot) error
 	RecordTmpIgnoreWarning(context.Context, store.LauncherRun, time.Time) (bool, error)
 	EnqueuePlanning(context.Context, store.LauncherRun, map[string]any) error
@@ -56,7 +55,7 @@ type Dependencies struct {
 	Post           func(url, text string) *slack.DeliveryError
 }
 type options struct {
-	path, repo, checkout, runID           string
+	path, repo, checkout                  string
 	issue                                 int
 	pathGiven, repoGiven, issueGiven, dry bool
 }
@@ -243,7 +242,6 @@ func Run(args []string, dir string, d Dependencies, out, errout io.Writer) (code
 	flags.SetOutput(errout)
 	flags.StringVar(&o.checkout, "checkout", "", "source checkout for self-update (defaults to SUSHISOUP_SOURCE_CHECKOUT or cwd)")
 	flags.StringVar(&o.path, "config", "", "repositories config path (yaml or json)")
-	flags.StringVar(&o.runID, "run", "", "restrict to a run UUID")
 	flags.StringVar(&o.repo, "repo", "", "restrict to a single repo")
 	flags.Func("issue", "restrict to an issue", func(value string) error { var e error; o.issue, e = parseIssueNumber(value); return e })
 	flags.BoolVar(&o.dry, "dry-run", false, "print intended actions")
@@ -408,31 +406,16 @@ type cycle struct {
 
 func (c cycle) log(format string, args ...any) { fmt.Fprintf(c.w, format+"\n", args...) }
 func (c cycle) once(repos []config.Repository, known []store.LauncherRun, active int) (int, error) {
-	byIssue := map[string][]store.LauncherRun{}
+	byKey := map[string]store.LauncherRun{}
 	for _, r := range known {
-		key := fmt.Sprintf("%s#%d", r.Repo, r.Issue)
-		byIssue[key] = append(byIssue[key], r)
+		byKey[fmt.Sprintf("%s#%d", r.Repo, r.Issue)] = r
 	}
-	if c.o.runID != "" || c.o.repoGiven && c.o.issueGiven {
+	if c.o.repoGiven && c.o.issueGiven {
 		var selected *config.Repository
-		var durable store.LauncherRun
-		if c.o.runID != "" {
-			var err error
-			durable, err = c.db.ResolveRun(c.ctx, c.o.runID, "", 0)
-			if err != nil {
-				c.log("ERROR: %v", err)
-				return 2, nil
-			}
-			if (c.o.repoGiven && !matches(config.Repository{FullName: durable.Repo}, c.o.repo)) ||
-				(c.o.issueGiven && c.o.issue != durable.Issue) {
-				c.log("ERROR: the supplied run does not belong to the supplied issue")
-				return 2, nil
-			}
-			c.o.repo, c.o.issue = durable.Repo, durable.Issue
-		}
 		for _, r := range repos {
-			if c.o.repo != "" && matches(r, c.o.repo) {
-				selected = &r
+			if r.FullName == c.o.repo || r.ShortName() == c.o.repo {
+				copy := r
+				selected = &copy
 				break
 			}
 		}
@@ -440,18 +423,7 @@ func (c cycle) once(repos []config.Repository, known []store.LauncherRun, active
 			c.log("ERROR: enabled repo '%s' is not in %s", c.o.repo, c.o.path)
 			return 2, nil
 		}
-		if durable.ID == "" {
-			matches := byIssue[fmt.Sprintf("%s#%d", selected.FullName, c.o.issue)]
-			switch len(matches) {
-			case 0:
-			case 1:
-				durable = matches[0]
-			default:
-				c.log("ERROR: %v", store.AmbiguousRuns(selected.FullName, c.o.issue, matches))
-				return 2, nil
-			}
-		}
-		exists := durable.Status != ""
+		durable, exists := byKey[fmt.Sprintf("%s#%d", selected.FullName, c.o.issue)]
 		i, e := c.fetch(*selected, c.o.issue)
 		if e != nil {
 			c.log("WARN: pre-claim issue read failed: %v", e)
@@ -500,25 +472,22 @@ func (c cycle) once(repos []config.Repository, known []store.LauncherRun, active
 			if e != nil {
 				return 0, e
 			}
-			var candidates []store.LauncherRun
+			var candidates []int
 			for _, run := range known {
 				if run.Repo == r.FullName && run.Status == "ready" {
-					candidates = append(candidates, run)
+					candidates = append(candidates, run.Issue)
 				}
 			}
 			for _, number := range labeled {
-				if _, exists := byIssue[fmt.Sprintf("%s#%d", r.FullName, number)]; !exists {
-					candidates = append(candidates, store.LauncherRun{Run: store.Run{Issue: number}})
+				if _, exists := byKey[fmt.Sprintf("%s#%d", r.FullName, number)]; !exists {
+					candidates = append(candidates, number)
 				}
 			}
-			for _, run := range candidates {
-				if len(picked) >= capacity {
-					break
-				}
-				number := run.Issue
+			for _, number := range candidates {
 				if c.o.issueGiven && number != c.o.issue {
 					continue
 				}
+				run := byKey[fmt.Sprintf("%s#%d", r.FullName, number)]
 				i, err := c.fetch(r, number)
 				if err != nil {
 					c.log("WARN: pre-claim issue read failed for %s#%d: %v; retrying next cycle", r.FullName, number, err)
@@ -540,9 +509,7 @@ func (c cycle) once(repos []config.Repository, known []store.LauncherRun, active
 				if rc != 0 {
 					result = rc
 				}
-				if run.ID == "" {
-					break
-				}
+				break
 			}
 		}
 	}
@@ -723,9 +690,7 @@ func (c cycle) cancel(r store.LauncherRun, reason string) error {
 		c.log("DRY: would cancel agent_runs row for %s#%d generation=%s metadata={'cancel_reason': '%s'}", r.Repo, r.Issue, r.Generation(), reason)
 		return nil
 	}
-	return c.db.CancelClaim(c.ctx, r, reason, func() (bool, error) {
-		return (runnotify.Notifier{GH: c.gh.Run, Err: c.w}).CloseIssue(r.Repo, r.Issue)
-	})
+	return c.db.CancelClaim(c.ctx, r, reason)
 }
 func (c cycle) dispatch(i launchPlan) (int, error) {
 	run := i.run

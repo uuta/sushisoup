@@ -33,7 +33,7 @@ func TestDispatchFunnel(t *testing.T) {
 				md := &store.WatcherMetadata{FixLimitReason: pointer("caller-owned")}
 				s := newReconcileState(fixtureAs[store.WatcherRun](run), reconcileReality(), db, h, n, &bytes.Buffer{})
 				claimed := false
-				claim := db.EXPECT().MarkPRWatcherFixing(fixtureRunID, mock.Anything, mock.Anything).Run(func(_ string, _ *big.Int, f store.PRFields) {
+				claim := db.EXPECT().MarkPRWatcherFixing("o/r", 12, mock.Anything, mock.Anything).Run(func(_ string, _ int, _ *big.Int, f store.PRFields) {
 					require.True(t, f.IncrementFixRounds)
 					require.True(t, pyjson.Equal(fixtureJSON(f.Metadata).Get(deliveryKey), pyjson.O("kind", kind, "state", "pending", "keys", []any{"k"}, "pr_number", 45, "head_sha", "abc", "orchestration_generation", "g")))
 					claimed = true
@@ -41,7 +41,7 @@ func TestDispatchFunnel(t *testing.T) {
 				if outcome == "claim_refused" {
 					current.Set("status", "done")
 					claim.Return(nil, runtimeError("stale")).Once()
-					db.EXPECT().WatcherRun(fixtureRunID).Return(fixtureAs[store.WatcherRun](current), nil)
+					db.EXPECT().WatcherRun("o/r", 12).Return(fixtureAs[store.WatcherRun](current), nil)
 				} else {
 					claim.Return(fixtureAs[store.WatcherRun](current), nil).Once()
 					var err error
@@ -87,7 +87,7 @@ func TestDispatchFunnel(t *testing.T) {
 							}
 							reason = "PR #45 " + kind + " delivery stopped (" + code + "): wait. Stored Herdr identity: {'session': None, 'workspace_id': None, 'pane_id': None, 'agent_name': None, 'terminal_id': None}. " + action
 						}
-						write := db.EXPECT().MarkBlocked(fixtureRunID, reason, mock.MatchedBy(func(v *store.WatcherMetadata) bool { return v == md }), []string{"fixing"}).Return(fixtureAs[store.WatcherRun](blocked), nil).Once()
+						write := db.EXPECT().MarkBlocked("o/r", 12, reason, mock.MatchedBy(func(v *store.WatcherMetadata) bool { return v == md }), []string{"fixing"}).Return(fixtureAs[store.WatcherRun](blocked), nil).Once()
 						comment := n.EXPECT().Comment(fixtureMatch[*store.WatcherRun](blocked), reason).Return(nil).Once().NotBefore(write)
 						n.EXPECT().Blocked(fixtureMatch[*store.WatcherRun](blocked), true).Return(nil).Once().NotBefore(comment)
 					}
@@ -151,7 +151,7 @@ func TestStructuralStep(t *testing.T) {
 				watcher.Set("closed", true)
 			}
 			watcher.Set("ready_to_merge_entry_count", 7)
-			write := db.EXPECT().MarkBlocked(fixtureRunID, tc.reason, fixturePredicate[*store.WatcherMetadata](func(md *pyjson.Object) bool { return pyjson.Equal(md, pyjson.O("pr_watcher", watcher)) }), []string{"pr_watching"}).Return(fixtureAs[store.WatcherRun](row), nil).Once()
+			write := db.EXPECT().MarkBlocked("o/r", 12, tc.reason, fixturePredicate[*store.WatcherMetadata](func(md *pyjson.Object) bool { return pyjson.Equal(md, pyjson.O("pr_watcher", watcher)) }), []string{"pr_watching"}).Return(fixtureAs[store.WatcherRun](row), nil).Once()
 			comment := n.EXPECT().Comment(fixtureMatch[*store.WatcherRun](row), tc.reason).Return(nil).Once().NotBefore(write)
 			n.EXPECT().Blocked(fixtureMatch[*store.WatcherRun](row), true).Return(nil).Once().NotBefore(comment)
 			s := newReconcileState(fixtureAs[store.WatcherRun](run), r, db, nil, n, &bytes.Buffer{})
@@ -201,12 +201,12 @@ func TestMergedStep(t *testing.T) {
 			row := run.Copy()
 			row.Set("status", "done")
 			var buf bytes.Buffer
-			write := db.EXPECT().MarkDone(fixtureRunID, fixturePredicate[*store.WatcherMetadata](func(md *pyjson.Object) bool {
+			write := db.EXPECT().MarkDone("o/r", 12, fixturePredicate[*store.WatcherMetadata](func(md *pyjson.Object) bool {
 				return pyjson.Equal(md, pyjson.O("pr_watcher", pyjson.O("verified", true, "merged", true)))
 			}), []string{"pr_watching"}).Once()
 			if outcome == "stale" {
 				write.Return(nil, runtimeError("stale"))
-				db.EXPECT().WatcherRun(fixtureRunID).Return(fixtureAs[store.WatcherRun](row), nil).Once()
+				db.EXPECT().WatcherRun("o/r", 12).Return(fixtureAs[store.WatcherRun](row), nil).Once()
 			} else {
 				write.Return(fixtureAs[store.WatcherRun](row), nil)
 				call := n.EXPECT().Done(fixtureMatch[*store.WatcherRun](run)).Once().NotBefore(write)
@@ -265,7 +265,7 @@ func TestReceiptStep(t *testing.T) {
 			if tc.reason != "" {
 				row = run.Copy()
 				row.Set("status", "blocked")
-				write := db.EXPECT().MarkBlocked(fixtureRunID, tc.reason, fixturePredicate[*store.WatcherMetadata](func(md *pyjson.Object) bool { return pyjson.Equal(md, pyjson.O(deliveryKey, tc.receipt)) }), []string{"pr_watching"}).Return(fixtureAs[store.WatcherRun](row), nil).Once()
+				write := db.EXPECT().MarkBlocked("o/r", 12, tc.reason, fixturePredicate[*store.WatcherMetadata](func(md *pyjson.Object) bool { return pyjson.Equal(md, pyjson.O(deliveryKey, tc.receipt)) }), []string{"pr_watching"}).Return(fixtureAs[store.WatcherRun](row), nil).Once()
 				comment := n.EXPECT().Comment(fixtureMatch[*store.WatcherRun](row), tc.reason).Return(nil).Once().NotBefore(write)
 				n.EXPECT().Blocked(fixtureMatch[*store.WatcherRun](row), true).Return(nil).Once().NotBefore(comment)
 			}
@@ -287,8 +287,8 @@ func TestBlockedStalePass(t *testing.T) {
 			run := reconcileRun()
 			row := run.Copy()
 			row.Set("status", status)
-			db.EXPECT().MarkBlocked(fixtureRunID, "why", mock.Anything, []string{"pr_watching"}).Return(nil, runtimeError("stale")).Once()
-			db.EXPECT().WatcherRun(fixtureRunID).Return(fixtureAs[store.WatcherRun](row), nil).Once()
+			db.EXPECT().MarkBlocked("o/r", 12, "why", mock.Anything, []string{"pr_watching"}).Return(nil, runtimeError("stale")).Once()
+			db.EXPECT().WatcherRun("o/r", 12).Return(fixtureAs[store.WatcherRun](row), nil).Once()
 			if status == "blocked" {
 				n.EXPECT().Blocked(fixtureMatch[*store.WatcherRun](row), true).Return(nil).Once()
 			}
@@ -311,7 +311,7 @@ func TestBlockedNotificationFailures(t *testing.T) {
 				}
 				row := run.Copy()
 				row.Set("status", "blocked")
-				write := db.EXPECT().MarkBlocked(fixtureRunID, "caller reason", mock.Anything, []string{pyjson.Str(run.Get("status"))}).Return(fixtureAs[store.WatcherRun](row), nil).Once()
+				write := db.EXPECT().MarkBlocked("o/r", 12, "caller reason", mock.Anything, []string{pyjson.Str(run.Get("status"))}).Return(fixtureAs[store.WatcherRun](row), nil).Once()
 				comment := n.EXPECT().Comment(fixtureMatch[*store.WatcherRun](row), "caller reason").Return(nil).Once().NotBefore(write)
 				slack := n.EXPECT().Blocked(fixtureMatch[*store.WatcherRun](row), entering).Return(nil).Once().NotBefore(comment)
 				switch kind {
@@ -372,13 +372,13 @@ func TestGuardedUpdateDispatch(t *testing.T) {
 			})
 			switch tc.method {
 			case "blocked":
-				db.EXPECT().MarkBlocked(fixtureRunID, "PR watcher blocked without a reason", fixtureMatch[*store.WatcherMetadata](md), []string{tc.source}).Return(fixtureAs[store.WatcherRun](row), nil).Once()
+				db.EXPECT().MarkBlocked("o/r", 12, "PR watcher blocked without a reason", fixtureMatch[*store.WatcherMetadata](md), []string{tc.source}).Return(fixtureAs[store.WatcherRun](row), nil).Once()
 			case "done":
-				db.EXPECT().MarkDone(fixtureRunID, fixtureMatch[*store.WatcherMetadata](md), []string{tc.source}).Return(fixtureAs[store.WatcherRun](row), nil).Once()
+				db.EXPECT().MarkDone("o/r", 12, fixtureMatch[*store.WatcherMetadata](md), []string{tc.source}).Return(fixtureAs[store.WatcherRun](row), nil).Once()
 			case "claim":
-				db.EXPECT().MarkPRWatcherFixing(fixtureRunID, mock.MatchedBy(func(v any) bool { return pyjson.Equal(v, 45) }), check).Return(fixtureAs[store.WatcherRun](row), nil).Once()
+				db.EXPECT().MarkPRWatcherFixing("o/r", 12, mock.MatchedBy(func(v any) bool { return pyjson.Equal(v, 45) }), check).Return(fixtureAs[store.WatcherRun](row), nil).Once()
 			case "fields":
-				db.EXPECT().UpdatePRFields(fixtureRunID, check).Return(fixtureAs[store.WatcherRun](row), nil).Once()
+				db.EXPECT().UpdatePRFields("o/r", 12, check).Return(fixtureAs[store.WatcherRun](row), nil).Once()
 			}
 			s := newReconcileState(fixtureAs[store.WatcherRun](run), reconcileReality(), db, nil, nil, &bytes.Buffer{})
 			got, applied, e := s.guardedUpdate(tc.target, fixtureAs[store.WatcherMetadata](md), true, &reason, true)
@@ -410,12 +410,12 @@ func TestGuardedUpdateErrors(t *testing.T) {
 			durable.Set("status", tc.durable)
 			durable.Set("metadata", pyjson.O(deliveryKey, pyjson.O("state", tc.receipt)))
 			if tc.source == "fixing" {
-				db.EXPECT().UpdatePRFields(fixtureRunID, mock.Anything).Return(nil, tc.writeErr).Once()
+				db.EXPECT().UpdatePRFields("o/r", 12, mock.Anything).Return(nil, tc.writeErr).Once()
 			} else {
-				db.EXPECT().MarkPRWatcherFixing(fixtureRunID, mock.Anything, mock.Anything).Return(nil, tc.writeErr).Once()
+				db.EXPECT().MarkPRWatcherFixing("o/r", 12, mock.Anything, mock.Anything).Return(nil, tc.writeErr).Once()
 			}
 			if runtimeFamily(tc.writeErr) {
-				db.EXPECT().WatcherRun(fixtureRunID).Return(fixtureAs[store.WatcherRun](durable), tc.readErr).Once()
+				db.EXPECT().WatcherRun("o/r", 12).Return(fixtureAs[store.WatcherRun](durable), tc.readErr).Once()
 			}
 			s := newReconcileState(fixtureAs[store.WatcherRun](run), reconcileReality(), db, nil, nil, &bytes.Buffer{})
 			got, applied, e := s.guardedUpdate(tc.target, fixtureAs[store.WatcherMetadata](pyjson.O()), false, nil, false)
@@ -445,7 +445,7 @@ func TestRefreshCurrentRun(t *testing.T) {
 			if class == "MissingAgent" {
 				err = herdr.Failure(reviewprotocol.Class(class), "missing", nil)
 			}
-			db.EXPECT().WatcherRun(fixtureRunID).Return(fixtureAs[store.WatcherRun](row), err).Once()
+			db.EXPECT().WatcherRun("o/r", 12).Return(fixtureAs[store.WatcherRun](row), err).Once()
 			s := newReconcileState(fixtureAs[store.WatcherRun](run), reconcileReality(), db, nil, nil, &bytes.Buffer{})
 			got, e := s.refreshCurrentRun()
 			if class == "OperationalError" || class == "ValueError" {
@@ -469,7 +469,7 @@ func TestFixingDeliveredInspectionBlocker(t *testing.T) {
 	row := run.Copy()
 	row.Set("status", "blocked")
 	reason := "dialog; prompt delivered. Inspect the dialog; do not resend or blindly answer it."
-	db.EXPECT().MarkBlocked(fixtureRunID, reason, fixtureMatch[*store.WatcherMetadata](md), []string{"pr_watching"}).Return(fixtureAs[store.WatcherRun](row), nil).Once()
+	db.EXPECT().MarkBlocked("o/r", 12, reason, fixtureMatch[*store.WatcherMetadata](md), []string{"pr_watching"}).Return(fixtureAs[store.WatcherRun](row), nil).Once()
 	n.EXPECT().Comment(fixtureMatch[*store.WatcherRun](row), reason).Return(nil).Once()
 	n.EXPECT().Blocked(fixtureMatch[*store.WatcherRun](row), true).Return(nil).Once()
 	s := newReconcileState(fixtureAs[store.WatcherRun](run), reconcileReality(), db, nil, n, &bytes.Buffer{})
@@ -502,7 +502,7 @@ func TestSessionReceiptPersistenceFunnel(t *testing.T) {
 				current.Set("status", "fixing")
 				md := &store.WatcherMetadata{}
 				var pending *pyjson.Object
-				claim := db.EXPECT().MarkPRWatcherFixing(fixtureRunID, mock.Anything, mock.Anything).Run(func(_ string, _ *big.Int, fields store.PRFields) {
+				claim := db.EXPECT().MarkPRWatcherFixing("o/r", 12, mock.Anything, mock.Anything).Run(func(_ string, _ int, _ *big.Int, fields store.PRFields) {
 					pending = objectOrEmpty(fixtureJSON(fields.Metadata).Get(deliveryKey)).Copy()
 					require.Equal(t, "pending", pending.Get("state"))
 				}).Return(fixtureAs[store.WatcherRun](current), nil).Once()
@@ -535,14 +535,14 @@ func TestSessionReceiptPersistenceFunnel(t *testing.T) {
 				}
 				if blocked {
 					reason := "dialog; prompt delivered. Inspect the dialog; do not resend or blindly answer it."
-					write := db.EXPECT().MarkBlocked(fixtureRunID, reason, md, []string{"fixing"}).RunAndReturn(func(_ string, _ string, metadata *store.WatcherMetadata, _ []string) (*store.WatcherRun, error) {
+					write := db.EXPECT().MarkBlocked("o/r", 12, reason, md, []string{"fixing"}).RunAndReturn(func(_ string, _ int, _ string, metadata *store.WatcherMetadata, _ []string) (*store.WatcherRun, error) {
 						persisted(fixtureJSON(metadata))
 						return fixtureAs[store.WatcherRun](final), nil
 					}).Once()
 					notifier.EXPECT().Comment(fixtureMatch[*store.WatcherRun](final), reason).Return(nil).Once().NotBefore(write)
 					notifier.EXPECT().Blocked(fixtureMatch[*store.WatcherRun](final), true).Return(nil).Once().NotBefore(write)
 				} else {
-					db.EXPECT().UpdatePRFields(fixtureRunID, mock.Anything).RunAndReturn(func(_ string, fields store.PRFields) (*store.WatcherRun, error) {
+					db.EXPECT().UpdatePRFields("o/r", 12, mock.Anything).RunAndReturn(func(_ string, _ int, fields store.PRFields) (*store.WatcherRun, error) {
 						persisted(fixtureJSON(fields.Metadata))
 						return fixtureAs[store.WatcherRun](final), nil
 					}).Once()

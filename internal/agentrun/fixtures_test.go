@@ -1,9 +1,7 @@
 package agentrun
 
 import (
-	"context"
 	"encoding/json"
-	"github.com/stretchr/testify/mock"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -24,11 +22,7 @@ func fixtureRow[T any](t *testing.T, row *pyjson.Object) *T {
 		return nil
 	}
 	var result T
-
 	require.NoError(t, json.Unmarshal(fixtureJSON(t, row), &result))
-	if run, ok := any(&result).(*store.PMRun); ok && run.RunID == "" {
-		run.RunID = "selected-run"
-	}
 	return &result
 }
 
@@ -80,19 +74,4 @@ func fixtureDecode(raw []byte) any {
 		panic(err)
 	}
 	return value
-}
-
-func newSelectedStore(t *testing.T) *MockStore {
-	db := NewMockStore(t)
-	db.EXPECT().ResolveRun(mock.Anything, mock.Anything, mock.Anything, mock.Anything).
-		RunAndReturn(func(_ context.Context, _, repo string, issue int) (store.LauncherRun, error) {
-			return store.LauncherRun{ID: "selected-run", Run: store.Run{Repo: repo, Issue: issue}}, nil
-		}).Maybe()
-	return db
-}
-
-func parseEngineerFixtureReport(o options, issue int) (store.EngineerReport, error) {
-	report, err := parseEngineerReport(o, issue)
-	report.RunID = "selected-run"
-	return report, err
 }

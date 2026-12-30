@@ -25,29 +25,28 @@ type AnchorTx interface {
 	AnchorPrepared(string, string, store.PreparedReviewInput) error
 }
 type Store interface {
-	ResolveRun(context.Context, string, string, int) (store.LauncherRun, error)
-	ReadPMRun(string) (*store.PMRun, error)
-	CommandResume(string, bool, string, string, func(*store.PMRun) error) (*store.ResumeResult, error)
-	CommandMarkBlocked(string, string) (*store.PMRun, error)
-	CommandMarkPROpen(string, int, *string, ...func(gh.ResidualPR) error) (*store.PMRun, error)
-	CommandCurrentResult(string) (*store.CurrentReviewResult, error)
-	ReadCIFailures(string) ([]*store.CIFailure, error)
-	CommandClassifyCI(string, string, string, string, []string, string) (*store.CIFailure, error)
+	ReadPMRun(string, int) (*store.PMRun, error)
+	CommandResume(string, int, bool, string, string) (*store.ResumeResult, error)
+	CommandMarkBlocked(string, int, string) (*store.PMRun, error)
+	CommandMarkPROpen(string, int, int, *string, ...func(gh.ResidualPR) error) (*store.PMRun, error)
+	CommandCurrentResult(string, int) (*store.CurrentReviewResult, error)
+	ReadCIFailures(string, int) ([]*store.CIFailure, error)
+	CommandClassifyCI(string, int, string, string, string, []string, string) (*store.CIFailure, error)
 	SetVerifiedModel(context.Context, string, string, string, string) error
 	ModelSettings(context.Context, string, []string, ...func(*store.ModelSettingsSnapshot) error) (*store.ModelSettingsSnapshot, error)
 	SubmitEngineer(store.EngineerReport, bool) (*store.EngineerAcknowledgment, bool, error)
-	BlockEngineerRejection(string, string, string, string) (*store.PMRun, error)
+	BlockEngineerRejection(string, int, string, string, string) (*store.PMRun, error)
 	EngineerStep(string) (*store.PMStep, error)
-	EngineerPlanning(string, string, bool) (*store.EngineerPlan, error)
-	ReviewLatestCompleted(string, string) (*store.ReviewExecution, error)
-	ReviewDispositionHistory(string, string) (json.RawMessage, error)
-	ReviewLineageStandard(string) (bool, error)
-	LockPMRun(string, func(AnchorTx, *store.PMRun) error) error
-	ApplyCurrentResult(string, string, string, func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error, ...store.MeasureReviewGrowth) (*store.AppliedReviewResult, error)
+	EngineerPlanning(string, int, string, bool) (*store.EngineerPlan, error)
+	ReviewLatestCompleted(string, int, string) (*store.ReviewExecution, error)
+	ReviewDispositionHistory(string, int, string) (json.RawMessage, error)
+	ReviewLineageStandard(string, int) (bool, error)
+	LockPMRun(string, int, func(AnchorTx, *store.PMRun) error) error
+	ApplyCurrentResult(string, int, string, string, func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error, ...store.MeasureReviewGrowth) (*store.AppliedReviewResult, error)
 	Close()
 }
 type txStore struct{ *store.Store }
 
-func (s txStore) LockPMRun(r string, fn func(AnchorTx, *store.PMRun) error) error {
-	return s.Store.LockPMRun(r, func(tx *store.ReviewTx, run *store.PMRun) error { return fn(tx, run) })
+func (s txStore) LockPMRun(r string, i int, fn func(AnchorTx, *store.PMRun) error) error {
+	return s.Store.LockPMRun(r, i, func(tx *store.ReviewTx, run *store.PMRun) error { return fn(tx, run) })
 }

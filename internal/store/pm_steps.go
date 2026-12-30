@@ -18,10 +18,10 @@ func (s *Store) PMAdvisoryLock() (bool, error) {
 
 // PMRuns deliberately has no ORDER BY (app/pm_step_service.py:199).
 func (s *Store) PMRuns() ([]*PMRun, error) {
-	return reviewAllTyped[PMRun](reviewContext, s.conn, `SELECT run_id,repository_full_name,github_issue_number FROM agent_runs WHERE metadata->>'orchestration_mode'='finite_steps' AND runner_id=$1 AND machine_id=$2 AND status NOT IN ('done','cancelled')`, s.Identity.Runner, s.Identity.Machine)
+	return reviewAllTyped[PMRun](reviewContext, s.conn, `SELECT repository_full_name,github_issue_number FROM agent_runs WHERE metadata->>'orchestration_mode'='finite_steps' AND runner_id=$1 AND machine_id=$2 AND status NOT IN ('done','cancelled')`, s.Identity.Runner, s.Identity.Machine)
 }
 func (s *Store) PMRunID(id string) (*PMRun, error) {
-	return reviewTyped[PMRun](s.conn, `SELECT run_id,repository_full_name,github_issue_number,worktree_basename FROM agent_runs WHERE run_id=$1`, id)
+	return reviewTyped[PMRun](s.conn, `SELECT repository_full_name,github_issue_number,worktree_basename FROM agent_runs WHERE run_id=$1`, id)
 }
 func (s *Store) pmClaim(owner string) (*pyjson.Object, error) {
 	return reviewOne(s.conn, pmClaim1SQL, s.Identity.Runner, s.Identity.Machine, owner)
@@ -34,11 +34,11 @@ func (s *Store) PMExpire() error {
 	_, err := reviewAll(s.conn, pmExpireQueued1SQL, s.Identity.Runner, s.Identity.Machine)
 	return err
 }
-func (s *Store) pmEffects(runID string) ([]*pyjson.Object, error) {
-	return reviewAll(s.conn, pmListEffects1SQL, runID)
+func (s *Store) pmEffects(repo string, issue int) ([]*pyjson.Object, error) {
+	return reviewAll(s.conn, pmListEffects1SQL, repo, issue)
 }
-func (s *Store) pmFailures(runID string) ([]*pyjson.Object, error) {
-	return reviewAll(s.conn, pmListUnhandledFailures1SQL, runID)
+func (s *Store) pmFailures(repo string, issue int) ([]*pyjson.Object, error) {
+	return reviewAll(s.conn, pmListUnhandledFailures1SQL, repo, issue)
 }
 func (s *Store) PMRecordProcess(id, owner, generation string, pid, pgid int) error {
 	row, err := reviewOne(s.conn, pmRecordProcess1SQL, pid, pgid, id, owner, generation)
@@ -293,12 +293,12 @@ func (s *Store) PMClaim(owner string) (*PMStep, error) {
 	return convertRow[PMStep](s.pmClaim(owner))
 }
 
-func (s *Store) PMEffects(runID string) ([]*PMStep, error) {
-	return convertRows[PMStep](s.pmEffects(runID))
+func (s *Store) PMEffects(repo string, issue int) ([]*PMStep, error) {
+	return convertRows[PMStep](s.pmEffects(repo, issue))
 }
 
-func (s *Store) PMFailures(runID string) ([]*PMStep, error) {
-	return convertRows[PMStep](s.pmFailures(runID))
+func (s *Store) PMFailures(repo string, issue int) ([]*PMStep, error) {
+	return convertRows[PMStep](s.pmFailures(repo, issue))
 }
 
 func (s *Store) PMComplete(id, owner, generation string, raw json.RawMessage) (*PMStep, error) {

@@ -20,7 +20,7 @@ const foreignCommitsShown = 10
 // is checked once. A resume confirms only the coordinate first observed after
 // it; that coordinate records the confirmation on its own check.
 func (s *reconcileState) foreignCommits() (*store.WatcherRun, bool, error) {
-	repo, _ := s.coordinates()
+	repo, issue := s.coordinates()
 	r := s.reality
 	pr, err := strconv.Atoi(r.PRNumber)
 	if err != nil {
@@ -30,7 +30,7 @@ func (s *reconcileState) foreignCommits() (*store.WatcherRun, bool, error) {
 		s.baseCheckErr = runtimeError("GitHub reported no PR head SHA or base branch")
 		return s.current, false, nil
 	}
-	check, resume, err := s.db.ForeignCommitCheck(s.run.RunID, pr, r.HeadSHA, r.BaseBranch)
+	check, resume, err := s.db.ForeignCommitCheck(repo, issue, pr, r.HeadSHA, r.BaseBranch)
 	if err != nil {
 		return nil, true, err
 	}
@@ -42,7 +42,7 @@ func (s *reconcileState) foreignCommits() (*store.WatcherRun, bool, error) {
 			s.baseCheckErr = err
 			return s.current, false, nil
 		}
-		if _, err = s.db.RecordRunNotification(s.run.RunID, store.RunEventForeignCommitCheck, check); err != nil {
+		if _, err = s.db.RecordRunNotification(repo, issue, store.RunEventForeignCommitCheck, check); err != nil {
 			return nil, true, err
 		}
 	}
@@ -52,14 +52,14 @@ func (s *reconcileState) foreignCommits() (*store.WatcherRun, bool, error) {
 		// observed later cannot claim it.
 		confirmed := *check
 		confirmed.ConfirmedByResume = resume
-		if _, err = s.db.RecordRunNotification(s.run.RunID, store.RunEventForeignCommitCheck, &confirmed); err != nil {
+		if _, err = s.db.RecordRunNotification(repo, issue, store.RunEventForeignCommitCheck, &confirmed); err != nil {
 			return nil, true, err
 		}
 		return s.current, false, nil
 	case check.ForeignCommitCount == 0, check.ConfirmedByResume != "":
 		return s.current, false, nil
 	}
-	row, err := s.blocked(foreignCommitsReason(check, s.run.RunID), &store.WatcherMetadata{})
+	row, err := s.blocked(foreignCommitsReason(check, repo, issue), &store.WatcherMetadata{})
 	return row, true, err
 }
 
@@ -115,13 +115,13 @@ func commitsBefore(commits []*pyjson.Object, claimed time.Time) ([]string, error
 	return foreign, nil
 }
 
-func foreignCommitsReason(check *store.ForeignCommitObservation, runID string) string {
+func foreignCommitsReason(check *store.ForeignCommitObservation, repo string, issue int) string {
 	shas := check.ForeignCommitSHAs
 	short := make([]string, len(shas))
 	for i, sha := range shas {
 		short[i] = firstRunes(sha, 12)
 	}
-	return fmt.Sprintf("PR #%s contains %s non-merge commit(s) created before this run was claimed at %s (%s). PR base is %s; run parent_branch is %s. The PR base may be wrong: change the PR base, or if these commits belong here, run `sushisoup resume --run %s`.",
+	return fmt.Sprintf("PR #%s contains %s non-merge commit(s) created before this run was claimed at %s (%s). PR base is %s; run parent_branch is %s. The PR base may be wrong: change the PR base, or if these commits belong here, run `sushisoup resume %s#%d`.",
 		pyjson.Str(check.PRNumber), pyjson.Str(check.ForeignCommitCount), check.RunCreatedAt, strings.Join(short, ", "),
-		pyjson.Repr(check.BaseBranch), pyjson.Repr(check.ParentBranch), runID)
+		pyjson.Repr(check.BaseBranch), pyjson.Repr(check.ParentBranch), repo, issue)
 }

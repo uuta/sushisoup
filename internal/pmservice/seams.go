@@ -32,8 +32,8 @@ type TriageTx interface {
 }
 type txStore struct{ *store.Store }
 
-func (s txStore) ApplyCurrentResult(r string, id, head string, fn func(TriageTx, *store.PMRun, *store.AppliedReviewResult) error, growth ...store.MeasureReviewGrowth) (*store.AppliedReviewResult, error) {
-	return s.Store.ApplyCurrentResult(r, id, head, func(tx *store.ReviewTx, run *store.PMRun, result *store.AppliedReviewResult) error {
+func (s txStore) ApplyCurrentResult(r string, i int, id, head string, fn func(TriageTx, *store.PMRun, *store.AppliedReviewResult) error, growth ...store.MeasureReviewGrowth) (*store.AppliedReviewResult, error) {
+	return s.Store.ApplyCurrentResult(r, i, id, head, func(tx *store.ReviewTx, run *store.PMRun, result *store.AppliedReviewResult) error {
 		return fn(tx, run, result)
 	}, growth...)
 }

@@ -42,9 +42,9 @@ func (s *reconcileState) ciBinding() (*store.WatcherRun, bool, error) {
 		row, e := s.blocked(fmt.Sprintf("PR #%s has required checks but GitHub returned no headRefOid, so failures cannot be safely bound to a revision", r.PRNumber), &store.WatcherMetadata{Watcher: &store.PRWatcherObservation{CIGreen: pointer(false), ReadyEntryCount: s.priorEntryCount}})
 		return row, true, e
 	}
-	repo, _ := s.coordinates()
+	repo, issue := s.coordinates()
 	if r.HeadSHA != "" {
-		if _, e := s.db.MarkRequiredCheckFailuresObsolete(s.run.RunID, s.prNumber(), r.HeadSHA); e != nil {
+		if _, e := s.db.MarkRequiredCheckFailuresObsolete(repo, issue, s.prNumber(), r.HeadSHA); e != nil {
 			return nil, false, e
 		}
 		ids := []string{}
@@ -56,7 +56,7 @@ func (s *reconcileState) ciBinding() (*store.WatcherRun, bool, error) {
 			}
 		}
 		sort.Strings(ids)
-		result, e := s.db.PruneCIRetryValidationUnavailable(s.run.RunID, store.CIRetryPrune{PRNumber: s.prNumber(), CurrentHeadSHA: r.HeadSHA, CurrentActionsRunIDs: ids, ExpectedStatus: s.current.Status})
+		result, e := s.db.PruneCIRetryValidationUnavailable(repo, issue, store.CIRetryPrune{PRNumber: s.prNumber(), CurrentHeadSHA: r.HeadSHA, CurrentActionsRunIDs: ids, ExpectedStatus: s.current.Status})
 		if e != nil {
 			return nil, false, e
 		}
@@ -97,7 +97,7 @@ func (s *reconcileState) ciBinding() (*store.WatcherRun, bool, error) {
 			v := c.Workflow
 			workflow = &v
 		}
-		_, e := s.db.UpsertRequiredCheckFailure(s.run.RunID, store.RequiredCheckFailure{FailureKey: c.FailureKey(r.HeadSHA), PRNumber: s.prNumber(), HeadSHA: r.HeadSHA, CheckName: c.Name, CheckURL: c.URL, CheckState: c.State, CheckBucket: c.Bucket, WorkflowName: workflow, Evidence: evidence})
+		_, e := s.db.UpsertRequiredCheckFailure(repo, issue, store.RequiredCheckFailure{FailureKey: c.FailureKey(r.HeadSHA), PRNumber: s.prNumber(), HeadSHA: r.HeadSHA, CheckName: c.Name, CheckURL: c.URL, CheckState: c.State, CheckBucket: c.Bucket, WorkflowName: workflow, Evidence: evidence})
 		if e != nil {
 			return nil, false, e
 		}
@@ -213,9 +213,9 @@ func (s *reconcileState) ciDecisions() (*store.WatcherRun, bool, error) {
 	if len(failed) == 0 {
 		return s.current, false, nil
 	}
-	repo, _ := s.coordinates()
+	repo, issue := s.coordinates()
 	r := s.reality
-	rows, e := s.db.ReadCIFailures(s.run.RunID)
+	rows, e := s.db.ReadCIFailures(repo, issue)
 	if e != nil {
 		return nil, false, e
 	}
@@ -261,7 +261,7 @@ func (s *reconcileState) ciDecisions() (*store.WatcherRun, bool, error) {
 		}
 		maxAttempts := 0
 		for _, key := range keys {
-			attempted, e := s.db.RecordRequiredCheckHandoffAttempt(s.run.RunID, key, false)
+			attempted, e := s.db.RecordRequiredCheckHandoffAttempt(repo, issue, key, false)
 			if e != nil {
 				return nil, false, e
 			}
@@ -273,7 +273,7 @@ func (s *reconcileState) ciDecisions() (*store.WatcherRun, bool, error) {
 		}
 		if delivered {
 			for _, key := range keys {
-				if _, e := s.db.RecordRequiredCheckHandoffAttempt(s.run.RunID, key, true); e != nil {
+				if _, e := s.db.RecordRequiredCheckHandoffAttempt(repo, issue, key, true); e != nil {
 					return nil, false, e
 				}
 			}
@@ -302,7 +302,7 @@ func (s *reconcileState) ciDecisions() (*store.WatcherRun, bool, error) {
 			return block("Required CI remains failed on the same head after an engineering remediation was started; a verified new feature-branch push was required: " + strings.Join(failureKeys(started), ", "))
 		}
 		keys := failureKeys(fixes)
-		spent, e := s.db.BeginCIRemediation(s.run.RunID, keys, "fix", s.ciFixMaximum)
+		spent, e := s.db.BeginCIRemediation(repo, issue, keys, "fix", s.ciFixMaximum)
 		if e != nil {
 			if !runtimeFamily(e) {
 				return nil, false, e
@@ -390,7 +390,7 @@ func (s *reconcileState) ciDecisions() (*store.WatcherRun, bool, error) {
 		clear := func() error {
 			if observation != nil && observation.Target != nil {
 				var e error
-				s.current, e = s.db.ClearCIRetryValidationUnavailable(s.run.RunID, s.prNumber(), r.HeadSHA, observation.Target.RunID)
+				s.current, e = s.db.ClearCIRetryValidationUnavailable(repo, issue, s.prNumber(), r.HeadSHA, observation.Target.RunID)
 				return e
 			}
 			return nil
@@ -406,7 +406,7 @@ func (s *reconcileState) ciDecisions() (*store.WatcherRun, bool, error) {
 				return block(fmt.Sprintf("Required CI retry target could not be identified for %s (%s)", record.CheckName, record.CheckURL))
 			}
 			reason := fmt.Sprintf("Required CI retry validation remained unavailable for 3 consecutive attempts for %s (%s). Restore GitHub CLI authentication/connectivity, verify the Actions run and PR head, then re-enqueue the issue. Last error: %s", record.CheckName, record.CheckURL, RedactFailureText(observation.Reason))
-			result, e := s.db.RecordCIRetryValidationUnavailable(s.run.RunID, store.CIRetryUnavailable{PRNumber: s.prNumber(), HeadSHA: r.HeadSHA, ActionsRunID: observation.Target.RunID, LastError: RedactFailureText(observation.Reason), Maximum: CIRetryValidationMaxTransientFailures, BlockReason: reason, ExpectedStatus: s.current.Status, Metadata: md})
+			result, e := s.db.RecordCIRetryValidationUnavailable(repo, issue, store.CIRetryUnavailable{PRNumber: s.prNumber(), HeadSHA: r.HeadSHA, ActionsRunID: observation.Target.RunID, LastError: RedactFailureText(observation.Reason), Maximum: CIRetryValidationMaxTransientFailures, BlockReason: reason, ExpectedStatus: s.current.Status, Metadata: md})
 			if e != nil {
 				return nil, false, e
 			}
@@ -425,7 +425,7 @@ func (s *reconcileState) ciDecisions() (*store.WatcherRun, bool, error) {
 		if observation.State == AssociatedIncomplete {
 			continue
 		}
-		spent, e := s.db.BeginCIRemediation(s.run.RunID, keys, "retry", s.ciRetryMaximum)
+		spent, e := s.db.BeginCIRemediation(repo, issue, keys, "retry", s.ciRetryMaximum)
 		if e != nil {
 			if !runtimeFamily(e) {
 				return nil, false, e

@@ -76,7 +76,7 @@ FROM run_events WHERE agent_run_id=$1 AND generation=$2 AND kind=$3 AND payload-
 }
 
 func (s *Store) PMReserveRestore(run *PMRun, job *PMStep, restore basesync.RestoreOutcome) error {
-	return s.finiteLocked(run.RunID, func(tx *ReviewTx, current *pyjson.Object) error {
+	return s.finiteLocked(run.Repository, run.Issue, func(tx *ReviewTx, current *pyjson.Object) error {
 		step, err := tx.rewriteStep(current, job.ID, job.Generation)
 		if err != nil {
 			return err
@@ -95,7 +95,7 @@ func (s *Store) PMReserveRestore(run *PMRun, job *PMStep, restore basesync.Resto
 }
 
 func (s *Store) PMRewritePlan(run *PMRun, job *PMStep) (plan *RewritePlan, err error) {
-	err = s.finiteLocked(run.RunID, func(tx *ReviewTx, current *pyjson.Object) error {
+	err = s.finiteLocked(run.Repository, run.Issue, func(tx *ReviewTx, current *pyjson.Object) error {
 		step, e := tx.rewriteStep(current, job.ID, job.Generation)
 		if e != nil {
 			return e
@@ -147,7 +147,7 @@ func (s *Store) PMRecordRewrite(run *PMRun, job *PMStep, closed string, restore 
 	if !reviewMember(closed, "closed", "absent") || restore.BaseSHA == "" || restore.RestoreSHA == "" {
 		return nil, rewriteFenceError()
 	}
-	err := s.finiteLocked(run.RunID, func(tx *ReviewTx, current *pyjson.Object) error {
+	err := s.finiteLocked(run.Repository, run.Issue, func(tx *ReviewTx, current *pyjson.Object) error {
 		step, e := tx.rewriteStep(current, job.ID, job.Generation)
 		if e != nil {
 			return e
@@ -199,5 +199,5 @@ func (s *Store) PMRecordRewrite(run *PMRun, job *PMStep, closed string, restore 
 	if err != nil {
 		return nil, err
 	}
-	return s.ReadPMRun(run.RunID)
+	return s.ReadPMRun(run.Repository, run.Issue)
 }

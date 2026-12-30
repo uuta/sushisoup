@@ -11,7 +11,8 @@ const ciUpsertSQL = `
                    $4, $5, $6,
                    $7, $8, $9::jsonb
             FROM agent_runs
-            WHERE run_id=$10
+            WHERE repository_full_name = $10
+              AND github_issue_number = $11
             ON CONFLICT ON CONSTRAINT required_check_failures_pkey DO UPDATE
             SET check_state = EXCLUDED.check_state,
                 check_bucket = EXCLUDED.check_bucket,
@@ -39,8 +40,9 @@ const ciObsoleteSQL = `
                 resolved_at = COALESCE(cf.resolved_at, now())
             FROM agent_runs AS ar
             WHERE cf.agent_run_id = ar.run_id
-              AND ar.run_id=$2
-              AND cf.pr_number = $3
+              AND ar.repository_full_name = $2
+              AND ar.github_issue_number = $3
+              AND cf.pr_number = $4
               AND cf.head_sha <> $1
               AND cf.resolution_status <> 'obsolete'
             RETURNING cf.*
@@ -55,8 +57,9 @@ const ciHandoffSQL = `
                 END
             FROM agent_runs AS ar
             WHERE cf.agent_run_id = ar.run_id
-              AND ar.run_id=$2
-              AND cf.failure_key = $3
+              AND ar.repository_full_name = $2
+              AND ar.github_issue_number = $3
+              AND cf.failure_key = $4
             RETURNING cf.*
         `
 
@@ -64,23 +67,28 @@ const ciBeginSQL = `
             WITH updated_run AS (
                 UPDATE agent_runs AS ar
                 SET {counter} = {counter} + 1
-                WHERE ar.run_id=$1
-                  AND ar.{counter} < $2
+                WHERE ar.repository_full_name = $1
+                  AND ar.github_issue_number = $2
+                  AND ar.{counter} < $3
                   AND (
                       SELECT count(*) FROM required_check_failures AS cf
                       WHERE cf.agent_run_id = ar.run_id
-                        AND cf.failure_key = ANY($3)
-                        AND cf.classification = $4
+                        AND cf.failure_key = ANY($4)
+                        AND cf.classification = $5
                         AND cf.resolution_status = 'classified'
-                  ) = $5
+                  ) = $6
                 RETURNING *
             ), updated_failures AS (
                 UPDATE required_check_failures AS cf
                 SET attempt_count = cf.attempt_count + 1,
-                    resolution_status = $6
+                    resolution_status = $7
                 FROM updated_run AS ur
-                WHERE cf.agent_run_id = ur.run_id
-                  AND cf.failure_key = ANY($3)
+                WHERE cf.agent_run_id = (
+                    SELECT run_id FROM agent_runs
+                    WHERE repository_full_name = $1
+                      AND github_issue_number = $2
+                )
+                  AND cf.failure_key = ANY($4)
                 RETURNING cf.failure_key
             )
             SELECT row_to_json(updated_run) FROM updated_run
@@ -96,25 +104,26 @@ var ciRecordUnavailableSQL = `
                            ELSE 1
                        END AS next_attempts
                 FROM agent_runs
-                WHERE run_id=$2
-                  AND status = $3
+                WHERE repository_full_name = $2
+                  AND github_issue_number = $3
+                  AND status = $4
                 FOR UPDATE
             ), updated_map AS (
                 SELECT run_id, next_attempts,
                        CASE
                            WHEN jsonb_typeof(
-                               metadata -> $4::text
+                               metadata -> $5::text
                            ) = 'object'
-                           THEN metadata -> $4::text
+                           THEN metadata -> $5::text
                            ELSE '{}'::jsonb
                        END || jsonb_build_object(
-                           $5::text,
+                           $6::text,
                            jsonb_build_object(
-                               'pr_number', $6::integer,
-                               'head_sha', $7::text,
-                               'actions_run_id', $8::text,
+                               'pr_number', $7::integer,
+                               'head_sha', $8::text,
+                               'actions_run_id', $9::text,
                                'attempts', next_attempts,
-                               'last_error', $9::text
+                               'last_error', $10::text
                            )
                        ) AS episodes
                 FROM locked_run
@@ -122,9 +131,9 @@ var ciRecordUnavailableSQL = `
                 SELECT updated_map.run_id, updated_map.next_attempts,
                        entry.key, entry.value,
                        (
-                           entry.value ->> 'pr_number' = $6::text
+                           entry.value ->> 'pr_number' = $7::text
                            AND lower(entry.value ->> 'head_sha') =
-                               lower($7::text)
+                               lower($8::text)
                        ) AS is_live,
                        (entry.value ->> 'attempts')::integer AS attempts
                 FROM updated_map
@@ -166,7 +175,7 @@ var ciRecordUnavailableSQL = `
                 FROM ranked, stats
                 WHERE ranked.is_live
                    OR ranked.priority_index <= GREATEST(
-                       $10::integer - stats.live_count, 0
+                       $11::integer - stats.live_count, 0
                    )
             ), bounded_map AS (
                 SELECT stats.run_id, stats.next_attempts, stats.live_count,
@@ -182,40 +191,40 @@ var ciRecordUnavailableSQL = `
             )
             UPDATE agent_runs AS ar
             SET metadata = jsonb_set(
-                    ar.metadata || $11::jsonb,
-                    ARRAY[$4::text],
+                    ar.metadata || $12::jsonb,
+                    ARRAY[$5::text],
                     bounded_map.episodes,
                     true
                 ),
                 ` + transitionAssignment("ar.status", `CASE
-                    WHEN bounded_map.live_count > $10::integer
-                      OR bounded_map.next_attempts >= $12::integer
+                    WHEN bounded_map.live_count > $11::integer
+                      OR bounded_map.next_attempts >= $13::integer
                     THEN 'blocked'
                     ELSE ar.status
                 END`) + `,
                 block_reason = CASE
-                    WHEN bounded_map.live_count > $10::integer
+                    WHEN bounded_map.live_count > $11::integer
                     THEN 'Required CI retry validation has '
                         || bounded_map.live_count::text
-                        || ' live episodes for PR #' || $6::text
-                        || ' head ' || $7::text
+                        || ' live episodes for PR #' || $7::text
+                        || ' head ' || $8::text
                         || ', exceeding the retained-entry cap of '
-                        || $10::text
+                        || $11::text
                         || '; reduce or consolidate current Actions runs, '
                         || 'then re-enqueue the issue'
-                    WHEN bounded_map.next_attempts >= $12::integer
-                    THEN $13::text
+                    WHEN bounded_map.next_attempts >= $13::integer
+                    THEN $14::text
                     ELSE ar.block_reason
                 END,
                 locked_by = CASE
-                    WHEN bounded_map.live_count > $10::integer
-                      OR bounded_map.next_attempts >= $12::integer
+                    WHEN bounded_map.live_count > $11::integer
+                      OR bounded_map.next_attempts >= $13::integer
                     THEN NULL
                     ELSE ar.locked_by
                 END,
                 lease_until = CASE
-                    WHEN bounded_map.live_count > $10::integer
-                      OR bounded_map.next_attempts >= $12::integer
+                    WHEN bounded_map.live_count > $11::integer
+                      OR bounded_map.next_attempts >= $13::integer
                     THEN NULL
                     ELSE ar.lease_until
                 END
@@ -236,7 +245,8 @@ const ciClearUnavailableSQL = `
                 END,
                 true
             )
-            WHERE run_id=$3
+            WHERE repository_full_name = $3
+              AND github_issue_number = $4
             RETURNING *
         `
 
@@ -244,17 +254,18 @@ var ciPruneUnavailableSQL = `
             WITH locked_run AS (
                 SELECT run_id, metadata
                 FROM agent_runs
-                WHERE run_id=$1
-                  AND status = $2
+                WHERE repository_full_name = $1
+                  AND github_issue_number = $2
+                  AND status = $3
                 FOR UPDATE
             ), valid_entries AS (
                 SELECT entry.key, entry.value,
                        (
-                           entry.value ->> 'pr_number' = $3::text
+                           entry.value ->> 'pr_number' = $4::text
                            AND lower(entry.value ->> 'head_sha') =
-                               lower($4::text)
+                               lower($5::text)
                            AND entry.value ->> 'actions_run_id' = ANY(
-                               $5::text[]
+                               $6::text[]
                            )
                        ) AS is_live,
                        (entry.value ->> 'attempts')::integer AS attempts
@@ -262,9 +273,9 @@ var ciPruneUnavailableSQL = `
                 CROSS JOIN LATERAL jsonb_each(
                     CASE
                         WHEN jsonb_typeof(
-                            locked_run.metadata -> $6::text
+                            locked_run.metadata -> $7::text
                         ) = 'object'
-                        THEN locked_run.metadata -> $6::text
+                        THEN locked_run.metadata -> $7::text
                         ELSE '{}'::jsonb
                     END
                 ) AS entry(key, value)
@@ -285,12 +296,12 @@ var ciPruneUnavailableSQL = `
             (entry.value ->> 'actions_run_id')
         )
                   AND (
-                      entry.value ->> 'pr_number' <> $3::text
+                      entry.value ->> 'pr_number' <> $4::text
                       OR (
                           lower(entry.value ->> 'head_sha') =
-                              lower($4::text)
+                              lower($5::text)
                           AND entry.value ->> 'actions_run_id' = ANY(
-                              $5::text[]
+                              $6::text[]
                           )
                       )
                   )
@@ -309,7 +320,7 @@ var ciPruneUnavailableSQL = `
                 FROM ranked, stats
                 WHERE ranked.is_live
                    OR ranked.priority_index <= GREATEST(
-                       $7::integer - stats.live_count, 0
+                       $8::integer - stats.live_count, 0
                    )
             ), rebuilt AS (
                 SELECT COALESCE(
@@ -325,34 +336,34 @@ var ciPruneUnavailableSQL = `
             UPDATE agent_runs AS ar
             SET metadata = jsonb_set(
                 ar.metadata,
-                ARRAY[$6::text],
+                ARRAY[$7::text],
                 rebuilt.episodes,
                 true
             ),
                 ` + transitionAssignment("ar.status", `CASE
-                    WHEN rebuilt.live_count > $7::integer
+                    WHEN rebuilt.live_count > $8::integer
                     THEN 'blocked'
                     ELSE ar.status
                 END`) + `,
                 block_reason = CASE
-                    WHEN rebuilt.live_count > $7::integer
+                    WHEN rebuilt.live_count > $8::integer
                     THEN 'Required CI retry validation has '
                         || rebuilt.live_count::text
-                        || ' live episodes for PR #' || $3::text
-                        || ' head ' || $4::text
+                        || ' live episodes for PR #' || $4::text
+                        || ' head ' || $5::text
                         || ', exceeding the retained-entry cap of '
-                        || $7::text
+                        || $8::text
                         || '; reduce or consolidate current Actions runs, '
                         || 'then re-enqueue the issue'
                     ELSE ar.block_reason
                 END,
                 locked_by = CASE
-                    WHEN rebuilt.live_count > $7::integer
+                    WHEN rebuilt.live_count > $8::integer
                     THEN NULL
                     ELSE ar.locked_by
                 END,
                 lease_until = CASE
-                    WHEN rebuilt.live_count > $7::integer
+                    WHEN rebuilt.live_count > $8::integer
                     THEN NULL
                     ELSE ar.lease_until
                 END

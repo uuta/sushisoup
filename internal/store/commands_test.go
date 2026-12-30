@@ -134,7 +134,7 @@ func TestReadCIFailures(t *testing.T) {
 	}
 	seedCommandFailure(t, s, 1, "3333333333333333", "2000-01-01")
 	seedCommandFailure(t, s, 2, "4444444444444444", "1999-01-01")
-	rows, err := s.ReadCIFailures(testRunID(s, "o/r", 1))
+	rows, err := s.ReadCIFailures("o/r", 1)
 	require.NoError(t, err)
 	var keys []string
 	for _, r := range rows {
@@ -145,15 +145,15 @@ func TestReadCIFailures(t *testing.T) {
 	require.Equal(t, []string{"3333333333333333", "1111111111111111", "2222222222222222"}, keys)
 	_, err = s.conn.Exec(context.Background(), `UPDATE agent_runs SET repository_full_name='other/repo',github_issue_number=1 WHERE github_issue_number=2`)
 	require.NoError(t, err)
-	rows, err = s.ReadCIFailures(testRunID(s, "o/r", 1))
+	rows, err = s.ReadCIFailures("o/r", 1)
 	require.NoError(t, err)
 	require.Len(t, rows, 3)
-	rows, err = s.ReadCIFailures(testRunID(s, "other/repo", 1))
+	rows, err = s.ReadCIFailures("other/repo", 1)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, "4444444444444444", fixtureJSON(rows[0]).Get("failure_key"))
 	for _, repo := range []string{"o/r", "other/repo"} {
-		rows, err = s.ReadCIFailures(testRunID(s, repo, 99))
+		rows, err = s.ReadCIFailures(repo, 99)
 		require.NoError(t, err)
 		require.Empty(t, rows)
 	}
@@ -161,7 +161,7 @@ func TestReadCIFailures(t *testing.T) {
 		repo  string
 		issue int
 	}{{"bad", 1}, {"o/ r", 1}, {"o/r", 0}} {
-		_, err = s.ResolveRun(context.Background(), "", tc.repo, tc.issue)
+		_, err = s.ReadCIFailures(tc.repo, tc.issue)
 		require.Error(t, err)
 	}
 }
@@ -175,7 +175,7 @@ func TestCommandClassifyCI(t *testing.T) {
 			if classification == "needs_user_judgment" {
 				user = "  Approve fixture change\u3000"
 			}
-			r, err := s.CommandClassifyCI(testRunID(s, "o/r", 1), "0123456789abcdef", classification, "\u3000Fixture failure ", []string{"tmp/ci.log", "tmp/extra.log"}, user)
+			r, err := s.CommandClassifyCI("o/r", 1, "0123456789abcdef", classification, "\u3000Fixture failure ", []string{"tmp/ci.log", "tmp/extra.log"}, user)
 			require.NoError(t, err)
 			resolution := "classified"
 			if classification == "obsolete" {
@@ -192,15 +192,15 @@ func TestCommandClassifyCI(t *testing.T) {
 			require.Equal(t, []any{"tmp/ci.log", "tmp/extra.log"}, fixtureJSON(r).Get("decision_refs"))
 			require.Equal(t, resolution, fixtureJSON(r).Get("resolution_status"))
 			require.Equal(t, resolution != "classified", fixtureJSON(r).Get("resolved_at") != nil)
-			_, err = s.CommandClassifyCI(testRunID(s, "o/r", 1), "0123456789abcdef", classification, "updated", []string{"again"}, user)
+			_, err = s.CommandClassifyCI("o/r", 1, "0123456789abcdef", classification, "updated", []string{"again"}, user)
 			require.NoError(t, err)
 			other := "obsolete"
 			if classification == other {
 				other = "valid_must_fix"
 			}
-			_, err = s.CommandClassifyCI(testRunID(s, "o/r", 1), "0123456789abcdef", other, "conflict", []string{"ref"}, "")
+			_, err = s.CommandClassifyCI("o/r", 1, "0123456789abcdef", other, "conflict", []string{"ref"}, "")
 			require.ErrorContains(t, err, "different classification")
-			rows, err := s.ReadCIFailures(testRunID(s, "o/r", 1))
+			rows, err := s.ReadCIFailures("o/r", 1)
 			require.NoError(t, err)
 			require.Equal(t, classification, fixtureJSON(rows[0]).Get("classification"))
 			require.Equal(t, "updated", fixtureJSON(rows[0]).Get("decision_summary"))
@@ -224,9 +224,9 @@ func TestCommandClassifyCIValidation(t *testing.T) {
 		{"missing-key", "fedcba9876543210", "valid_must_fix", "summary", []string{"ref"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := s.CommandClassifyCI(testRunID(s, "o/r", 1), tc.key, tc.classification, tc.summary, tc.refs, tc.user)
+			_, err := s.CommandClassifyCI("o/r", 1, tc.key, tc.classification, tc.summary, tc.refs, tc.user)
 			require.Error(t, err)
-			rows, e := s.ReadCIFailures(testRunID(s, "o/r", 1))
+			rows, e := s.ReadCIFailures("o/r", 1)
 			require.NoError(t, e)
 			require.Empty(t, rows[0].Classification)
 		})

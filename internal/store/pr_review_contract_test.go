@@ -121,7 +121,7 @@ func TestAcknowledgePRReviewContractCommentWorkRecord(t *testing.T) {
 			if pyjson.Truthy(fixtureJSON(ack).Get("has_work_record")) {
 				md.Set("merge_record", savedMergeFacts("merge"))
 			}
-			done, err := s.MarkDone(testRunID(s, "o/r", 1), fixtureAs[WatcherMetadata](md), []string{"pr_watching"})
+			done, err := s.MarkDone("o/r", 1, fixtureAs[WatcherMetadata](md), []string{"pr_watching"})
 			require.NoError(t, err)
 			require.Equal(t, "done", fixtureJSON(done).Get("status"))
 			var count int

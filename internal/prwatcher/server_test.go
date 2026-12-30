@@ -33,7 +33,7 @@ func TestUnmanagedServerBlocksPRWatcher(t *testing.T) {
 			f.claim()
 			blocked := fixtureJSON(f.s.current).Copy()
 			const reason = "sushisoup の Herdr サーバーが launchd のジョブで動いていない。`herdr --session \"$SUSHISOUP_HERDR_SESSION\" server stop` で止めると launchd が正しいサーバーを起動する"
-			write := f.db.EXPECT().MarkBlocked(fixtureRunID, mock.Anything, mock.Anything, []string{"fixing"}).RunAndReturn(func(_ string, blockReason string, mdTyped *store.WatcherMetadata, _ []string) (*store.WatcherRun, error) {
+			write := f.db.EXPECT().MarkBlocked("o/r", 12, mock.Anything, mock.Anything, []string{"fixing"}).RunAndReturn(func(_ string, _ int, blockReason string, mdTyped *store.WatcherMetadata, _ []string) (*store.WatcherRun, error) {
 				md := fixtureJSON(mdTyped)
 				require.Contains(t, blockReason, reason)
 				require.NotContains(t, blockReason, "private")

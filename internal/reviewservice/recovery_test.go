@@ -45,7 +45,7 @@ func TestReviewRetryDecision(t *testing.T) {
 			}
 			db := NewMockStore(t)
 			d, root := isolatedDependencies(t, db)
-			job := &store.ReviewExecution{RunID: fixtureRunID, ExecutionID: "job", OwnerToken: pointer("owner"), ArtifactRelativePath: "tmp/review-executions/job", DeadlineAt: store.ReviewTimestamp(time.Now().Add(time.Hour).Format(time.RFC3339Nano)), AttemptCount: 1, HeadSHA: strings.Repeat("a", 40), RequestSHA256: strings.Repeat("b", 64)}
+			job := &store.ReviewExecution{ExecutionID: "job", OwnerToken: pointer("owner"), ArtifactRelativePath: "tmp/review-executions/job", DeadlineAt: store.ReviewTimestamp(time.Now().Add(time.Hour).Format(time.RFC3339Nano)), AttemptCount: 1, HeadSHA: strings.Repeat("a", 40), RequestSHA256: strings.Repeat("b", 64)}
 			require.NoError(t, os.MkdirAll(filepath.Join(root, "tmp/review-executions/job"), 0700))
 			profile, err := reviewprotocol.Specification(reviewprotocol.Lightweight)
 			require.NoError(t, err)
@@ -95,9 +95,9 @@ func TestReviewRetryDecision(t *testing.T) {
 			if code != reviewprotocol.CodeProviderSignInFailed && tc.name != "review-retry-head-moved" && tc.name != "review-retry-head-unverifiable" {
 				var retry *store.ReviewExecution
 				if tc.state == "" {
-					retry = &store.ReviewExecution{RunID: fixtureRunID, State: "queued"}
+					retry = &store.ReviewExecution{State: "queued"}
 				}
-				db.EXPECT().ReviewRetry(fixtureRunID, "job", "owner", string(code), strings.Repeat("a", 40), job.RequestSHA256).Return(retry, tc.reason, nil).Once()
+				db.EXPECT().ReviewRetry("o/r", 1, "job", "owner", string(code), strings.Repeat("a", 40), job.RequestSHA256).Return(retry, tc.reason, nil).Once()
 			}
 			if tc.state != "" {
 				// Literals replace app.review_service.execute_review failure classification.

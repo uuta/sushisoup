@@ -2,6 +2,7 @@ package prwatcher
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 
@@ -45,18 +46,12 @@ func (n *LiveNotifier) configured() runnotify.Notifier {
 	return shared
 }
 func (n *LiveNotifier) Comment(row *store.WatcherRun, reason string) error {
-	return n.configured().CommentBlocked(row.Repository, row.Issue, row.RunID, &reason)
+	return n.configured().CommentBlocked(row.Repository, row.Issue, &reason)
 }
 
 // Blocked is observed by workflow monitor from committed transition history.
 func (n *LiveNotifier) Blocked(_ *store.WatcherRun, _ bool) error { return nil }
 func (n *LiveNotifier) Done(row *store.WatcherRun) (bool, error) {
-	return n.Store.CloseMergedIssue(row, func() (bool, error) {
-		return n.closeIssue(row)
-	})
-}
-
-func (n *LiveNotifier) closeIssue(row *store.WatcherRun) (bool, error) {
 	shared := n.configured()
 	repo := row.Repository
 	issue := strconv.Itoa(row.Issue)
@@ -66,7 +61,7 @@ func (n *LiveNotifier) closeIssue(row *store.WatcherRun) (bool, error) {
 	}
 	closed := false
 	if r.Code != 0 {
-		fmt.Fprintf(shared.Err, "WARN: done cleanup could not read %s#%s: %s\n      Attempting to close the issue anyway.\n", repo, issue, pytext.Strip(r.Err))
+		fmt.Fprintf(shared.Err, "WARN: done cleanup could not read %s#%s: %s\n      Attempting label removal and close anyway.\n", repo, issue, pytext.Strip(r.Err))
 	} else {
 		v, e := decode(r.Out, "null")
 		if reviewprotocol.IsClass(e, reviewprotocol.ClassJSONDecodeError) {
@@ -82,7 +77,18 @@ func (n *LiveNotifier) closeIssue(row *store.WatcherRun) (bool, error) {
 	if closed {
 		return true, nil
 	}
-	return shared.CloseIssue(repo, row.Issue)
+	return closeDoneIssue(shared.GH, shared.Err, repo, issue)
+}
+func closeDoneIssue(run func([]string) gh.Result, stderr io.Writer, repo, issue string) (bool, error) {
+	r := run([]string{"issue", "close", issue, "--repo", repo})
+	if e := runnotify.DecodeGH(r); e != nil {
+		return false, e
+	}
+	if r.Code != 0 {
+		fmt.Fprintf(stderr, "WARN: done issue close failed for %s#%s: %s\n      Apply it manually: gh issue close %s --repo %s\n", repo, issue, pytext.Strip(r.Err), issue, repo)
+		return false, nil
+	}
+	return true, nil
 }
 
 func (n *LiveNotifier) ContractReset(row *store.WatcherRun, message string) error {

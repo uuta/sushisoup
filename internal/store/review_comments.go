@@ -65,7 +65,10 @@ func commentIntegerBind(value any) any {
 	return value
 }
 
-func (s *Store) UpsertReviewComment(runID string, f ReviewCommentFields) (*ReviewComment, error) {
+func (s *Store) UpsertReviewComment(repo string, issue int, f ReviewCommentFields) (*ReviewComment, error) {
+	if err := validateWatcherCoordinates(repo, issue); err != nil {
+		return nil, err
+	}
 	if err := ValidateGithubCommentID(f.GithubCommentID); err != nil {
 		return nil, err
 	}
@@ -82,7 +85,7 @@ func (s *Store) UpsertReviewComment(runID string, f ReviewCommentFields) (*Revie
 		return nil, err
 	}
 	row, err := reviewTyped[ReviewComment](s.conn, reviewCommentUpsertSQL, pgx.NamedArgs{
-		"run_id":            runID,
+		"repository_full_name": repo, "github_issue_number": issue,
 		"github_comment_id": commentIntegerBind(f.GithubCommentID), "body_hash": f.BodyHash,
 		"pr_number": f.PRNumber, "source": f.Source, "watcher_verdict": f.WatcherVerdict,
 		"original_body": f.OriginalBody, "original_path": f.OriginalPath, "original_line": f.OriginalLine,
@@ -90,40 +93,50 @@ func (s *Store) UpsertReviewComment(runID string, f ReviewCommentFields) (*Revie
 		"blocking_verdicts": blockingCommentVerdicts,
 	})
 	if err == nil && row == nil {
-		err = reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, fmt.Sprintf("agent_runs row not found for review comment upsert: %s", runID))
+		err = reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, fmt.Sprintf("agent_runs row not found for review comment upsert: %s#%d", repo, issue))
 	}
 	return row, err
 }
 
-func commentRequired(row *ReviewComment, err error, runID string, key string) (*ReviewComment, error) {
+func validateCommentCoordinates(repo string, issue int, key string) error {
+	if err := validateWatcherCoordinates(repo, issue); err != nil {
+		return err
+	}
+	return ValidateCommentKey(key)
+}
+
+func commentRequired(row *ReviewComment, err error, repo string, issue int, key string) (*ReviewComment, error) {
 	if err == nil && row == nil {
-		err = reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, fmt.Sprintf("review_comments row %s not found for %s", pyjson.Repr(key), runID))
+		err = reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, fmt.Sprintf("review_comments row %s not found for %s#%d", pyjson.Repr(key), repo, issue))
 	}
 	return row, err
 }
 
-func (s *Store) GetReviewComment(runID string, key string) (*ReviewComment, error) {
-	if err := ValidateCommentKey(key); err != nil {
+func (s *Store) GetReviewComment(repo string, issue int, key string) (*ReviewComment, error) {
+	if err := validateCommentCoordinates(repo, issue, key); err != nil {
 		return nil, err
 	}
-	row, err := reviewTyped[ReviewComment](s.conn, reviewCommentGetSQL, pgx.NamedArgs{"run_id": runID, "comment_key": key})
-	return commentRequired(row, err, runID, key)
+	row, err := reviewTyped[ReviewComment](s.conn, reviewCommentGetSQL, pgx.NamedArgs{"repository_full_name": repo, "github_issue_number": issue, "comment_key": key})
+	return commentRequired(row, err, repo, issue, key)
 }
 
-func (s *Store) MarkReviewCommentHandedOff(runID string, key string) (*ReviewComment, error) {
-	if err := ValidateCommentKey(key); err != nil {
+func (s *Store) MarkReviewCommentHandedOff(repo string, issue int, key string) (*ReviewComment, error) {
+	if err := validateCommentCoordinates(repo, issue, key); err != nil {
 		return nil, err
 	}
-	row, err := reviewTyped[ReviewComment](s.conn, reviewCommentHandoffSQL, pgx.NamedArgs{"run_id": runID, "comment_key": key})
-	return commentRequired(row, err, runID, key)
+	row, err := reviewTyped[ReviewComment](s.conn, reviewCommentHandoffSQL, pgx.NamedArgs{"repository_full_name": repo, "github_issue_number": issue, "comment_key": key})
+	return commentRequired(row, err, repo, issue, key)
 }
 
-func (s *Store) ListReviewComments(runID string) ([]*ReviewComment, error) {
-	return reviewAllTyped[ReviewComment](reviewContext, s.conn, reviewCommentListSQL, pgx.NamedArgs{"run_id": runID})
+func (s *Store) ListReviewComments(repo string, issue int) ([]*ReviewComment, error) {
+	if err := validateWatcherCoordinates(repo, issue); err != nil {
+		return nil, err
+	}
+	return reviewAllTyped[ReviewComment](reviewContext, s.conn, reviewCommentListSQL, pgx.NamedArgs{"repository_full_name": repo, "github_issue_number": issue})
 }
 
-func (s *Store) RecordReviewCommentResolution(runID string, key string, f ReviewCommentResolution) (*ReviewComment, error) {
-	if err := ValidateCommentKey(key); err != nil {
+func (s *Store) RecordReviewCommentResolution(repo string, issue int, key string, f ReviewCommentResolution) (*ReviewComment, error) {
+	if err := validateCommentCoordinates(repo, issue, key); err != nil {
 		return nil, err
 	}
 	if err := ValidatePMDecision(f.PMDecision); err != nil {
@@ -138,7 +151,7 @@ func (s *Store) RecordReviewCommentResolution(runID string, key string, f Review
 	if err := ValidateReviewCommentResolution(validation, ReviewCommentValidation{}); err != nil {
 		return nil, err
 	}
-	existing, err := s.GetReviewComment(runID, key)
+	existing, err := s.GetReviewComment(repo, issue, key)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +173,7 @@ func (s *Store) RecordReviewCommentResolution(runID string, key string, f Review
 		}
 	}
 	row, err := reviewTyped[ReviewComment](s.conn, reviewCommentRecordSQL, pgx.NamedArgs{
-		"run_id": runID, "comment_key": key,
+		"repository_full_name": repo, "github_issue_number": issue, "comment_key": key,
 		"pm_decision": f.PMDecision, "resolution_status": f.ResolutionStatus,
 		"addressed_by_commit_sha": f.AddressedByCommitSHA, "verification_summary": f.VerificationSummary,
 		"verification_refs": refsJSON, "user_question": f.UserQuestion,
@@ -169,7 +182,7 @@ func (s *Store) RecordReviewCommentResolution(runID string, key string, f Review
 		"expected_body_hash":           existing.BodyHash, "expected_watcher_verdict": existing.WatcherVerdict,
 	})
 	if err == nil && row == nil {
-		err = reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, fmt.Sprintf("review_comments row %s changed identity/verdict or was not found for %s; refusing a stale resolution write", pyjson.Repr(key), runID))
+		err = reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, fmt.Sprintf("review_comments row %s changed identity/verdict or was not found for %s#%d; refusing a stale resolution write", pyjson.Repr(key), repo, issue))
 	}
 	return row, err
 }

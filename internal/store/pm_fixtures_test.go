@@ -31,5 +31,5 @@ func fixtureTerminalReceipt(t *testing.T, value *pyjson.Object) *DeliveryReceipt
 }
 
 func (s *Store) reviewRun(repo string, issue int) (*pyjson.Object, error) {
-	return readReviewRun(reviewOne, s.conn, testRunID(s, repo, issue))
+	return readReviewRun(reviewOne, s.conn, repo, issue)
 }

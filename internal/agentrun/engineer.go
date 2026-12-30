@@ -127,16 +127,16 @@ func engineer(db Store, report store.EngineerReport, tree string, d Dependencies
 			return malformedEngineerResult(err, errout)
 		case reviewprotocol.ClassEngineerReportRejected:
 			detail = err.Error()
-			blocked, e := db.BlockEngineerRejection(report.RunID, report.Step, report.Generation, err.Error())
+			blocked, e := db.BlockEngineerRejection(report.Repo, report.Issue, report.Step, report.Generation, err.Error())
 			if e != nil {
 				fmt.Fprintf(errout, "ERROR: rejection block NOT recorded: %s\n", class(e))
 			} else if blocked != nil {
 				fmt.Fprintln(errout, "Engineer report rejection durably recorded: status=blocked")
-				run, e := db.ReadPMRun(report.RunID)
+				run, e := db.ReadPMRun(report.Repo, report.Issue)
 				if e != nil {
 					fmt.Fprintf(errout, "WARN: rejection notification context unavailable: %s\n", class(e))
 				} else if run.Status == "blocked" && stringValue(run.BlockReason) == stringValue(blocked.BlockReason) && run.Metadata.Generation == report.Generation && run.Metadata.Assignment != nil && run.Metadata.Assignment.StepID == report.Step {
-					if e = n.CommentBlocked(run.Repository, run.Issue, run.RunID, run.BlockReason); e != nil {
+					if e = n.CommentBlocked(run.Repository, run.Issue, run.BlockReason); e != nil {
 						fmt.Fprintf(errout, "WARN: rejection notification failed: %s\n", class(e))
 					}
 				}
@@ -146,11 +146,11 @@ func engineer(db Store, report store.EngineerReport, tree string, d Dependencies
 		return 2
 	}
 	if created && row.Kind == "blocked" {
-		run, e := db.ReadPMRun(report.RunID)
+		run, e := db.ReadPMRun(report.Repo, report.Issue)
 		if e != nil {
 			fmt.Fprintf(errout, "WARN: blocker notification context unavailable: %s\n", class(e))
 		} else if run.Status == "blocked" && run.Metadata.Generation == row.Generation && run.Metadata.SubmissionID == row.SubmissionID {
-			if e = n.CommentBlocked(run.Repository, run.Issue, run.RunID, run.BlockReason); e != nil {
+			if e = n.CommentBlocked(run.Repository, run.Issue, run.BlockReason); e != nil {
 				fmt.Fprintf(errout, "WARN: blocker notification failed: %s\n", class(e))
 			}
 		}
@@ -191,7 +191,7 @@ func submitOnce(db Store, a store.EngineerReport, tree string, d Dependencies) (
 	if e != nil || row != nil {
 		return row, created, e
 	}
-	run, e := db.ReadPMRun(a.RunID)
+	run, e := db.ReadPMRun(a.Repo, a.Issue)
 	if e != nil {
 		return nil, false, e
 	}
@@ -207,7 +207,7 @@ func submitOnce(db Store, a store.EngineerReport, tree string, d Dependencies) (
 		}
 		assigned = obj(input).Get("worktree")
 		if assigned == nil && step.Kind == "fix_handoff" {
-			planning, e := db.EngineerPlanning(a.RunID, run.Metadata.Generation, false)
+			planning, e := db.EngineerPlanning(a.Repo, a.Issue, run.Metadata.Generation, false)
 			if e != nil {
 				return nil, false, e
 			}

@@ -42,7 +42,7 @@ func TestFileObservation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			db, g := NewMockStore(t), NewMockGitHub(t)
 			run := pyjson.O("repository_full_name", "o/r", "github_issue_number", 1, "metadata", pyjson.O("orchestration_generation", "gen"))
-			db.EXPECT().ReserveObservation(fixtureRunID, "gen").Return(fixtureRow[store.ReservedObservation](t, tc.reserved), tc.err).Once()
+			db.EXPECT().ReserveObservation("o/r", 1, "gen").Return(fixtureRow[store.ReservedObservation](t, tc.reserved), tc.err).Once()
 			for _, c := range tc.calls {
 				g.EXPECT().Run(c.args).Return(c.result).Once()
 			}

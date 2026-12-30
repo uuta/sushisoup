@@ -30,6 +30,17 @@ var watcherFixingSources = []string{"pr_open", "pr_watching", "ready_to_merge"}
 
 // Python _REPOSITORY_RE uses $, which also matches before a final newline.
 // Validate the match without stripping or changing the value used by SQL.
+func validateWatcherCoordinates(repo string, issue int) error {
+	match := strings.TrimSuffix(repo, "\n")
+	parts := strings.Split(match, "/")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" || strings.ContainsFunc(match, pytext.Space) {
+		return reviewprotocol.NewError(reviewprotocol.ClassValueError, "repository_full_name must be owner/name with no whitespace")
+	}
+	if issue <= 0 {
+		return reviewprotocol.NewError(reviewprotocol.ClassValueError, "github_issue_number must be a positive integer")
+	}
+	return nil
+}
 
 func watcherMetadata(metadata *WatcherMetadata) ([]byte, error) {
 	if metadata == nil {
@@ -45,11 +56,14 @@ func watcherMetadata(metadata *WatcherMetadata) ([]byte, error) {
 }
 
 // watcherCurrent uses the already validated coordinates verbatim, including a final newline.
-func (s *Store) watcherCurrent(runID string) (*WatcherRun, error) {
-	return requireCommandRow(reviewTyped[WatcherRun](s.conn, "SELECT * FROM agent_runs WHERE run_id=$1", runID))
+func (s *Store) watcherCurrent(repo string, issue int) (*WatcherRun, error) {
+	return requireCommandRow(reviewTyped[WatcherRun](s.conn, "SELECT * FROM agent_runs WHERE repository_full_name=$1 AND github_issue_number=$2", repo, issue))
 }
 
-func (s *Store) UpdatePRFields(runID string, fields PRFields) (*WatcherRun, error) {
+func (s *Store) UpdatePRFields(repo string, issue int, fields PRFields) (*WatcherRun, error) {
+	if err := validateWatcherCoordinates(repo, issue); err != nil {
+		return nil, err
+	}
 	if fields.PRNumber != nil && *fields.PRNumber <= 0 {
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "pr_number must be positive when set")
 	}
@@ -76,7 +90,7 @@ func (s *Store) UpdatePRFields(runID string, fields PRFields) (*WatcherRun, erro
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	current, err := requireCommandRow(reviewTyped[WatcherRun](tx, "SELECT * FROM agent_runs WHERE run_id=$1 FOR UPDATE", runID))
+	current, err := requireCommandRow(reviewTyped[WatcherRun](tx, "SELECT * FROM agent_runs WHERE repository_full_name=$1 AND github_issue_number=$2 FOR UPDATE", repo, issue))
 	if err != nil {
 		return nil, err
 	}
@@ -85,9 +99,9 @@ func (s *Store) UpdatePRFields(runID string, fields PRFields) (*WatcherRun, erro
 	}
 	guard := "AND (status <> 'blocked' OR COALESCE($2, status) IN ('blocked', 'done', 'cancelled'))"
 	if len(fields.AllowedFromStatuses) > 0 {
-		guard += " AND status = ANY($9)"
+		guard += " AND status = ANY($10)"
 	}
-	args := []any{fields.PRNumber, status, fields.IncrementFixRounds, fields.BlockReason, fields.ClearLease, metadata, runID, nil}
+	args := []any{fields.PRNumber, status, fields.IncrementFixRounds, fields.BlockReason, fields.ClearLease, metadata, repo, issue, nil}
 	if len(fields.AllowedFromStatuses) > 0 {
 		args = append(args, fields.AllowedFromStatuses)
 	}
@@ -101,21 +115,24 @@ func (s *Store) UpdatePRFields(runID string, fields PRFields) (*WatcherRun, erro
 		}
 		return row, nil
 	}
-	return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, fmt.Sprintf("refusing to move %s#%d to %s: its status is %s, which is not one of %s", current.Repository, current.Issue, pyjson.Repr(status), pyjson.Repr(current.Status), strings.Join(fields.AllowedFromStatuses, ", ")))
+	return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, fmt.Sprintf("refusing to move %s#%d to %s: its status is %s, which is not one of %s", repo, issue, pyjson.Repr(status), pyjson.Repr(current.Status), strings.Join(fields.AllowedFromStatuses, ", ")))
 }
 
-func (s *Store) MarkBlocked(runID string, reason string, metadata *WatcherMetadata, allowed []string) (*WatcherRun, error) {
+func (s *Store) MarkBlocked(repo string, issue int, reason string, metadata *WatcherMetadata, allowed []string) (*WatcherRun, error) {
 	status := "blocked"
-	return s.UpdatePRFields(runID, PRFields{Status: &status, BlockReason: &reason, Metadata: metadata, AllowedFromStatuses: allowed, ClearLease: true})
+	return s.UpdatePRFields(repo, issue, PRFields{Status: &status, BlockReason: &reason, Metadata: metadata, AllowedFromStatuses: allowed, ClearLease: true})
 }
-func (s *Store) MarkDone(runID string, metadata *WatcherMetadata, allowed []string) (*WatcherRun, error) {
+func (s *Store) MarkDone(repo string, issue int, metadata *WatcherMetadata, allowed []string) (*WatcherRun, error) {
+	if err := validateWatcherCoordinates(repo, issue); err != nil {
+		return nil, err
+	}
 	ctx := context.Background()
 	tx, err := s.conn.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	row, err := reviewTyped[WatcherRun](tx, "SELECT * FROM agent_runs WHERE run_id=$1 FOR UPDATE", runID)
+	row, err := reviewTyped[WatcherRun](tx, "SELECT * FROM agent_runs WHERE repository_full_name=$1 AND github_issue_number=$2 FOR UPDATE", repo, issue)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +140,7 @@ func (s *Store) MarkDone(runID string, metadata *WatcherMetadata, allowed []stri
 		if row == nil {
 			return requireCommandRow(row, nil)
 		}
-		return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, fmt.Sprintf("refusing to move %s#%d to 'done': its status is %s, which is not one of %s", row.Repository, row.Issue, pyjson.Repr(row.Status), strings.Join(allowed, ", ")))
+		return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, fmt.Sprintf("refusing to move %s#%d to 'done': its status is %s, which is not one of %s", repo, issue, pyjson.Repr(row.Status), strings.Join(allowed, ", ")))
 	}
 	if err = recordMerge(tx, row.RunID, mergeRecord(metadata)); err != nil {
 		return nil, err
@@ -132,7 +149,7 @@ func (s *Store) MarkDone(runID string, metadata *WatcherMetadata, allowed []stri
 	if err != nil {
 		return nil, err
 	}
-	row, err = reviewTyped[WatcherRun](tx, fmt.Sprintf(watcherUpdateSQL, "AND status = ANY($9)"), nil, "done", false, nil, true, raw, runID, nil, []string{pyjson.Str(row.Status)})
+	row, err = reviewTyped[WatcherRun](tx, fmt.Sprintf(watcherUpdateSQL, "AND status = ANY($10)"), nil, "done", false, nil, true, raw, repo, issue, nil, []string{pyjson.Str(row.Status)})
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +171,10 @@ func watcherPositiveInteger(observed any) bool {
 	}
 	return false
 }
-func (s *Store) MarkPRWatcherFixing(runID string, observed *big.Int, fields PRFields) (*WatcherRun, error) {
+func (s *Store) MarkPRWatcherFixing(repo string, issue int, observed *big.Int, fields PRFields) (*WatcherRun, error) {
+	if err := validateWatcherCoordinates(repo, issue); err != nil {
+		return nil, err
+	}
 	if observed == nil || observed.Sign() <= 0 {
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "observed_pr_number must be a positive integer")
 	}
@@ -167,18 +187,21 @@ func (s *Store) MarkPRWatcherFixing(runID string, observed *big.Int, fields PRFi
 	if err != nil {
 		return nil, err
 	}
-	row, err := reviewTyped[WatcherRun](s.conn, watcherFixingSQL, fields.IncrementFixRounds, fields.BlockReason, fields.ClearLease, metadata, runID, bind, watcherFixingSources)
+	row, err := reviewTyped[WatcherRun](s.conn, watcherFixingSQL, fields.IncrementFixRounds, fields.BlockReason, fields.ClearLease, metadata, repo, issue, bind, watcherFixingSources)
 	if err != nil || row != nil {
 		return row, err
 	}
-	current, err := s.watcherCurrent(runID)
+	current, err := s.watcherCurrent(repo, issue)
 	if err != nil {
 		return nil, err
 	}
-	return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, fmt.Sprintf("refusing PR-watcher fixing transition for %s#%d: expected recorded PR #%s in %s, found status %s and pr_number %s", current.Repository, current.Issue, observed.String(), strings.Join(watcherFixingSources, ", "), pyjson.Repr(current.Status), watcherPRDisplay(current.PRNumber)))
+	return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, fmt.Sprintf("refusing PR-watcher fixing transition for %s#%d: expected recorded PR #%s in %s, found status %s and pr_number %s", repo, issue, observed.String(), strings.Join(watcherFixingSources, ", "), pyjson.Repr(current.Status), watcherPRDisplay(current.PRNumber)))
 }
 
-func (s *Store) RecordIssueLabelProjectionObservation(runID string, status string, pr int, branch, at string, observation IssueLabelProjection) (*WatcherRun, bool, error) {
+func (s *Store) RecordIssueLabelProjectionObservation(repo string, issue int, status string, pr int, branch, at string, observation IssueLabelProjection) (*WatcherRun, bool, error) {
+	if err := validateWatcherCoordinates(repo, issue); err != nil {
+		return nil, false, err
+	}
 	if !reviewMember(status, watcherStatuses...) {
 		return nil, false, reviewprotocol.NewError(reviewprotocol.ClassValueError, "invalid expected_status: "+pyjson.Repr(status))
 	}
@@ -192,14 +215,14 @@ func (s *Store) RecordIssueLabelProjectionObservation(runID string, status strin
 	if err != nil {
 		return nil, false, err
 	}
-	row, err := reviewTypedRaw[WatcherRun](s.conn, watcherProjectionSQL, ProjectionKey, raw, runID, status, pr, branch, at)
+	row, err := reviewTypedRaw[WatcherRun](s.conn, watcherProjectionSQL, fmt.Sprintf("%s#%d", repo, issue), ProjectionKey, raw, repo, issue, status, pr, branch, at)
 	if err != nil {
 		return nil, false, err
 	}
 	if row != nil {
 		return row, true, nil
 	}
-	row, err = s.watcherCurrent(runID)
+	row, err = s.watcherCurrent(repo, issue)
 	return row, false, err
 }
 func (s *Store) ListPRWatchRuns() ([]*WatcherRun, error) {
@@ -233,7 +256,7 @@ func (s *Store) CompleteObservedMerge(observed *WatcherRun, pr int, evidence *Me
 	}
 	defer tx.Rollback(ctx)
 	// Lock and verify the exact completion predicate before recording evidence.
-	args := []any{observed.RunID, s.Identity.Runner, s.Identity.Machine, generation, observed.Status, observed.Branch, observed.ParentBranch, observed.PRNumber}
+	args := []any{observed.Repository, observed.Issue, s.Identity.Runner, s.Identity.Machine, generation, observed.Status, observed.Branch, observed.ParentBranch, observed.PRNumber}
 	lockSQL := "SELECT * FROM agent_runs " + watcherCompletePredicate + " FOR UPDATE"
 	row, err := reviewTyped[WatcherRun](tx, lockSQL, args...)
 	if err != nil || row == nil {
@@ -262,10 +285,11 @@ var watcherUpdateSQL = `
                 locked_by = CASE WHEN $5 THEN NULL ELSE locked_by END,
                 lease_until = CASE WHEN $5 THEN NULL ELSE lease_until END,
                 metadata = metadata || $6::jsonb
-            WHERE run_id=$7
+            WHERE repository_full_name = $7
+              AND github_issue_number = $8
               %s
-              AND ($8::text IS NULL
-                   OR metadata->>'review_execution_id' = $8)
+              AND ($9::text IS NULL
+                   OR metadata->>'review_execution_id' = $9)
             RETURNING *
         `
 
@@ -278,10 +302,11 @@ var watcherFixingSQL = `
                 locked_by = CASE WHEN $3 THEN NULL ELSE locked_by END,
                 lease_until = CASE WHEN $3 THEN NULL ELSE lease_until END,
                 metadata = metadata || $4::jsonb
-            WHERE run_id=$5
+            WHERE repository_full_name = $5
+              AND github_issue_number = $6
               AND pr_number IS NOT NULL
-              AND pr_number = $6
-              AND status = ANY($7)
+              AND pr_number = $7
+              AND status = ANY($8)
               -- Re-check the durable receipt in this atomic claim, not just
               -- the watcher's snapshot: an operator may have re-armed a run
               -- while a stale observer was waiting on GitHub.
@@ -293,33 +318,34 @@ var watcherFixingSQL = `
 const watcherProjectionSQL = `
             WITH projection_lock AS MATERIALIZED (
               SELECT pg_advisory_xact_lock(
-                hashtextextended(repository_full_name || '#' || github_issue_number, 0)
-              ) FROM agent_runs WHERE run_id=$3
+                hashtextextended($1, 0)
+              )
             ), updated AS (
             UPDATE agent_runs
             SET metadata = jsonb_set(
               metadata,
-              ARRAY[$1],
+              ARRAY[$2],
               (
                 CASE
-                  WHEN jsonb_typeof(metadata -> $1) = 'object'
-                  THEN metadata -> $1
+                  WHEN jsonb_typeof(metadata -> $2) = 'object'
+                  THEN metadata -> $2
                   ELSE '{}'::jsonb
                 END
-              ) || $2::jsonb,
+              ) || $3::jsonb,
               true
             )
             FROM projection_lock
-            WHERE run_id=$3
-              AND status = $4
-              AND pr_number = $5
-              AND branch_name = $6
+            WHERE repository_full_name = $4
+              AND github_issue_number = $5
+              AND status = $6
+              AND pr_number = $7
+              AND branch_name = $8
               AND COALESCE(
                     metadata #>> ARRAY[
-                      $1, 'observed_at'
+                      $2, 'observed_at'
                     ]::text[],
                     ''
-                  ) <= $7
+                  ) <= $9
             RETURNING agent_runs.*, EXISTS(SELECT 1 FROM work_records w WHERE w.agent_run_id=agent_runs.run_id) AS has_work_record
             )
             SELECT row_to_json(updated) FROM updated
@@ -345,19 +371,19 @@ const watcherMergeListSQL = `
         `
 
 const watcherCompletePredicate = `
- WHERE run_id=$1
- AND runner_id = $2 AND machine_id = $3
+ WHERE repository_full_name = $1 AND github_issue_number = $2
+ AND runner_id = $3 AND machine_id = $4
  AND metadata->>'orchestration_mode' = 'finite_steps'
  AND metadata->>'review_backend' = 'noninteractive'
- AND metadata->>'orchestration_generation' = $4
- AND status = $5 AND status NOT IN ('done', 'cancelled')
- AND branch_name = $6 AND parent_branch = $7
- AND pr_number IS NOT DISTINCT FROM $8::integer
+ AND metadata->>'orchestration_generation' = $5
+ AND status = $6 AND status NOT IN ('done', 'cancelled')
+ AND branch_name = $7 AND parent_branch = $8
+ AND pr_number IS NOT DISTINCT FROM $9::integer
 `
 
 var watcherCompleteSQL = `UPDATE agent_runs
- SET ` + transitionAssignment("agent_runs.status", "'done'") + `, pr_number = $9, block_reason = NULL,
- locked_by = NULL, lease_until = NULL, metadata = metadata || $10::jsonb
+ SET ` + transitionAssignment("agent_runs.status", "'done'") + `, pr_number = $10, block_reason = NULL,
+ locked_by = NULL, lease_until = NULL, metadata = metadata || $11::jsonb
 ` + watcherCompletePredicate + ` RETURNING *`
 
 func (s *Store) ListFinishedWorkspaceRuns() ([]*WatcherRun, error) {
@@ -371,10 +397,10 @@ func (s *Store) RecordWorkspaceClose(run *WatcherRun, marker WorkspaceClose) (*W
 		return nil, err
 	}
 	return reviewTyped[WatcherRun](s.conn, `UPDATE agent_runs SET metadata=metadata || $1::jsonb
- WHERE run_id=$2 AND runner_id=$3 AND machine_id=$4
- AND status IN ('done','cancelled') AND herdr_workspace_id=$5
+ WHERE repository_full_name=$2 AND github_issue_number=$3 AND runner_id=$4 AND machine_id=$5
+ AND status IN ('done','cancelled') AND herdr_workspace_id=$6
  AND metadata->>'orchestration_mode'='finite_steps' AND (NOT (metadata ? 'herdr_workspace_close') OR metadata->'herdr_workspace_close'->>'state'='mismatch') RETURNING *`,
-		raw, run.RunID, s.Identity.Runner, s.Identity.Machine, run.WorkspaceID)
+		raw, run.Repository, run.Issue, s.Identity.Runner, s.Identity.Machine, run.WorkspaceID)
 }
 func (s *Store) CancelClosedIssue(run *WatcherRun) (*WatcherRun, error) {
 	generation := run.Metadata.Generation
@@ -383,11 +409,11 @@ func (s *Store) CancelClosedIssue(run *WatcherRun) (*WatcherRun, error) {
 	}
 	return reviewTyped[WatcherRun](s.conn, "UPDATE agent_runs SET "+transitionAssignment("agent_runs.status", "'cancelled'")+`, block_reason=NULL,
  locked_by=NULL, lease_until=NULL, metadata=metadata || '{"cancel_reason":"issue closed while blocked"}'::jsonb
- WHERE run_id=$1 AND runner_id=$2 AND machine_id=$3
- AND status='blocked' AND metadata->>'orchestration_generation'=$4
+ WHERE repository_full_name=$1 AND github_issue_number=$2 AND runner_id=$3 AND machine_id=$4
+ AND status='blocked' AND metadata->>'orchestration_generation'=$5
  AND metadata->>'orchestration_mode'='finite_steps' AND metadata->>'review_backend'='noninteractive'
- AND branch_name=$5 AND pr_number IS NOT DISTINCT FROM $6::integer RETURNING *`,
-		run.RunID, s.Identity.Runner, s.Identity.Machine,
+ AND branch_name=$6 AND pr_number IS NOT DISTINCT FROM $7::integer RETURNING *`,
+		run.Repository, run.Issue, s.Identity.Runner, s.Identity.Machine,
 		generation, run.Branch, run.PRNumber)
 }
 
@@ -438,31 +464,4 @@ func sameWatcherReceipt(receipt, pending *WatcherDelivery) bool {
 	a, aErr := pyjson.Decode(receipt.saved)
 	b, bErr := pyjson.Decode(pending.saved)
 	return aErr == nil && bErr == nil && pyjson.Equal(a, b)
-}
-
-// CloseMergedIssue serializes the last-run check and external close with admission and resume.
-func (s *Store) CloseMergedIssue(run *WatcherRun, closeIssue func() (bool, error)) (bool, error) {
-	return s.closeMergedIssue(context.Background(), run.Repository, run.Issue, closeIssue)
-}
-
-func (s *Store) closeMergedIssue(ctx context.Context, repo string, issue int, closeIssue func() (bool, error)) (bool, error) {
-	tx, err := s.conn.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	if err := lockIssue(ctx, tx, repo, issue); err != nil {
-		return false, err
-	}
-	var shouldClose bool
-	err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM agent_runs"+issueRunsPredicate+
-		" AND status='done') AND NOT EXISTS(SELECT 1 FROM agent_runs"+issueRunsPredicate+
-		" AND status NOT IN ('done','cancelled'))", repo, issue).Scan(&shouldClose)
-	if err != nil {
-		return false, err
-	}
-	if !shouldClose {
-		return true, nil
-	}
-	return closeIssue()
 }

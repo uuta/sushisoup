@@ -36,7 +36,7 @@ func baseCheckTest(t *testing.T) (*ciTest, *MockGitHub) {
 	return f, g
 }
 func (f *ciTest) noBaseCheck() {
-	f.db.EXPECT().ForeignCommitCheck(fixtureRunID, 45, f.s.reality.HeadSHA, f.s.reality.BaseBranch).Return(nil, "", nil).Once()
+	f.db.EXPECT().ForeignCommitCheck("o/r", 12, 45, f.s.reality.HeadSHA, f.s.reality.BaseBranch).Return(nil, "", nil).Once()
 }
 
 // expectPRCommits serves the commit list and the re-read of the coordinate
@@ -69,13 +69,13 @@ func TestForeignCommitsCountedOncePerCoordinate(t *testing.T) {
 			expectPRCommits(t, g, "develop", tc.commits...)
 			want := pyjson.O("pr_number", 45, "head_sha", f.s.reality.HeadSHA, "base_branch", "develop", "parent_branch", "develop", "run_created_at", "2026-11-15T09:00:00+00:00",
 				"pr_commit_count", len(tc.commits), "foreign_commit_count", len(tc.foreign), "foreign_commit_shas", tc.foreign)
-			record := f.db.EXPECT().RecordRunNotification(fixtureRunID, store.RunEventForeignCommitCheck, mock.Anything).Run(func(_ string, _ string, payloadTyped store.WatcherEvent) {
+			record := f.db.EXPECT().RecordRunNotification("o/r", 12, store.RunEventForeignCommitCheck, mock.Anything).Run(func(_ string, _ int, _ string, payloadTyped store.WatcherEvent) {
 				payload := fixtureJSON(payloadTyped)
 				require.True(t, pyjson.Equal(fixtureJSON(fixtureAs[store.ForeignCommitObservation](want)), payload), pyjson.Repr(payload))
 			}).Return(true, nil).Once()
 			var blocked *pyjson.Object
 			if len(tc.foreign) > 0 {
-				reason := "PR #45 contains 2 non-merge commit(s) created before this run was claimed at 2026-11-15T09:00:00+00:00 (main1, main2). PR base is 'develop'; run parent_branch is 'develop'. The PR base may be wrong: change the PR base, or if these commits belong here, run `sushisoup resume --run " + fixtureRunID + "`."
+				reason := "PR #45 contains 2 non-merge commit(s) created before this run was claimed at 2026-11-15T09:00:00+00:00 (main1, main2). PR base is 'develop'; run parent_branch is 'develop'. The PR base may be wrong: change the PR base, or if these commits belong here, run `sushisoup resume o/r#12`."
 				blocked = f.blocked(reason, func(md *pyjson.Object) { require.Empty(t, md.Fields) })
 				f.db.ExpectedCalls[len(f.db.ExpectedCalls)-1].NotBefore(record)
 			}
@@ -113,17 +113,17 @@ func TestForeignCommitsRecordedCheck(t *testing.T) {
 				check.Set("confirmed_by_resume", tc.confirmed)
 			}
 			f.s.reality.BaseBranch = "main"
-			f.db.EXPECT().ForeignCommitCheck(fixtureRunID, 45, f.s.reality.HeadSHA, "main").Return(fixtureAs[store.ForeignCommitObservation](check), tc.resume, nil).Once()
+			f.db.EXPECT().ForeignCommitCheck("o/r", 12, 45, f.s.reality.HeadSHA, "main").Return(fixtureAs[store.ForeignCommitObservation](check), tc.resume, nil).Once()
 			if tc.resume != "" {
 				want := check.Copy()
 				want.Set("confirmed_by_resume", tc.resume)
-				f.db.EXPECT().RecordRunNotification(fixtureRunID, store.RunEventForeignCommitCheck, mock.Anything).Run(func(_ string, _ string, payloadTyped store.WatcherEvent) {
+				f.db.EXPECT().RecordRunNotification("o/r", 12, store.RunEventForeignCommitCheck, mock.Anything).Run(func(_ string, _ int, _ string, payloadTyped store.WatcherEvent) {
 					payload := fixtureJSON(payloadTyped)
 					require.True(t, pyjson.Equal(fixtureJSON(fixtureAs[store.ForeignCommitObservation](want)), payload), pyjson.Repr(payload))
 				}).Return(true, nil).Once()
 			}
 			if tc.stop {
-				f.blocked("PR #45 contains 2 non-merge commit(s) created before this run was claimed at 2026-11-15T09:00:00+00:00 (aaaaaaaaaaaa, b). PR base is 'main'; run parent_branch is 'develop'. The PR base may be wrong: change the PR base, or if these commits belong here, run `sushisoup resume --run "+fixtureRunID+"`.", nil)
+				f.blocked("PR #45 contains 2 non-merge commit(s) created before this run was claimed at 2026-11-15T09:00:00+00:00 (aaaaaaaaaaaa, b). PR base is 'main'; run parent_branch is 'develop'. The PR base may be wrong: change the PR base, or if these commits belong here, run `sushisoup resume o/r#12`.", nil)
 			}
 			_, stop, err := f.s.foreignCommits()
 			require.NoError(t, err)
@@ -191,8 +191,8 @@ func TestForeignCommitsBlockReadyPass(t *testing.T) {
 	fixtureSet(f.s.run, "parent_branch", "develop")
 	f.s.reality.BaseBranch = "develop"
 	check := pyjson.O("pr_number", 45, "base_branch", "develop", "parent_branch", "develop", "run_created_at", claimedAt, "foreign_commit_count", 100, "foreign_commit_shas", []any{"c1"})
-	f.db.EXPECT().ForeignCommitCheck(fixtureRunID, 45, f.s.reality.HeadSHA, "develop").Return(fixtureAs[store.ForeignCommitObservation](check), "", nil).Once()
-	blocked := endBlocked(f, foreignCommitsReason(fixtureAs[store.ForeignCommitObservation](check), fixtureRunID), nil)
+	f.db.EXPECT().ForeignCommitCheck("o/r", 12, 45, f.s.reality.HeadSHA, "develop").Return(fixtureAs[store.ForeignCommitObservation](check), "", nil).Once()
+	blocked := endBlocked(f, foreignCommitsReason(fixtureAs[store.ForeignCommitObservation](check), "o/r", 12), nil)
 	endRun(t, f, blocked)
 	require.Contains(t, blocked.Get("block_reason"), "contains 100 non-merge commit(s)")
 }

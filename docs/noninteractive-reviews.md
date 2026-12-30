@@ -182,17 +182,15 @@ replayed automatically.
 Typical commands:
 
 ```sh
-sushisoup engineer-result --run <run-uuid> \
+sushisoup engineer-result --repo owner/name --issue 66 \
   --step <assignment-uuid> --generation <generation-uuid> \
   --base-sha <assignment-base> --head-sha "$(git rev-parse HEAD)" \
   --result-kind candidate \
   --verification-evidence '{"commands":["mise -C app run test"],"outcomes":["passed"]}'
-sushisoup review-service status --run <run-uuid>
+sushisoup review-service status --repo owner/name --issue 66
 sushisoup review-service serve --config app/config/repositories.yml \
   --lock-file app/state/review-service.lock --once
 ```
-
-`--repo owner/name --issue 66` also works when the issue has exactly one run.
 
 Queued/running selection, completed selection awaiting dispatch, queued/running
 review, published-but-unconsumed review, and completed-but-unrouted review are

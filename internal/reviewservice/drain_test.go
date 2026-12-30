@@ -12,7 +12,7 @@ import (
 
 func TestSupervisedTransitionRetry(t *testing.T) {
 	aborted := &pgconn.PgError{Code: "57014"}
-	disposition := &store.ReviewExecution{RunID: fixtureRunID, State: "uncertain"}
+	disposition := &store.ReviewExecution{State: "uncertain"}
 	fields := store.ReviewTransition{Outcome: pointer("uncertain_writer")}
 	for _, tc := range []struct {
 		name          string

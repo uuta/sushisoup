@@ -26,7 +26,7 @@ func prRow(head, branch string) string {
 	return `{"number":7,"head":{"repo":{"full_name":"o/r"},"user":{"login":"o"},"ref":"` + branch + `","sha":"` + head + `"},"base":{"ref":"main","repo":{"full_name":"o/r"}}}`
 }
 func TestPMPR(t *testing.T) {
-	for _, name := range []string{"create", "closing-commit", "alternate-base", "existing", "ambiguous", "mismatch", "discovery-nonzero", "discovery-malformed", "discovery-object-empty", "discovery-object-keys", "discovery-null-repo", "remote-nonzero", "remote-changed", "local-head-missing", "local-head-changed", "wrong-remote", "two-push-urls", "remote-default", "configured-default", "parent-branch", "branch-dash", "branch-plus", "detached", "moved-head", "push-bad-stderr", "create-nonzero", "create-timeout", "create-missing", "create-bad-stdout", "create-unverified", "percent-branch", "existing-bool-number", "existing-string-number", "ls-remote-nonzero", "ls-remote-malformed", "ls-remote-empty", "push-timeout", "local-dirty", "discovery-short-circuit", "discovery-bad-stderr", "remote-bad-stderr", "writer-record-refused", "after-create-mismatch", "residual", "residual-replay", "residual-hidden", "residual-fence", "residual-preview-error", "residual-remote-moved", "residual-nonzero", "residual-timeout", "residual-bad-url", "residual-missing"} {
+	for _, name := range []string{"create", "alternate-base", "existing", "ambiguous", "mismatch", "discovery-nonzero", "discovery-malformed", "discovery-object-empty", "discovery-object-keys", "discovery-null-repo", "remote-nonzero", "remote-changed", "local-head-missing", "local-head-changed", "wrong-remote", "two-push-urls", "remote-default", "configured-default", "parent-branch", "branch-dash", "branch-plus", "detached", "moved-head", "push-bad-stderr", "create-nonzero", "create-timeout", "create-missing", "create-bad-stdout", "create-unverified", "percent-branch", "existing-bool-number", "existing-string-number", "ls-remote-nonzero", "ls-remote-malformed", "ls-remote-empty", "push-timeout", "local-dirty", "discovery-short-circuit", "discovery-bad-stderr", "remote-bad-stderr", "writer-record-refused", "after-create-mismatch", "residual", "residual-replay", "residual-hidden", "residual-fence", "residual-preview-error", "residual-remote-moved", "residual-nonzero", "residual-timeout", "residual-bad-url", "residual-missing"} {
 		t.Run("pm-pr-"+name, func(t *testing.T) {
 			git, err := exec.LookPath("git")
 			require.NoError(t, err)
@@ -46,13 +46,6 @@ func TestPMPR(t *testing.T) {
 			setupGit(wt, "push", "--quiet", "origin", "main")
 			setupGit(wt, "remote", "set-url", "--push", "origin", "https://github.com/o/r.git")
 			setupGit(wt, "checkout", "--quiet", "-b", "feat/1")
-			if name == "alternate-base" {
-				setupGit(wt, "commit", "--allow-empty", "-m", "References #1", "-m", "Fixes other/repo#1")
-			}
-			if name == "closing-commit" {
-				setupGit(wt, "commit", "--allow-empty", "-m", "First change", "-m", "Fixes: O/R#1")
-				setupGit(wt, "commit", "--allow-empty", "-m", "Follow-up without a closing reference")
-			}
 			head := setupGit(wt, "rev-parse", "HEAD")
 			branch := "feat/1"
 			if name == "percent-branch" {
@@ -82,12 +75,7 @@ func TestPMPR(t *testing.T) {
 				body += "\n\n" + "```go\nexample()"
 			}
 			result := pyjson.O("action", "open_pr", "title", "Fixture PR 日本語", "body", body)
-			findingTitle := "Residual defect"
-			title := "Fixture PR 日本語"
 			if name == "residual" {
-				findingTitle += " (Closes #1)"
-				result.Set("title", title+" (Fixes #1)")
-				title += " (References #1)"
 				const before = "![Before](https://example.test/before.png?key=desktop)"
 				const after = "![After](https://example.test/after.png?key=mobile)"
 				const criterion = "Confirm the rollout in production."
@@ -198,8 +186,6 @@ func TestPMPR(t *testing.T) {
 				require.NoError(t, os.WriteFile(filepath.Join(wt, "content"), []byte("changed\n"), 0600))
 				refuse("pr_local_head_verification_failed", 1)
 				ghCount = 0
-			case "closing-commit":
-				refuse("pr_closing_issue_reference", 9)
 			case "existing", "existing-bool-number", "existing-string-number":
 				discovery = verified
 				writer = false
@@ -308,11 +294,10 @@ func TestPMPR(t *testing.T) {
 				code = "pr_coordinates_mismatch"
 				uncertain = true
 			}
-			body = strings.ReplaceAll(body, "Closes #1", "References #1") + "\n\nRelated issue: o/r#1"
 			var renderedPR, preview *gh.Result
 			var filedCall *mock.Call
 			if residual {
-				section := "Residual review findings filed for pre-release triage:\n- #44: " + strings.ReplaceAll(findingTitle, "Closes #1", "References #1")
+				section := "Residual review findings filed for pre-release triage:\n- #44: Residual defect"
 				body += "\n\n" + section
 				success := name == "residual" || name == "residual-replay"
 				rendered := `<p>Closing #1</p><ul><li><a href="https://github.com/o/r/issues/44">#44</a>: Residual defect</li></ul>`
@@ -364,7 +349,7 @@ Outcome: passed
 						require.NoError(t, os.Remove(filepath.Join(root, "gh")))
 					}
 				}
-				finding := &store.ResidualIssue{Title: findingTitle, Location: "file.go:3", Severity: "high",
+				finding := &store.ResidualIssue{Title: "Residual defect", Location: "file.go:3", Severity: "high",
 					Description: "concrete defect", Evidence: "observed failure", Contract: "required behavior"}
 				address := "https://github.com/o/r/issues/44"
 				filed := *finding
@@ -451,16 +436,16 @@ Outcome: passed
 			}
 			db.EXPECT().PMExpire().Return(nil).Once()
 			db.EXPECT().PMRuns().Return(fixtureRows[store.PMRun](t, []*pyjson.Object{run}), nil).Once()
-			db.EXPECT().ReadPMRun(fixtureRunID).Return(fixtureRow[store.PMRun](t, run), nil).Times(2)
-			db.EXPECT().CommandCurrentResult(fixtureRunID).Return(nil, nil).Once()
-			db.EXPECT().PMFailures(fixtureRunID).Return(nil, nil).Once()
+			db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, run), nil).Times(2)
+			db.EXPECT().CommandCurrentResult("o/r", 1).Return(nil, nil).Once()
+			db.EXPECT().PMFailures("o/r", 1).Return(nil, nil).Once()
 			if name == "residual-replay" {
 				job.Set("effect_state", "applying")
 				db.EXPECT().PMRecoverResidualPR(mock.Anything, mock.Anything).Return(nil, nil).Once()
 			} else {
 				db.EXPECT().PMBeginEffect(passID).Return(fixtureRow[store.PMStep](t, job), nil).Once()
 			}
-			db.EXPECT().PMEffects(fixtureRunID).Return(fixtureRows[store.PMStep](t, []*pyjson.Object{job}), nil).Once()
+			db.EXPECT().PMEffects("o/r", 1).Return(fixtureRows[store.PMStep](t, []*pyjson.Object{job}), nil).Once()
 			if code == "" {
 				db.EXPECT().PMFinishPR(passID, number).Return(nil).Once()
 				var reserved *pyjson.Object
@@ -469,7 +454,7 @@ Outcome: passed
 					reserved = pyjson.O("submission_id", "s", "observation", pyjson.O("summary", "Merge parsers", "location", "a.go", "concern", "copies", "benefit", "one owner"))
 					g.EXPECT().Run(mock.MatchedBy(func(args []string) bool { return len(args) > 1 && args[0] == "issue" && args[1] == "create" })).Return(gh.Result{Code: 1, Err: "label not found"}).Once()
 				}
-				db.EXPECT().ReserveObservation(fixtureRunID, text(object(run.Get("metadata")), "orchestration_generation")).Return(fixtureRow[store.ReservedObservation](t, reserved), nil).Once()
+				db.EXPECT().ReserveObservation("o/r", 1, text(object(run.Get("metadata")), "orchestration_generation")).Return(fixtureRow[store.ReservedObservation](t, reserved), nil).Once()
 				db.EXPECT().PMClaim("").Return(nil, nil).Once()
 			} else {
 				persisted := code
@@ -488,24 +473,14 @@ Outcome: passed
 			require.NoError(t, err)
 			require.Less(t, time.Since(started), 10*time.Second, "short timers must not wait for production deadlines")
 			var expected [][]string
-			check := []string{"git", "-C", wt, "log", "-z", "--format=%H%x00%B", head, "^refs/remotes/origin/main", "--"}
-			for i, args := range gitArgs[:gitCount] {
-				if args[0] == "push" {
-					expected = append(expected, check)
-				}
-				if i == 2 && strings.HasPrefix(name, "existing") {
-					expected = append(expected, []string{"git", "-C", wt, "ls-remote", "--symref", "--", "origin", "HEAD"}, check)
-				}
+			for _, args := range gitArgs[:gitCount] {
 				expected = append(expected, append([]string{"git", "-C", wt}, args...))
-			}
-			if name == "closing-commit" {
-				expected = append(expected, check)
 			}
 			require.Equal(t, expected, prCalls(t, root))
 			writerArgs, readErr := os.ReadFile(filepath.Join(root, "writer-args"))
 			if writer {
 				require.NoError(t, readErr)
-				require.Equal(t, []string{"pr", "create", "--repo", writerRepo, "--base", base, "--head", "o:" + branch, "--title", title, "--body", body}, strings.Split(strings.TrimSuffix(string(writerArgs), "\x00"), "\x00"))
+				require.Equal(t, []string{"pr", "create", "--repo", writerRepo, "--base", base, "--head", "o:" + branch, "--title", "Fixture PR 日本語", "--body", body}, strings.Split(strings.TrimSuffix(string(writerArgs), "\x00"), "\x00"))
 			} else {
 				require.True(t, os.IsNotExist(readErr), "unexpected PR writer")
 			}
@@ -516,7 +491,7 @@ Outcome: passed
 				} else {
 					require.NoError(t, err)
 					args := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
-					require.Equal(t, []string{"issue", "create", "--repo", writerRepo, "--label", "release-blocker", "--title", findingTitle, "--body"}, args[:9])
+					require.Equal(t, []string{"issue", "create", "--repo", writerRepo, "--label", "release-blocker", "--title", "Residual defect", "--body"}, args[:9])
 					for _, phrase := range []string{"Parent issue #1", head, "Residual defect", "file.go:3", "high", "concrete defect",
 						"observed failure", "required behavior", "base-rewrite + fix bound", "`status:ready` omitted"} {
 						require.Contains(t, args[9], phrase)
@@ -580,7 +555,7 @@ func TestWorkerRevalidatesResidualPRProof(t *testing.T) {
 			}
 			if scenario == "current" {
 				db.EXPECT().PMFinishPR(job.ID, 7).Return(nil).Once()
-				db.EXPECT().ReserveObservation(fixtureRunID, run.Metadata.Generation).Return(nil, nil).Once()
+				db.EXPECT().ReserveObservation(run.Repository, run.Issue, run.Metadata.Generation).Return(nil, nil).Once()
 			}
 			w := worker{db: db, d: Dependencies{Git: git, GH: github}}
 			applied, err := w.apply(cfg, run, job)
@@ -607,10 +582,4 @@ func TestPMPRMissingIdentity(t *testing.T) {
 			require.True(t, os.IsNotExist(err))
 		})
 	}
-}
-
-func TestNonClosingPRReferences(t *testing.T) {
-	body := "Fixes o/r#1\nCloses: https://github.com/o/r/issues/1\nResolves [#1](https://github.com/o/r/issues/1)\nFixes a bug in the launch path."
-	require.Equal(t, "References o/r#1\nReferences https://github.com/o/r/issues/1\nReferences [#1](https://github.com/o/r/issues/1)\nFixes a bug in the launch path.",
-		pmprotocol.NonClosingReferences(body))
 }

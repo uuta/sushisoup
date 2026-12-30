@@ -26,7 +26,7 @@ func TestLiveNotificationDecodeFailure(t *testing.T) {
 			row := run.Copy()
 			var buf bytes.Buffer
 			slackObserved := false
-			n := &LiveNotifier{Store: closeIssueStore(t), Notifications: runnotify.Notifier{Err: &buf, Get: func(key string) string {
+			n := &LiveNotifier{Notifications: runnotify.Notifier{Err: &buf, Get: func(key string) string {
 				require.Equal(t, "SUSHISOUP_SLACK_WEBHOOK_URL", key)
 				slackObserved = true
 				return ""
@@ -35,12 +35,12 @@ func TestLiveNotificationDecodeFailure(t *testing.T) {
 			what := "done GitHub cleanup raised"
 			if kind == "comment" {
 				row.Set("status", "blocked")
-				db.EXPECT().MarkBlocked(fixtureRunID, "why", mock.Anything, []string{"pr_watching"}).Return(fixtureAs[store.WatcherRun](row), nil).Once()
+				db.EXPECT().MarkBlocked("o/r", 12, "why", mock.Anything, []string{"pr_watching"}).Return(fixtureAs[store.WatcherRun](row), nil).Once()
 				what = "blocked GitHub notification raised"
 			} else {
 				row.Set("status", "done")
 				r.Merged = true
-				db.EXPECT().MarkDone(fixtureRunID, mock.Anything, []string{"pr_watching"}).Return(fixtureAs[store.WatcherRun](row), nil).Once()
+				db.EXPECT().MarkDone("o/r", 12, mock.Anything, []string{"pr_watching"}).Return(fixtureAs[store.WatcherRun](row), nil).Once()
 			}
 			s := newReconcileState(fixtureAs[store.WatcherRun](run), r, db, nil, n, &buf)
 			var got any
@@ -102,11 +102,11 @@ func TestLiveDone(t *testing.T) {
 		{name: "closed", view: `{"state":"CLOSED","labels":[{"name":"status:in-progress"}]}`, closed: true, ok: true},
 		{name: "lowercase_closed", view: `{"state":"closed"}`, closed: true, ok: true},
 		{name: "unknown", view: `{"state":"UNRECOGNIZED"}`, ok: true},
-		{name: "read_failed", code: "1", ok: true, warn: "WARN: done cleanup could not read o/r#12: failure\n      Attempting to close the issue anyway.\n"},
+		{name: "read_failed", code: "1", ok: true, warn: "WARN: done cleanup could not read o/r#12: failure\n      Attempting label removal and close anyway.\n"},
 		{name: "malformed", view: `oops`, ok: true, warn: "WARN: done cleanup got unparseable issue JSON for o/r#12: "},
 		{name: "null", view: `null`, ok: true, warn: "WARN: done cleanup got NoneType instead of an issue object for o/r#12\n"},
 		{name: "array", view: `[]`, ok: true, warn: "WARN: done cleanup got list instead of an issue object for o/r#12\n"},
-		{name: "close_failed", view: `{}`, writeCode: "1", warn: "WARN: done issue close failed for o/r#12: failure\n"},
+		{name: "close_failed", view: `{}`, writeCode: "1", warn: "WARN: done issue close failed for o/r#12: failure\n      Apply it manually: gh issue close 12 --repo o/r\n"},
 		{name: "bad_view_bytes", bad: "view", err: true},
 		{name: "bad_close_bytes", view: `{}`, bad: "close", err: true},
 	} {
@@ -122,7 +122,7 @@ func TestLiveDone(t *testing.T) {
 			t.Setenv("TEST_GH_BAD", tc.bad)
 			t.Setenv("TEST_GH_STDERR", " failure\n")
 			var buf bytes.Buffer
-			n := &LiveNotifier{Store: closeIssueStore(t), Notifications: runnotify.Notifier{Err: &buf}}
+			n := &LiveNotifier{Notifications: runnotify.Notifier{Err: &buf}}
 			ok, e := n.Done(fixtureAs[store.WatcherRun](reconcileRun()))
 			require.Equal(t, tc.ok, ok)
 			if tc.err {
@@ -159,7 +159,7 @@ func TestLiveComment(t *testing.T) {
 			row := reconcileRun()
 			row.Set("block_reason", "durable reason")
 			var buf bytes.Buffer
-			n := &LiveNotifier{Store: closeIssueStore(t), Notifications: runnotify.Notifier{Err: &buf}}
+			n := &LiveNotifier{Notifications: runnotify.Notifier{Err: &buf}}
 			e := n.Comment(fixtureAs[store.WatcherRun](row), "caller reason")
 			require.Equal(t, "durable reason", row.Get("block_reason"))
 			if outcome == "bad_bytes" {
@@ -172,7 +172,7 @@ func TestLiveComment(t *testing.T) {
 			} else {
 				require.Empty(t, buf.String())
 			}
-			require.Equal(t, [][]string{{"issue", "comment", "12", "--repo", "o/r", "--body", runnotify.BlockedCommentBody("caller reason", fixtureRunID)}}, notifierArgv(t, log))
+			require.Equal(t, [][]string{{"issue", "comment", "12", "--repo", "o/r", "--body", runnotify.BlockedCommentBody("caller reason", "o/r", 12)}}, notifierArgv(t, log))
 		})
 	}
 }
@@ -202,11 +202,4 @@ func TestLiveContractResetComment(t *testing.T) {
 			require.Equal(t, [][]string{{"issue", "comment", "12", "--repo", "o/r", "--body", "Reset PR review repair allowance after Issue body edit."}}, notifierArgv(t, log))
 		})
 	}
-}
-
-func closeIssueStore(t *testing.T) *MockStore {
-	db := NewMockStore(t)
-	db.EXPECT().CloseMergedIssue(mock.Anything, mock.Anything).
-		RunAndReturn(func(_ *store.WatcherRun, closeIssue func() (bool, error)) (bool, error) { return closeIssue() }).Maybe()
-	return db
 }

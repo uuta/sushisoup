@@ -32,23 +32,22 @@ import (
 )
 
 type Store interface {
-	ResolveRun(context.Context, string, string, int) (store.LauncherRun, error)
 	RecordModelCallUsage(store.ModelCallUsage) error
-	ReviewRunSnapshot(string) (*store.ReviewRunSnapshot, error)
+	ReviewRunSnapshot(string, int) (*store.ReviewRunSnapshot, error)
 	ReviewActive() ([]*store.ReviewRunSnapshot, error)
-	ReviewCurrent(string) (*store.ReviewExecution, error)
+	ReviewCurrent(string, int) (*store.ReviewExecution, error)
 	ReviewSelected(string, *string) (*store.ReviewSelection, error)
 	ReviewAdvisoryLock() (bool, error)
 	ReviewRecover(string) error
-	ReviewLockedRun(string, func(PublishTx, *store.ReviewRunSnapshot) error) error
-	ReviewClaim(string, string) (*store.ReviewExecution, error)
+	ReviewLockedRun(string, int, func(PublishTx, *store.ReviewRunSnapshot) error) error
+	ReviewClaim(string, int, string) (*store.ReviewExecution, error)
 	ReviewQueueExpired(string) error
 	ReviewTransition(string, string, string, string, store.ReviewTransition) (*store.ReviewExecution, error)
 	ReviewEvent(string, string, string) error
 	ReviewCallEvent(string, string, string, store.ReviewCall) error
-	ReviewRetry(string, string, string, string, string, string) (*store.ReviewExecution, string, error)
-	ReviewBlockFailed(string) (string, error)
-	ReviewContinue(string) error
+	ReviewRetry(string, int, string, string, string, string, string) (*store.ReviewExecution, string, error)
+	ReviewBlockFailed(string, int) (string, error)
+	ReviewContinue(string, int) error
 	Close()
 }
 type Dependencies struct {
@@ -136,7 +135,7 @@ func Run(args []string, dir string, d Dependencies, out, errout io.Writer) (code
 	}
 	f := flag.NewFlagSet("review-service "+command, flag.ContinueOnError)
 	f.SetOutput(errout)
-	path, lock, repo, runID := "", "", "", ""
+	path, lock, repo := "", "", ""
 	issue := 0
 	once := false
 	if command == "serve" {
@@ -144,7 +143,6 @@ func Run(args []string, dir string, d Dependencies, out, errout io.Writer) (code
 		f.StringVar(&lock, "lock-file", "", "")
 		f.BoolVar(&once, "once", false, "")
 	} else {
-		f.StringVar(&runID, "run", "", "run UUID")
 		f.StringVar(&repo, "repo", "", "")
 		f.Func("issue", "", func(value string) error { var err error; issue, err = launcher.ParseIssueNumber(value); return err })
 	}
@@ -156,7 +154,7 @@ func Run(args []string, dir string, d Dependencies, out, errout io.Writer) (code
 	}
 	present := map[string]bool{}
 	f.Visit(func(v *flag.Flag) { present[v.Name] = true })
-	if len(f.Args()) > 0 || command == "status" && !present["run"] && (!present["repo"] || !present["issue"]) {
+	if len(f.Args()) > 0 || command == "status" && (!present["repo"] || !present["issue"]) {
 		fmt.Fprintln(errout, "required flags are missing or extra arguments were supplied")
 		return 2
 	}
@@ -210,18 +208,14 @@ func Run(args []string, dir string, d Dependencies, out, errout io.Writer) (code
 	w := &worker{db: db, identity: id, tipsCheckout: tipsCheckout, serviceCwd: serviceCwd, d: d, errout: errout}
 	fail := func(err error) int { fmt.Fprintf(errout, "ERROR: %s: %s\n", errorCode(err), err); return 2 }
 	if command == "status" {
-		selected, err := db.ResolveRun(context.Background(), runID, repo, issue)
-		if err != nil {
-			return fail(err)
-		}
-		run, err := db.ReviewRunSnapshot(selected.ID)
+		run, err := db.ReviewRunSnapshot(repo, issue)
 		if err != nil {
 			return fail(err)
 		}
 		backend := run.Metadata.StatusBackend()
 		var execution any
 		if backend == "noninteractive" {
-			current, err := db.ReviewCurrent(selected.ID)
+			current, err := db.ReviewCurrent(repo, issue)
 			if err != nil {
 				return fail(err)
 			}
@@ -412,7 +406,7 @@ func (w *worker) once(repos []config.Repository, owner string) error {
 			continue
 		}
 		issue := run.Issue
-		job, err := w.db.ReviewCurrent(run.RunID)
+		job, err := w.db.ReviewCurrent(repo, issue)
 		if err != nil {
 			return err
 		}
@@ -445,7 +439,7 @@ func (w *worker) once(repos []config.Repository, owner string) error {
 			if !deadline.After(time.Now()) {
 				err = w.db.ReviewQueueExpired(job.ExecutionID)
 			} else {
-				claimed, err = w.db.ReviewClaim(run.RunID, owner)
+				claimed, err = w.db.ReviewClaim(repo, issue, owner)
 			}
 			if err != nil {
 				return err
@@ -462,20 +456,24 @@ func (w *worker) once(repos []config.Repository, owner string) error {
 		if w.stopping() {
 			return nil
 		}
-		reason, err := w.db.ReviewBlockFailed(run.RunID)
+		reason, err := w.db.ReviewBlockFailed(repo, issue)
 		if err != nil {
 			return err
 		}
 		if reason != "" {
-			r := w.d.GH.Run([]string{"issue", "comment", strconv.Itoa(issue), "--repo", repo, "--body", runnotify.BlockedCommentBody(reason, run.RunID)})
+			r := w.d.GH.Run([]string{"issue", "comment", strconv.Itoa(issue), "--repo", repo, "--body", BlockedCommentBody(reason, repo, issue)})
 			if r.Code != 0 {
 				fmt.Fprintf(w.errout, "WARN: blocked comment failed for %s#%d: %s\n", repo, issue, pytext.Strip(r.Err))
 			}
-		} else if err = w.db.ReviewContinue(run.RunID); err != nil {
+		} else if err = w.db.ReviewContinue(repo, issue); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func BlockedCommentBody(reason, repo string, issue int) string {
+	return runnotify.BlockedCommentBody(reason, repo, issue)
 }
 
 type ExecutableIdentity struct {

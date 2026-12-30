@@ -46,7 +46,7 @@ func TestReviewPublication(t *testing.T) {
 			}
 			candidates := []any{pyjson.O("candidate_id", candidate, "finding", finding)}
 			sentinel := errors.New("rollback publication")
-			err = s.ReviewLockedSnapshot(testRunID(s, "o/r", 1), func(tx *ReviewTx, run *ReviewRunSnapshot) error {
+			err = s.ReviewLockedSnapshot("o/r", 1, func(tx *ReviewTx, run *ReviewRunSnapshot) error {
 				job, err := tx.ExecutionForUpdate(selectionExecution)
 				require.NoError(t, err)
 				require.Equal(t, "publishing", job.State)

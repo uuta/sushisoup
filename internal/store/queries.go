@@ -1,12 +1,16 @@
 package store
 
 // getSQL ports AgentRunsClient.get_run; only bind syntax and selected columns differ.
-const getColumns = `SELECT repository_full_name, github_issue_number, status, runner_id, machine_id, pr_number, metadata, run_id::text FROM agent_runs`
-const getSQL = getColumns + " WHERE run_id = @run_id"
+const getSQL = `
+            SELECT repository_full_name, github_issue_number, status, runner_id, machine_id, pr_number, metadata
+            FROM agent_runs
+            WHERE repository_full_name = @repository_full_name
+              AND github_issue_number = @github_issue_number
+        `
 
 // listSQL ports AgentRunsClient.list_issue_label_repair_runs; only bind syntax and selected columns differ.
 const listSQL = `
-            SELECT repository_full_name, github_issue_number, status, runner_id, machine_id, pr_number, metadata, run_id::text
+            SELECT repository_full_name, github_issue_number, status, runner_id, machine_id, pr_number, metadata
             FROM agent_runs
             WHERE TRUE
               AND repository_full_name = ANY(@repository_full_names)
@@ -102,13 +106,14 @@ const reconciledSQL = `
               ),
               true
             )
-            WHERE run_id = @run_id
+            WHERE repository_full_name = @repository_full_name
+              AND github_issue_number = @github_issue_number
               AND (@expected_status::text IS NULL OR (
                 status = @expected_status
                 AND metadata->>'orchestration_generation'
                     IS NOT DISTINCT FROM @expected_generation::text
               ))
-            RETURNING repository_full_name, github_issue_number, status, runner_id, machine_id, pr_number, metadata, run_id::text
+            RETURNING repository_full_name, github_issue_number, status, runner_id, machine_id, pr_number, metadata
         `
 
 // attemptedSQL ports AgentRunsClient.mark_issue_label_projection_attempted; only bind syntax and selected columns differ.
@@ -130,6 +135,7 @@ const attemptedSQL = `
               ),
               true
             )
-            WHERE run_id = @run_id
-            RETURNING repository_full_name, github_issue_number, status, runner_id, machine_id, pr_number, metadata, run_id::text
+            WHERE repository_full_name = @repository_full_name
+              AND github_issue_number = @github_issue_number
+            RETURNING repository_full_name, github_issue_number, status, runner_id, machine_id, pr_number, metadata
         `

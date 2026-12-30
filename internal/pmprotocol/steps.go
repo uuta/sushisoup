@@ -4,10 +4,8 @@ package pmprotocol
 import (
 	"embed"
 	"fmt"
-	"regexp"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/uuta/sushisoup/internal/pyjson"
@@ -146,29 +144,6 @@ type ResidualIssueLink struct {
 	Title  string
 }
 
-var closingReference = regexp.MustCompile(`(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[[:space:]]*:?[[:space:]]*(\[?(?:[a-z0-9_.-]+/[a-z0-9_.-]+)?#[0-9]+|<?https://github\.com/[a-z0-9_.-]+/[a-z0-9_.-]+/issues/[0-9]+)`)
-
-func NonClosingReferences(text string) string {
-	return closingReference.ReplaceAllString(text, "References ${1}")
-}
-
-func ClosesIssue(text, repository string, issue int) bool {
-	for _, match := range closingReference.FindAllStringSubmatch(text, -1) {
-		ref := strings.TrimLeft(match[1], "[<")
-		repo, number, ok := strings.Cut(ref, "#")
-		if !ok {
-			ref = strings.ToLower(ref[len("https://github.com/"):])
-			i := strings.LastIndex(ref, "/issues/")
-			repo, number = ref[:i], ref[i+len("/issues/"):]
-		}
-		n, err := strconv.Atoi(number)
-		if err == nil && n == issue && (repo == "" || strings.EqualFold(repo, repository)) {
-			return true
-		}
-	}
-	return false
-}
-
 func ResidualIssueSection(links []ResidualIssueLink) string {
 	if len(links) == 0 {
 		return ""
@@ -176,7 +151,7 @@ func ResidualIssueSection(links []ResidualIssueLink) string {
 	var section strings.Builder
 	section.WriteString("Residual review findings filed for pre-release triage:")
 	for _, link := range links {
-		title := NonClosingReferences(strings.Join(strings.Fields(link.Title), " "))
+		title := strings.Join(strings.Fields(link.Title), " ")
 		fmt.Fprintf(&section, "\n- #%d: %s", link.Number, title)
 	}
 	return section.String()

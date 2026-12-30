@@ -20,8 +20,8 @@ func reviewRow(id int64, verdict, status string) *pyjson.Object {
 func reviewFixture(t *testing.T, before, after []*pyjson.Object) *ciTest {
 	f := newCITest(t)
 	f.s.reality.RequiredChecks = nil
-	f.db.EXPECT().ListReviewComments(fixtureRunID).Return(fixtureRows[store.ReviewComment](before), nil).Once()
-	f.db.EXPECT().ListReviewComments(fixtureRunID).Return(fixtureRows[store.ReviewComment](after), nil).Once()
+	f.db.EXPECT().ListReviewComments("o/r", 12).Return(fixtureRows[store.ReviewComment](before), nil).Once()
+	f.db.EXPECT().ListReviewComments("o/r", 12).Return(fixtureRows[store.ReviewComment](after), nil).Once()
 	return f
 }
 func reviewPass(t *testing.T, f *ciTest, stop bool) {
@@ -63,7 +63,7 @@ func TestReviewRefresh(t *testing.T) {
 			} else if !tc.resolved {
 				f.s.commentValidator = nil
 			}
-			f.db.EXPECT().UpsertReviewComment(fixtureRunID, mock.Anything).Run(func(_ string, v store.ReviewCommentFields) {
+			f.db.EXPECT().UpsertReviewComment("o/r", 12, mock.Anything).Run(func(_ string, _ int, v store.ReviewCommentFields) {
 				require.Equal(t, store.ReviewCommentFields{GithubCommentID: big.NewInt(777), BodyHash: firstRunes(c.BodyHash(), 12), PRNumber: 45, Source: "inline_review", WatcherVerdict: tc.want, OriginalBody: &c.Body, OriginalPath: pointer("a.go"), OriginalLine: pointer(7), OriginalCommitSHA: pointer("sha"), OriginalCreatedAt: &c.CreatedAt}, v)
 			}).Return(fixtureAs[store.ReviewComment](row), nil).Once()
 			reviewPass(t, f, false)
@@ -113,7 +113,7 @@ func TestReviewThreadHold(t *testing.T) {
 			case "no_inline":
 				hold = false
 			}
-			f.db.EXPECT().ListReviewComments(fixtureRunID).Return(fixtureRows[store.ReviewComment](rows), nil).Twice()
+			f.db.EXPECT().ListReviewComments("o/r", 12).Return(fixtureRows[store.ReviewComment](rows), nil).Twice()
 			f.s.commentValidator = NewMockCommentValidator(t)
 			if hold {
 				f.transition("pr_watching", func(md *pyjson.Object) {
@@ -214,7 +214,7 @@ func TestAwaitingResolvedRefresh(t *testing.T) {
 	f.s.commentValidator = NewMockCommentValidator(t)
 	f.s.reality.ReviewComments = []ReviewComment{c, reply}
 	f.s.reality.ReviewThreads = []ReviewThread{{CommentIDs: []*big.Int{big.NewInt(777), big.NewInt(778)}, IsResolved: true}}
-	f.db.EXPECT().UpsertReviewComment(fixtureRunID, mock.MatchedBy(func(v store.ReviewCommentFields) bool {
+	f.db.EXPECT().UpsertReviewComment("o/r", 12, mock.MatchedBy(func(v store.ReviewCommentFields) bool {
 		return pyjson.Equal(v.GithubCommentID, big.NewInt(778)) && v.WatcherVerdict == "invalid"
 	})).Return(fixtureAs[store.ReviewComment](replyRow), nil).Once()
 	reviewPass(t, f, false) // falls through: Part 13 awaiting durable decision hold.
@@ -310,14 +310,14 @@ func TestPMReplyRefresh(t *testing.T) {
 				parent.Set("resolution_status", "unresolved")
 				verdict = "needs_pm_validation"
 			}
-			f.db.EXPECT().ListReviewComments(fixtureRunID).Return(fixtureRows[store.ReviewComment]([]*pyjson.Object{parent}), nil).Twice()
+			f.db.EXPECT().ListReviewComments("o/r", 12).Return(fixtureRows[store.ReviewComment]([]*pyjson.Object{parent}), nil).Twice()
 			f.s.reality.ReviewComments = []ReviewComment{reply}
 			v := NewMockCommentValidator(t)
 			f.s.commentValidator = v
 			if verdict != "invalid" {
 				v.EXPECT().ValidateComment(reply).Return(verdict, nil).Once()
 			}
-			f.db.EXPECT().UpsertReviewComment(fixtureRunID, mock.MatchedBy(func(v store.ReviewCommentFields) bool { return v.WatcherVerdict == verdict })).Return(fixtureAs[store.ReviewComment](pyjson.O()), nil).Once()
+			f.db.EXPECT().UpsertReviewComment("o/r", 12, mock.MatchedBy(func(v store.ReviewCommentFields) bool { return v.WatcherVerdict == verdict })).Return(fixtureAs[store.ReviewComment](pyjson.O()), nil).Once()
 			_, stop, e := f.s.reviewRefresh()
 			require.NoError(t, e)
 			require.False(t, stop)
@@ -347,7 +347,7 @@ func TestEscalatedThreadOutageSlackOnly(t *testing.T) {
 			} else {
 				rows = append(rows, reviewRow(778, "valid_must_fix", "unresolved"))
 			}
-			f.db.EXPECT().ListReviewComments(fixtureRunID).Return(fixtureRows[store.ReviewComment](rows), nil).Twice()
+			f.db.EXPECT().ListReviewComments("o/r", 12).Return(fixtureRows[store.ReviewComment](rows), nil).Twice()
 			reason := "PR review comments need user judgment before automated handling: key-777: Choose compatibility policy?" + " Reply in the review thread. If automatic answer detection is unavailable (for example, a historical question without a recorded reply ID), resolve the thread after replying, then resume the run."
 			if mode == "question_whitespace" {
 				reason = "PR review comments need user judgment before automated handling: key-777: " + " Reply in the review thread. If automatic answer detection is unavailable (for example, a historical question without a recorded reply ID), resolve the thread after replying, then resume the run."
@@ -357,10 +357,10 @@ func TestEscalatedThreadOutageSlackOnly(t *testing.T) {
 			}
 			updated := fixtureJSON(f.s.current).Copy()
 			updated.Set("status", "blocked")
-			write := f.db.EXPECT().MarkBlocked(fixtureRunID, reason, mock.Anything, []string{"pr_watching"}).Once()
+			write := f.db.EXPECT().MarkBlocked("o/r", 12, reason, mock.Anything, []string{"pr_watching"}).Once()
 			if mode == "stale" {
 				write.Return(nil, runtimeError("stale"))
-				f.db.EXPECT().WatcherRun(fixtureRunID).Return(fixtureAs[store.WatcherRun](updated), nil).Once()
+				f.db.EXPECT().WatcherRun("o/r", 12).Return(fixtureAs[store.WatcherRun](updated), nil).Once()
 			} else {
 				write.Return(fixtureAs[store.WatcherRun](updated), nil)
 				f.n.EXPECT().Blocked(fixtureMatch[*store.WatcherRun](updated), true).Return(nil).Once().NotBefore(write)
@@ -463,7 +463,7 @@ func TestReviewRefreshNullsAndPRFilter(t *testing.T) {
 	f := reviewFixture(t, []*pyjson.Object{pyjson.O("pr_number", 46)}, []*pyjson.Object{pyjson.O("pr_number", 46)})
 	c := ReviewComment{CommentID: "comment:1", Source: "comment"}
 	f.s.reality.ReviewComments = []ReviewComment{c}
-	f.db.EXPECT().UpsertReviewComment(fixtureRunID, mock.Anything).Run(func(_ string, v store.ReviewCommentFields) {
+	f.db.EXPECT().UpsertReviewComment("o/r", 12, mock.Anything).Run(func(_ string, _ int, v store.ReviewCommentFields) {
 		require.Nil(t, v.OriginalBody)
 		require.Nil(t, v.OriginalCommitSHA)
 		require.Nil(t, v.OriginalCreatedAt)

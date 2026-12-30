@@ -56,7 +56,7 @@ func TestSelectionObservesEngineerSession(t *testing.T) {
 					}
 					gateway.EXPECT().ObserveBoundSession(*fixtureRow[herdr.SessionIdentity](t, identity)).Return(session, err).Once()
 				}
-				db.EXPECT().PMFinishSelection(fixtureRunID, fixtureRow[store.PMStep](t, job), mock.MatchedBy(func(o *store.EngineerSessionObservation) bool {
+				db.EXPECT().PMFinishSelection("o/r", 1, fixtureRow[store.PMStep](t, job), mock.MatchedBy(func(o *store.EngineerSessionObservation) bool {
 					if outcome != "observed" {
 						return o == nil
 					}

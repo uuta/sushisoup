@@ -149,29 +149,29 @@ func TestPMPass(t *testing.T) {
 				lookup := db.EXPECT().PMRunID("run").Return(fixtureRow[store.PMRun](t, run), nil).Once().NotBefore(claim)
 				db.EXPECT().PMFail(passID, "owner", "generation", "run_not_configured", false).Return(nil).Once().NotBefore(lookup)
 			default:
-				read := db.EXPECT().ReadPMRun(fixtureRunID).Return(fixtureRow[store.PMRun](t, run), nil).Once().NotBefore(second)
+				read := db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, run), nil).Once().NotBefore(second)
 				if name == "pm-pass-stop-before-run" {
 					// The signal arrives while the first run finishes an effect;
 					// the next run must remain untouched.
 					run2 := passRun()
 					run2.Set("github_issue_number", 2)
 					second.Return(fixtureRows[store.PMRun](t, []*pyjson.Object{run, run2}), nil)
-					read2 := db.EXPECT().ReadPMRun(fixtureRunID).Return(fixtureRow[store.PMRun](t, run2), nil).Once().NotBefore(read)
-					failures := db.EXPECT().PMFailures(fixtureRunID).Return(nil, nil).Once().NotBefore(read2)
+					read2 := db.EXPECT().ReadPMRun("o/r", 2).Return(fixtureRow[store.PMRun](t, run2), nil).Once().NotBefore(read)
+					failures := db.EXPECT().PMFailures("o/r", 1).Return(nil, nil).Once().NotBefore(read2)
 					effect := passJob("planning", "pending")
-					effects := db.EXPECT().PMEffects(fixtureRunID).Return(fixtureRows[store.PMStep](t, []*pyjson.Object{effect}), nil).Once().NotBefore(failures)
-					latest := db.EXPECT().ReadPMRun(fixtureRunID).Return(fixtureRow[store.PMRun](t, run), nil).Once().NotBefore(effects)
+					effects := db.EXPECT().PMEffects("o/r", 1).Return(fixtureRows[store.PMStep](t, []*pyjson.Object{effect}), nil).Once().NotBefore(failures)
+					latest := db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, run), nil).Once().NotBefore(effects)
 					begin := db.EXPECT().PMBeginEffect(passID).Return(fixtureRow[store.PMStep](t, effect), nil).Once().NotBefore(latest)
 					finish := db.EXPECT().PMFinishHuman(passID, "Owner decision").Return(nil).Once().NotBefore(begin)
 					finish.Run(func(mock.Arguments) { w.stop.Store(true) })
-					db.EXPECT().ReadPMRun(fixtureRunID).Return(fixtureRow[store.PMRun](t, run), nil).Once().NotBefore(finish)
+					db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, run), nil).Once().NotBefore(finish)
 					break
 				}
 				failures := []*pyjson.Object{}
 				if name == "pm-pass-one-failure" {
 					failures = []*pyjson.Object{pyjson.O("step_execution_id", passID, "step_kind", "planning", "error_code", "fixture_failure"), pyjson.O("step_execution_id", "never")}
 				}
-				failed := db.EXPECT().PMFailures(fixtureRunID).Return(fixtureRows[store.PMStep](t, failures), nil).Once().NotBefore(read)
+				failed := db.EXPECT().PMFailures("o/r", 1).Return(fixtureRows[store.PMStep](t, failures), nil).Once().NotBefore(read)
 				if name == "pm-pass-one-failure" {
 					db.EXPECT().PMRetryBeforeStart(passID).Return(false, nil).Once().NotBefore(failed)
 					db.EXPECT().PMBlock(passID, mock.MatchedBy(func(s string) bool {
@@ -183,9 +183,9 @@ func TestPMPass(t *testing.T) {
 				if name == "pm-effect-exception-skips-rest" {
 					effects = []*pyjson.Object{passJob("planning", "pending"), passJob("planning", "pending")}
 				}
-				effectCall := db.EXPECT().PMEffects(fixtureRunID).Return(fixtureRows[store.PMStep](t, effects), nil).Once().NotBefore(failed)
+				effectCall := db.EXPECT().PMEffects("o/r", 1).Return(fixtureRows[store.PMStep](t, effects), nil).Once().NotBefore(failed)
 				if name == "pm-effect-exception-skips-rest" {
-					latest := db.EXPECT().ReadPMRun(fixtureRunID).Return(fixtureRow[store.PMRun](t, run), nil).Once().NotBefore(effectCall)
+					latest := db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, run), nil).Once().NotBefore(effectCall)
 					begin := db.EXPECT().PMBeginEffect(passID).Return(nil, errors.New("fixture failure")).Once().NotBefore(latest)
 					db.EXPECT().PMBlock(passID, mock.Anything, "effect_RuntimeError", true, (*store.DeliveryReceipt)(nil)).Return(true, nil).Once().NotBefore(begin)
 					break
@@ -247,14 +247,14 @@ func TestPMLoopTwoPasses(t *testing.T) {
 		complete := db.EXPECT().PMComplete(passID, "owner", "generation", fixtureJSON(t, result)).Return(fixtureRow[store.PMStep](t, job), nil).Once().NotBefore(modelCall)
 		expire2 := db.EXPECT().PMExpire().Return(nil).Once().NotBefore(complete)
 		runs2 := db.EXPECT().PMRuns().Return(fixtureRows[store.PMRun](t, []*pyjson.Object{run}), nil).Once().NotBefore(expire2)
-		read := db.EXPECT().ReadPMRun(fixtureRunID).Return(fixtureRow[store.PMRun](t, run), nil).Once().NotBefore(runs2)
-		failures := db.EXPECT().PMFailures(fixtureRunID).Return(nil, nil).Once().NotBefore(read)
-		effects := db.EXPECT().PMEffects(fixtureRunID).Return(fixtureRows[store.PMStep](t, []*pyjson.Object{job}), nil).Once().NotBefore(failures)
-		latest := db.EXPECT().ReadPMRun(fixtureRunID).Return(fixtureRow[store.PMRun](t, run), nil).Once().NotBefore(effects)
+		read := db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, run), nil).Once().NotBefore(runs2)
+		failures := db.EXPECT().PMFailures("o/r", 1).Return(nil, nil).Once().NotBefore(read)
+		effects := db.EXPECT().PMEffects("o/r", 1).Return(fixtureRows[store.PMStep](t, []*pyjson.Object{job}), nil).Once().NotBefore(failures)
+		latest := db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, run), nil).Once().NotBefore(effects)
 		begin := db.EXPECT().PMBeginEffect(passID).Return(fixtureRow[store.PMStep](t, job), nil).Once().NotBefore(latest)
 		finish := db.EXPECT().PMFinishHuman(passID, "Owner decision").Return(nil).Once().NotBefore(begin)
 		finish.Run(func(mock.Arguments) { signals <- syscall.SIGTERM })
-		updated := db.EXPECT().ReadPMRun(fixtureRunID).Return(fixtureRow[store.PMRun](t, run), nil).Once().NotBefore(finish)
+		updated := db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, run), nil).Once().NotBefore(finish)
 		db.EXPECT().PMClaim("owner").Return(nil, nil).Once().NotBefore(updated)
 		d := Dependencies{Paths: func(string) (string, string, error) { return root, root, nil }, Config: func(string) ([]config.Repository, error) { return []config.Repository{repo}, nil }, Open: func() (Store, error) { return db, nil }, UUID: func() (string, error) { return "owner", nil }, Signals: func() (<-chan os.Signal, func()) { return signals, func() {} }, Now: time.Now, Model: model}
 		var stderr bytes.Buffer
@@ -322,7 +322,7 @@ func TestPMSelection(t *testing.T) {
 			if name == "input-changed" {
 				expected = errors.New("persisted review selection input changed")
 			}
-			db.EXPECT().PMFinishSelection(fixtureRunID, fixtureRow[store.PMStep](t, job), (*store.EngineerSessionObservation)(nil)).Return(expected).Once()
+			db.EXPECT().PMFinishSelection("o/r", 1, fixtureRow[store.PMStep](t, job), (*store.EngineerSessionObservation)(nil)).Return(expected).Once()
 			w := worker{db: db, d: Dependencies{GH: NewMockGitHub(t), Model: NewMockModel(t)}}
 			applied, err := w.apply(passRepo(), fixtureRow[store.PMRun](t, passRun()), fixtureRow[store.PMStep](t, job))
 			require.True(t, applied)
@@ -347,7 +347,7 @@ func TestPMApplyingTriage(t *testing.T) {
 				shared.Set("review_status", "fix_required")
 				shared.Set("base_sha", strings.Repeat("a", 40))
 			}
-			db.EXPECT().PMFinishTriage(fixtureRunID, text(job, "step_execution_id"), child, fixtureJSON(t, shared)).Return(nil).Once()
+			db.EXPECT().PMFinishTriage("o/r", 1, text(job, "step_execution_id"), child, fixtureJSON(t, shared)).Return(nil).Once()
 			w := worker{db: db, d: Dependencies{Model: NewMockModel(t), GH: NewMockGitHub(t)}}
 			applied, err := w.apply(passRepo(), fixtureRow[store.PMRun](t, passRun()), fixtureRow[store.PMStep](t, job))
 			require.NoError(t, err)
@@ -409,7 +409,7 @@ func TestPMReviewEnqueue(t *testing.T) {
 					expected.Set("unverifiable_external", []any{"Supervisor smoke"})
 				}
 			}
-			first := db.EXPECT().CommandCurrentResult(fixtureRunID).Return(fixtureRow[store.CurrentReviewResult](t, current), nil).Once()
+			first := db.EXPECT().CommandCurrentResult("o/r", 1).Return(fixtureRow[store.CurrentReviewResult](t, current), nil).Once()
 			db.EXPECT().ReviewResultDocument(passID).Return(fixtureJSON(t, document), nil).Once().NotBefore(first)
 			sentinel := errors.New("fixture enqueue refused")
 			if name != "missing-evidence" {
@@ -417,7 +417,7 @@ func TestPMReviewEnqueue(t *testing.T) {
 				if name == "head-changed" {
 					actualHead = strings.Repeat("b", 40)
 				}
-				db.EXPECT().ApplyCurrentResult(fixtureRunID, passID, actualHead, mock.Anything, mock.Anything).RunAndReturn(func(_ string, _, _ string, hook func(TriageTx, *store.PMRun, *store.AppliedReviewResult) error, _ ...store.MeasureReviewGrowth) (*store.AppliedReviewResult, error) {
+				db.EXPECT().ApplyCurrentResult("o/r", 1, passID, actualHead, mock.Anything, mock.Anything).RunAndReturn(func(_ string, _ int, _, _ string, hook func(TriageTx, *store.PMRun, *store.AppliedReviewResult) error, _ ...store.MeasureReviewGrowth) (*store.AppliedReviewResult, error) {
 					if name == "invalid-result" || name == "head-changed" {
 						return nil, sentinel
 					}
@@ -459,8 +459,8 @@ func TestPMReviewSkipRun(t *testing.T) {
 		w := worker{db: db, owner: "owner", errout: &stderr}
 		db.EXPECT().PMExpire().Return(nil).Once()
 		db.EXPECT().PMRuns().Return(fixtureRows[store.PMRun](t, []*pyjson.Object{run}), nil).Once()
-		db.EXPECT().ReadPMRun(fixtureRunID).Return(fixtureRow[store.PMRun](t, run), nil).Once()
-		db.EXPECT().CommandCurrentResult(fixtureRunID).Return(fixtureRow[store.CurrentReviewResult](t, pyjson.O("state", "completed", "execution_id", passID, "head_sha", "head", "applied_at", "already applied")), nil).Once()
+		db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, run), nil).Once()
+		db.EXPECT().CommandCurrentResult("o/r", 1).Return(fixtureRow[store.CurrentReviewResult](t, pyjson.O("state", "completed", "execution_id", passID, "head_sha", "head", "applied_at", "already applied")), nil).Once()
 		db.EXPECT().ReviewResultDocument(passID).Return(nil, errors.New("invalid result")).Once()
 		db.EXPECT().PMClaim("owner").Return(nil, nil).Once()
 		worked, err := w.pass([]config.Repository{passRepo()})
@@ -532,7 +532,7 @@ func TestCompletionCarriesDefaultContract(t *testing.T) {
 	got, err := completion(fixtureRow[store.PMRun](t, run), "/fixture/worktree", passID, "base", "/opt/my runner's sushisoup")
 	require.NoError(t, err)
 	for _, kind := range []string{"candidate", "blocked"} {
-		command := pyshlex.Quote("/opt/my runner's sushisoup") + " engineer-result --run " + fixtureRunID
+		command := pyshlex.Quote("/opt/my runner's sushisoup") + " engineer-result --repo o/r --issue 1"
 		require.Regexp(t, regexp.QuoteMeta(command)+`[^
 ]+--head-sha HEAD --result-kind `+kind, got)
 	}

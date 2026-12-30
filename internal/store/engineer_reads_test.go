@@ -40,14 +40,14 @@ func TestEngineerReads(t *testing.T) {
 	t.Run("planning", func(t *testing.T) {
 		// Exact generation wins over newer planning, regardless of fallback.
 		for _, fallback := range []bool{false, true} {
-			row, err := s.EngineerPlanning(testRunID(s, "o/r", 1), generation, fallback)
+			row, err := s.EngineerPlanning("o/r", 1, generation, fallback)
 			require.NoError(t, err)
 			require.Equal(t, first, row.ID)
 		}
-		row, err := s.EngineerPlanning(testRunID(s, "o/r", 1), "missing", false)
+		row, err := s.EngineerPlanning("o/r", 1, "missing", false)
 		require.NoError(t, err)
 		require.Nil(t, row)
-		row, err = s.EngineerPlanning(testRunID(s, "o/r", 1), "missing", true)
+		row, err = s.EngineerPlanning("o/r", 1, "missing", true)
 		require.NoError(t, err)
 		require.Equal(t, second, row.ID)
 		// Neither other issues/repos nor a later selection may supply planning.
@@ -55,13 +55,13 @@ func TestEngineerReads(t *testing.T) {
 		require.NoError(t, err)
 		insert(t, "4bc248c1-2bf1-420e-b4c5-6b3b7c93d830", "other", "planning", "2026-01-04T00:00:00Z", 2)
 		insert(t, "4bc248c1-2bf1-420e-b4c5-6b3b7c93d831", "selection", "review_selection", "2026-01-03T00:00:00Z", 1)
-		row, err = s.EngineerPlanning(testRunID(s, "o/r", 1), "missing", true)
+		row, err = s.EngineerPlanning("o/r", 1, "missing", true)
 		require.NoError(t, err)
 		require.Equal(t, second, row.ID)
-		row, err = s.EngineerPlanning(testRunID(s, "other/repo", 1), generation, true)
+		row, err = s.EngineerPlanning("other/repo", 1, generation, true)
 		require.NoError(t, err)
 		require.Nil(t, row)
-		row, err = s.EngineerPlanning(testRunID(s, "o/r", 99), generation, true)
+		row, err = s.EngineerPlanning("o/r", 99, generation, true)
 		require.NoError(t, err)
 		require.Nil(t, row)
 	})

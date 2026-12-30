@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/uuta/sushisoup/internal/config"
 	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/runtimeenv"
@@ -109,7 +110,7 @@ func runEnqueue(args []string, dir string, load func() (Dependencies, error), ou
 	if err != nil {
 		return refuse(err)
 	}
-	id, err := enqueueCommand(o, dir, d, errout)
+	id, err := enqueueCommand(o, dir, d)
 	if err != nil {
 		return refuse(err)
 	}
@@ -117,7 +118,7 @@ func runEnqueue(args []string, dir string, load func() (Dependencies, error), ou
 	return 0
 }
 
-func enqueueCommand(o enqueueOptions, dir string, d Dependencies, errout io.Writer) (string, error) {
+func enqueueCommand(o enqueueOptions, dir string, d Dependencies) (string, error) {
 	ctx := d.commandContext
 	child := d.Environment
 	home, err := d.Home()
@@ -148,18 +149,28 @@ func enqueueCommand(o enqueueOptions, dir string, d Dependencies, errout io.Writ
 			return "", fmt.Errorf("could not open runner database (%T)", err)
 		}
 		defer db.Close()
-		c := cycle{ctx: ctx, cli: ctx, db: db, id: id, gh: d.GH, w: errout, environment: child}
+		c := cycle{ctx: ctx, cli: ctx, db: db, id: id, gh: d.GH, w: io.Discard, environment: child}
 		return c.enqueue(repo, o.number, o.base)
 	}
 	return "", fmt.Errorf("repository %s is not enabled in %s", o.repo, path)
 }
 
 func (c cycle) enqueue(repo config.Repository, number int, base *string) (string, error) {
+	existing, err := c.db.GetLauncherRun(c.ctx, repo.FullName, number)
+	if err == nil {
+		return "", c.existingRun(&store.ExistingRunError{Run: existing}, nil)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("could not check for an existing run: %w", err)
+	}
 	i, err := c.fetch(repo, number)
 	if err != nil {
 		return "", err
 	}
-	parent, explicit, err := c.resolveBase(*i, base)
+	if i.Snapshot.State != "OPEN" {
+		return "", fmt.Errorf("%s must be open", i.ref())
+	}
+	parent, _, err := c.validateBase(*i, base)
 	if err != nil {
 		return "", err
 	}
@@ -167,34 +178,31 @@ func (c cycle) enqueue(repo config.Repository, number int, base *string) (string
 	if err != nil {
 		return "", err
 	}
-	run, err = c.db.EnqueueRun(c.ctx, run, func(reserved store.LauncherRun, existing bool) error {
-		current, err := c.fetch(repo, number)
-		if err != nil {
-			return err
-		}
-		if current.Snapshot.State != "OPEN" {
-			return fmt.Errorf("%s must be open", current.ref())
-		}
-		if existing {
-			return nil
-		}
-		if explicit {
-			if err := c.validateOriginBase(repo, parent); err != nil {
-				return err
-			}
-		}
-		_, err = c.validateReservedWork(*current, reserved)
-		return err
-	})
+	run, err = c.db.EnqueueRun(c.ctx, run)
 	var conflict *store.ExistingRunError
 	if errors.As(err, &conflict) {
-		r := conflict.Run
-		if r.Status == "blocked" || r.Status == "cancelled" {
-			if ok, err := c.db.CanResumeRun(c.ctx, r.ID); err == nil && ok {
-				c.log("%v. To continue, use sushisoup resume --run %s", conflict, r.ID)
-			}
-		}
-		return conflict.Run.ID, nil
+		return "", c.existingRun(conflict, i)
 	}
 	return run.ID, err
+}
+
+func (c cycle) existingRun(conflict *store.ExistingRunError, i *issue) error {
+	r := conflict.Run
+	if r.Status != "blocked" && r.Status != "cancelled" {
+		return conflict
+	}
+	if ok, err := c.db.CanResumeRun(c.ctx, r.ID); err != nil || !ok {
+		return conflict
+	}
+	if i == nil {
+		var err error
+		i, err = c.fetch(config.Repository{FullName: r.Repo}, r.Issue)
+		if err != nil {
+			return conflict
+		}
+	}
+	if i.Snapshot.State == "OPEN" {
+		return fmt.Errorf("%w. To continue, use sushisoup resume %s", conflict, i.ref())
+	}
+	return conflict
 }

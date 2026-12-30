@@ -26,11 +26,7 @@ func TestRewriteClosesBeforeFreshHandoff(t *testing.T) {
 			tips := filepath.Join(root, "app", "provider_tips")
 			require.NoError(t, os.MkdirAll(tips, 0700))
 			require.NoError(t, os.WriteFile(filepath.Join(tips, "codex.txt"), []byte("Fixture provider tips"), 0600))
-			branch, basename := "feat/1", "1"
-			if state == "closed" {
-				branch, basename = "feat/1-11111111", "1-11111111"
-			}
-			wt, bare := filepath.Join(root, ".worktrees", basename), filepath.Join(root, "origin.git")
+			wt, bare := filepath.Join(root, ".worktrees/1"), filepath.Join(root, "origin.git")
 			require.NoError(t, os.MkdirAll(wt, 0700))
 			env := []string{"HOME=" + root, "PATH=/usr/bin:/bin", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
 				"GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@example.test", "GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@example.test"}
@@ -41,10 +37,7 @@ func TestRewriteClosesBeforeFreshHandoff(t *testing.T) {
 			base := g(wt, "rev-parse", "HEAD")
 			g(wt, "remote", "add", "origin", bare)
 			g(wt, "push", "origin", "main")
-			if branch != "feat/1" {
-				g(wt, "branch", "feat/1")
-			}
-			g(wt, "switch", "-c", branch)
+			g(wt, "switch", "-c", "feat/1")
 			require.NoError(t, os.WriteFile(filepath.Join(wt, "discarded_test.go"), []byte("package fixture"), 0600))
 			g(wt, "add", ".")
 			g(wt, "commit", "-m", "discarded")
@@ -54,8 +47,7 @@ func TestRewriteClosesBeforeFreshHandoff(t *testing.T) {
 			row := passRun()
 			row.Set("status", "fixing")
 			row.Set("parent_branch", "main")
-			row.Set("branch_name", branch)
-			row.Set("worktree_basename", basename)
+			row.Set("branch_name", "feat/1")
 			run := fixtureRow[store.PMRun](t, row)
 			run.Metadata.EngineerBackend = "herdr"
 			run.Metadata.Generation = passID
@@ -75,7 +67,7 @@ func TestRewriteClosesBeforeFreshHandoff(t *testing.T) {
 				job.EffectState = "applying"
 				effect = job
 				gitRunner := basesync.Runner{Git: git, Environment: env}
-				restore, err := gitRunner.RestoreBaseTree(wt, "main", "origin", branch, "main", base, head, job.ID, basesync.RestoreOutcome{}, func(reserved basesync.RestoreOutcome) error {
+				restore, err := gitRunner.RestoreBaseTree(wt, "main", "origin", "feat/1", "main", base, head, job.ID, basesync.RestoreOutcome{}, func(reserved basesync.RestoreOutcome) error {
 					plan.ReservedRestore = reserved
 					return nil
 				})

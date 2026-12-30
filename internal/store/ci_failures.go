@@ -108,7 +108,10 @@ type CIFailure struct {
 	AgentRunID       string                 `json:"agent_run_id"`
 }
 
-func (s *Store) UpsertRequiredCheckFailure(runID string, f RequiredCheckFailure) (*CIFailure, error) {
+func (s *Store) UpsertRequiredCheckFailure(repo string, issue int, f RequiredCheckFailure) (*CIFailure, error) {
+	if err := validateWatcherCoordinates(repo, issue); err != nil {
+		return nil, err
+	}
 	if err := validateCIFailureKey(f.FailureKey); err != nil {
 		return nil, err
 	}
@@ -128,22 +131,22 @@ func (s *Store) UpsertRequiredCheckFailure(runID string, f RequiredCheckFailure)
 	if err != nil {
 		return nil, err
 	}
-	row, err := reviewTyped[CIFailure](s.conn, ciUpsertSQL, f.FailureKey, f.PRNumber, f.HeadSHA, f.CheckName, f.CheckURL, f.CheckState, f.CheckBucket, f.WorkflowName, raw, runID)
+	row, err := reviewTyped[CIFailure](s.conn, ciUpsertSQL, f.FailureKey, f.PRNumber, f.HeadSHA, f.CheckName, f.CheckURL, f.CheckState, f.CheckBucket, f.WorkflowName, raw, repo, issue)
 	if err == nil && row == nil {
 		err = reviewprotocol.NewError(reviewprotocol.ClassAgentRunNotFound, "agent_runs row was not found for CI failure upsert")
 	}
 	return row, err
 }
 
-func (s *Store) MarkRequiredCheckFailuresObsolete(runID string, pr int, head string) ([]*CIFailure, error) {
-	return reviewAllTyped[CIFailure](reviewContext, s.conn, ciObsoleteSQL, head, runID, pr)
+func (s *Store) MarkRequiredCheckFailuresObsolete(repo string, issue, pr int, head string) ([]*CIFailure, error) {
+	return reviewAllTyped[CIFailure](reviewContext, s.conn, ciObsoleteSQL, head, repo, issue, pr)
 }
 
-func (s *Store) RecordRequiredCheckHandoffAttempt(runID string, key string, delivered bool) (*CIFailure, error) {
+func (s *Store) RecordRequiredCheckHandoffAttempt(repo string, issue int, key string, delivered bool) (*CIFailure, error) {
 	if err := validateCIFailureKey(key); err != nil {
 		return nil, err
 	}
-	row, err := reviewTyped[CIFailure](s.conn, ciHandoffSQL, delivered, runID, key)
+	row, err := reviewTyped[CIFailure](s.conn, ciHandoffSQL, delivered, repo, issue, key)
 	if err == nil && row == nil {
 		err = reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, fmt.Sprintf("required-check failure %s not found", pyjson.Repr(key)))
 	}
@@ -172,7 +175,7 @@ func ciDedup(values []string) []string {
 	return result
 }
 
-func (s *Store) BeginCIRemediation(runID string, keys []string, kind string, maximum int) (*WatcherRun, error) {
+func (s *Store) BeginCIRemediation(repo string, issue int, keys []string, kind string, maximum int) (*WatcherRun, error) {
 	if kind != "fix" && kind != "retry" {
 		return nil, reviewprotocol.NewError(reviewprotocol.ClassValueError, "kind must be fix or retry")
 	}
@@ -194,7 +197,7 @@ func (s *Store) BeginCIRemediation(runID string, keys []string, kind string, max
 		counter, classification, resolution = "ci_retry_attempts", "retryable_external", "retry_requested"
 	}
 	sql := strings.NewReplacer("{counter}", counter).Replace(ciBeginSQL)
-	row, err := reviewTypedRaw[WatcherRun](s.conn, sql, runID, max, keys, classification, len(keys), resolution)
+	row, err := reviewTypedRaw[WatcherRun](s.conn, sql, repo, issue, max, keys, classification, len(keys), resolution)
 	if err == nil && row == nil {
 		err = reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "CI "+kind+" allowance exhausted or failures are stale/unclassified")
 	}
@@ -240,18 +243,21 @@ func ciRetainedCap(cap *int) (int, error) {
 	}
 	return ciAllowance(*cap, true, "retained_cap")
 }
-func (s *Store) ciMutation(runID string, row *WatcherRun, err error) (CIRetryMutation, error) {
+func (s *Store) ciMutation(repo string, issue int, row *WatcherRun, err error) (CIRetryMutation, error) {
 	if err != nil {
 		return CIRetryMutation{}, err
 	}
 	if row == nil {
-		row, err = s.watcherCurrent(runID)
+		row, err = s.watcherCurrent(repo, issue)
 		return CIRetryMutation{Run: row}, err
 	}
 	return CIRetryMutation{Run: row, Applied: true, EnteredBlocked: row.Status == "blocked"}, nil
 }
 
-func (s *Store) RecordCIRetryValidationUnavailable(runID string, f CIRetryUnavailable) (CIRetryMutation, error) {
+func (s *Store) RecordCIRetryValidationUnavailable(repo string, issue int, f CIRetryUnavailable) (CIRetryMutation, error) {
+	if err := validateWatcherCoordinates(repo, issue); err != nil {
+		return CIRetryMutation{}, err
+	}
 	status, err := ciSourceStatus(f.ExpectedStatus)
 	if err != nil {
 		return CIRetryMutation{}, err
@@ -275,19 +281,25 @@ func (s *Store) RecordCIRetryValidationUnavailable(runID string, f CIRetryUnavai
 	if err != nil {
 		return CIRetryMutation{}, err
 	}
-	row, err := reviewTyped[WatcherRun](s.conn, ciRecordUnavailableSQL, []string{CIRetryValidationMetadataKey, key, "attempts"}, runID, status, CIRetryValidationMetadataKey, key, f.PRNumber, pytext.Lower(f.HeadSHA), f.ActionsRunID, pytext.Strip(f.LastError), cap, raw, max, pytext.Strip(f.BlockReason))
-	return s.ciMutation(runID, row, err)
+	row, err := reviewTyped[WatcherRun](s.conn, ciRecordUnavailableSQL, []string{CIRetryValidationMetadataKey, key, "attempts"}, repo, issue, status, CIRetryValidationMetadataKey, key, f.PRNumber, pytext.Lower(f.HeadSHA), f.ActionsRunID, pytext.Strip(f.LastError), cap, raw, max, pytext.Strip(f.BlockReason))
+	return s.ciMutation(repo, issue, row, err)
 }
 
-func (s *Store) ClearCIRetryValidationUnavailable(runID string, pr int, head, id string) (*WatcherRun, error) {
+func (s *Store) ClearCIRetryValidationUnavailable(repo string, issue, pr int, head, id string) (*WatcherRun, error) {
+	if err := validateWatcherCoordinates(repo, issue); err != nil {
+		return nil, err
+	}
 	key, err := CIRetryValidationEpisodeKey(pr, head, id)
 	if err != nil {
 		return nil, err
 	}
-	return requireCommandRow(reviewTyped[WatcherRun](s.conn, ciClearUnavailableSQL, CIRetryValidationMetadataKey, key, runID))
+	return requireCommandRow(reviewTyped[WatcherRun](s.conn, ciClearUnavailableSQL, CIRetryValidationMetadataKey, key, repo, issue))
 }
 
-func (s *Store) PruneCIRetryValidationUnavailable(runID string, f CIRetryPrune) (CIRetryMutation, error) {
+func (s *Store) PruneCIRetryValidationUnavailable(repo string, issue int, f CIRetryPrune) (CIRetryMutation, error) {
+	if err := validateWatcherCoordinates(repo, issue); err != nil {
+		return CIRetryMutation{}, err
+	}
 	if f.PRNumber <= 0 {
 		return CIRetryMutation{}, reviewprotocol.NewError(reviewprotocol.ClassValueError, "github_issue_number must be a positive integer")
 	}
@@ -308,6 +320,6 @@ func (s *Store) PruneCIRetryValidationUnavailable(runID string, f CIRetryPrune) 
 	if err != nil {
 		return CIRetryMutation{}, err
 	}
-	row, err := reviewTyped[WatcherRun](s.conn, ciPruneUnavailableSQL, runID, status, fmt.Sprint(f.PRNumber), pytext.Lower(f.CurrentHeadSHA), ids, CIRetryValidationMetadataKey, cap)
-	return s.ciMutation(runID, row, err)
+	row, err := reviewTyped[WatcherRun](s.conn, ciPruneUnavailableSQL, repo, issue, status, fmt.Sprint(f.PRNumber), pytext.Lower(f.CurrentHeadSHA), ids, CIRetryValidationMetadataKey, cap)
+	return s.ciMutation(repo, issue, row, err)
 }

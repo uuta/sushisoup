@@ -32,14 +32,14 @@ func (n Notifier) Comment(run *pyjson.Object) error {
 		reason = &text
 	}
 	repo := pyjson.Str(run.Get("repository_full_name"))
-	return n.CommentBlocked(repo, integer(run.Get("github_issue_number")), pyjson.Str(run.Get("run_id")), reason)
+	return n.CommentBlocked(repo, integer(run.Get("github_issue_number")), reason)
 }
 
-func (n Notifier) CommentBlocked(repo string, issue int, runID string, reason *string) error {
+func (n Notifier) CommentBlocked(repo string, issue int, reason *string) error {
 	if reason == nil {
 		return &reviewprotocol.Error{Class: "TypeError", Message: "blocked comment reason must be a string"}
 	}
-	r := n.GH([]string{"issue", "comment", fmt.Sprint(issue), "--repo", repo, "--body", BlockedCommentBody(*reason, runID)})
+	r := n.GH([]string{"issue", "comment", fmt.Sprint(issue), "--repo", repo, "--body", BlockedCommentBody(*reason, repo, issue)})
 	if err := DecodeGH(r); err != nil {
 		return err
 	}
@@ -47,16 +47,4 @@ func (n Notifier) CommentBlocked(repo string, issue int, runID string, reason *s
 		fmt.Fprintf(n.Err, "WARN: blocked comment failed for %s#%d: %s\n", repo, issue, pytext.Strip(r.Err))
 	}
 	return nil
-}
-
-func (n Notifier) CloseIssue(repo string, issue int) (bool, error) {
-	r := n.GH([]string{"issue", "close", fmt.Sprint(issue), "--repo", repo})
-	if err := DecodeGH(r); err != nil {
-		return false, err
-	}
-	if r.Code != 0 {
-		fmt.Fprintf(n.Err, "WARN: done issue close failed for %s#%d: %s\n", repo, issue, pytext.Strip(r.Err))
-		return false, nil
-	}
-	return true, nil
 }

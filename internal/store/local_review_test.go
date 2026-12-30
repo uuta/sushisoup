@@ -39,7 +39,7 @@ func applyRound(t *testing.T, s *Store, id, expected string, measure MeasureRevi
 	require.NoError(t, err)
 	input := pyjson.O("source_review_status", doc.Get("status"), "must_fix", doc.Get("must_fix"),
 		"head_sha", localReviewHead, "review_summary", doc.Get("summary"), "blocker_kind", doc.Get("blocker_kind"))
-	applied, err := s.ApplyCurrentResult(testRunID(s, "o/r", 1), id, localReviewHead, func(tx *ReviewTx, run *PMRun, applied *AppliedReviewResult) error {
+	applied, err := s.ApplyCurrentResult("o/r", 1, id, localReviewHead, func(tx *ReviewTx, run *PMRun, applied *AppliedReviewResult) error {
 		input.Set("next_step", applied.NextStep)
 		input.Set("review_status", pmprotocol.AppliedReviewStatus(applied.NextStep, applied.Status))
 		return tx.PMEnqueueReviewTriage(run, id, fixtureProtocol(t, input))
@@ -80,7 +80,7 @@ func finishReviewTriage(t *testing.T, s *Store, kind string) *pyjson.Object {
 	if action == "fix" {
 		input.Set("base_sha", input.Get("head_sha"))
 	}
-	require.NoError(t, s.PMFinishTriage(testRunID(s, "o/r", 1), triage.ID, kind, fixtureProtocol(t, input)))
+	require.NoError(t, s.PMFinishTriage("o/r", 1, triage.ID, kind, fixtureProtocol(t, input)))
 	return input
 }
 
@@ -166,7 +166,7 @@ func TestRewriteReviewLifecycle(t *testing.T) {
 			triage := finishReviewTriage(t, s, "fix_handoff")
 			require.Equal(t, true, triage.Get("rewrite"))
 			rewrite := completeReviewStep(t, s, "fix_handoff", "handoff_engineer")
-			run, err := s.ReadPMRun(testRunID(s, "o/r", 1))
+			run, err := s.ReadPMRun("o/r", 1)
 			require.NoError(t, err)
 			plan, err := s.PMRewritePlan(run, rewrite)
 			require.NoError(t, err)
@@ -197,7 +197,7 @@ func TestRewriteReviewLifecycle(t *testing.T) {
 			require.Equal(t, []string{"codex", "pinned-engineer", "high"}, policy)
 			_, err = s.PMFinishEngineer(rewrite.ID, rewrite.Generation, "")
 			require.NoError(t, err)
-			run, err = s.ReadPMRun(testRunID(s, "o/r", 1))
+			run, err = s.ReadPMRun("o/r", 1)
 			require.NoError(t, err)
 			require.Equal(t, restore.RestoreSHA, *run.Metadata.Assignment.BaseSHA)
 			confirmation, gap := "fix_required", ""
@@ -222,11 +222,11 @@ func TestRewriteReviewLifecycle(t *testing.T) {
 			}
 			applyRound(t, s, id, next, hit)
 			require.Equal(t, 2, calls, "only follow-up reviews measure repair growth")
-			run, err = s.ReadPMRun(testRunID(s, "o/r", 1))
+			run, err = s.ReadPMRun("o/r", 1)
 			require.NoError(t, err)
 			if next == "blocked" {
 				require.Equal(t, "blocked", run.Status)
-				_, err := s.commandMarkPROpen(testRunID(s, "o/r", 1), 8, id)
+				_, err := s.commandMarkPROpen("o/r", 1, 8, id)
 				require.Error(t, err)
 				return
 			}
@@ -237,9 +237,9 @@ func TestRewriteReviewLifecycle(t *testing.T) {
 			}
 			if final == "fix_required" {
 				require.Error(t, s.PMFinishPR(pr.ID, 8))
-				_, err = s.commandMarkPROpen(testRunID(s, "o/r", 1), 8, id)
+				_, err = s.commandMarkPROpen("o/r", 1, 8, id)
 				require.Error(t, err)
-				_, err = s.commandMarkPROpen(testRunID(s, "o/r", 1), 8, nil)
+				_, err = s.commandMarkPROpen("o/r", 1, 8, nil)
 				require.Error(t, err)
 				finding, err := s.PMResidualIssue(run, pr, 0, "", "")
 				require.NoError(t, err)
@@ -263,13 +263,13 @@ func TestRewriteReviewLifecycle(t *testing.T) {
 					blocked, err := s.PMBlock(pr.ID, "Markdown renderer unavailable", ResidualPreviewUnverified, false, nil)
 					require.NoError(t, err)
 					require.True(t, blocked)
-					effects, err := s.PMEffects(testRunID(s, "o/r", 1))
+					effects, err := s.PMEffects("o/r", 1)
 					require.NoError(t, err)
 					require.Empty(t, effects, "preview failures require operator resume")
-					resumed, err := s.CommandResume(testRunID(s, "o/r", 1), false, "operator", "Renderer restored", nil)
+					resumed, err := s.CommandResume("o/r", 1, false, "operator", "Renderer restored")
 					if scenario == "preview_resume_writer_reserved" {
 						require.ErrorContains(t, err, "writer require inspection")
-						current, err := s.ReadPMRun(testRunID(s, "o/r", 1))
+						current, err := s.ReadPMRun("o/r", 1)
 						require.NoError(t, err)
 						require.Equal(t, "blocked", current.Status)
 						return
@@ -277,10 +277,10 @@ func TestRewriteReviewLifecycle(t *testing.T) {
 					require.NoError(t, err)
 					require.Equal(t, "reviewing", resumed.Status)
 					require.Equal(t, pr.ID, resumeAudit(t, resumed).Get("resumed_pr_preparation_step_id"))
-					run, err = s.ReadPMRun(testRunID(s, "o/r", 1))
+					run, err = s.ReadPMRun("o/r", 1)
 					require.NoError(t, err)
 					require.Equal(t, pr.Generation, run.Metadata.Generation)
-					effects, err = s.PMEffects(testRunID(s, "o/r", 1))
+					effects, err = s.PMEffects("o/r", 1)
 					require.NoError(t, err)
 					require.Len(t, effects, 1)
 					require.Equal(t, pr.ID, effects[0].ID)
@@ -292,10 +292,10 @@ func TestRewriteReviewLifecycle(t *testing.T) {
 					blocked, err = s.PMBlock(pr.ID, "Remote HEAD check failed", "pr_remote_head_unavailable", false, nil)
 					require.NoError(t, err)
 					require.True(t, blocked)
-					resumed, err = s.CommandResume(testRunID(s, "o/r", 1), false, "operator", "GitHub reachable again", nil)
+					resumed, err = s.CommandResume("o/r", 1, false, "operator", "GitHub reachable again")
 					require.NoError(t, err)
 					require.Equal(t, "reviewing", resumed.Status)
-					run, err = s.ReadPMRun(testRunID(s, "o/r", 1))
+					run, err = s.ReadPMRun("o/r", 1)
 					require.NoError(t, err)
 					require.Equal(t, pr.Generation, run.Metadata.Generation)
 					reused, err = s.PMResidualIssue(run, effects[0], 0, "", "")
@@ -305,7 +305,7 @@ func TestRewriteReviewLifecycle(t *testing.T) {
 				}
 
 				require.NoError(t, s.PMRecover())
-				effects, err := s.PMEffects(testRunID(s, "o/r", 1))
+				effects, err := s.PMEffects("o/r", 1)
 				require.NoError(t, err)
 				require.Len(t, effects, 1)
 				require.Equal(t, pr.ID, effects[0].ID)
@@ -314,14 +314,14 @@ func TestRewriteReviewLifecycle(t *testing.T) {
 				require.NoError(t, err)
 				require.Nil(t, recovered)
 				require.Error(t, s.PMFinishPR(pr.ID, 8), "filing alone never authorizes a PR")
-				_, err = s.commandMarkPROpen(testRunID(s, "o/r", 1), 8, id)
+				_, err = s.commandMarkPROpen("o/r", 1, 8, id)
 				require.Error(t, err)
 				require.NoError(t, s.PMRecordResidualPR(run, pr, 0, ""))
 				_, err = s.PMRecoverResidualPR(run, pr)
 				require.ErrorContains(t, err, "residual_pr_writer_unresolved")
 				require.NoError(t, s.PMRecordEffectProcess(pr.ID, 123, 123, time.Now().Add(time.Minute)))
 				require.NoError(t, s.PMCompleteEffectProcess(pr.ID))
-				_, err = s.commandMarkPROpen(testRunID(s, "o/r", 1), 8, id)
+				_, err = s.commandMarkPROpen("o/r", 1, 8, id)
 				require.Error(t, err, "completed writer is not verified PR identity")
 				require.Error(t, s.PMRecordResidualPR(run, pr, 8, "missing links"))
 				section := pmprotocol.ResidualIssueSection([]pmprotocol.ResidualIssueLink{{Number: 44, Title: recorded.Title}})
@@ -331,22 +331,22 @@ func TestRewriteReviewLifecycle(t *testing.T) {
 				require.Equal(t, 8, recovered.Number)
 				require.Equal(t, section, recovered.Section)
 
-				raw, err := s.RunEvidence(t.Context(), testRunID(s, "o/r", 1))
+				raw, err := s.RunEvidence(t.Context(), "o/r", 1)
 				require.NoError(t, err)
 				require.True(t, json.Valid(raw))
 				require.Contains(t, string(raw), address)
 			}
 			if scenario == "mark_pr_open" {
-				_, err = s.commandMarkPROpen(testRunID(s, "o/r", 1), 9, id)
+				_, err = s.commandMarkPROpen("o/r", 1, 9, id)
 				require.Error(t, err, "only the verified PR number is accepted")
-				_, err = s.commandMarkPROpen(testRunID(s, "o/r", 1), 8, id)
+				_, err = s.commandMarkPROpen("o/r", 1, 8, id)
 				require.Error(t, err, "recorded proof alone does not authorize mark-pr-open")
-				_, err = s.commandMarkPROpen(testRunID(s, "o/r", 1), 8, id, func(proof gh.ResidualPR) error {
+				_, err = s.commandMarkPROpen("o/r", 1, 8, id, func(proof gh.ResidualPR) error {
 					require.Equal(t, 8, proof.Number)
 					return fmt.Errorf("remote PR changed")
 				})
 				require.ErrorContains(t, err, "remote PR changed")
-				_, err = s.commandMarkPROpen(testRunID(s, "o/r", 1), 8, id, func(proof gh.ResidualPR) error {
+				_, err = s.commandMarkPROpen("o/r", 1, 8, id, func(proof gh.ResidualPR) error {
 					require.Equal(t, "o/r", proof.Repository)
 					require.Equal(t, localReviewHead, proof.HeadSHA)
 					require.NotEmpty(t, proof.Section)
@@ -356,7 +356,7 @@ func TestRewriteReviewLifecycle(t *testing.T) {
 			} else {
 				require.NoError(t, s.PMFinishPR(pr.ID, 8))
 			}
-			run, err = s.ReadPMRun(testRunID(s, "o/r", 1))
+			run, err = s.ReadPMRun("o/r", 1)
 			require.NoError(t, err)
 			require.Equal(t, "pr_open", run.Status)
 		})

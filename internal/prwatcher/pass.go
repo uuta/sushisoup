@@ -131,7 +131,7 @@ func CheckOnce(d PassDependencies) ([]*store.WatcherRun, error) {
 			var applied bool
 			e = safeNotify(func() error {
 				var err error
-				row, applied, err = d.DB.RecordIssueLabelProjectionObservation(run.RunID, run.Status, pr, run.Branch, observedAt, store.IssueLabelProjection{HeadSHA: &reality.HeadSHA, Attention: pointer(Attention(reality)), ObservedAt: &observedAt})
+				row, applied, err = d.DB.RecordIssueLabelProjectionObservation(repo, issue, run.Status, pr, run.Branch, observedAt, store.IssueLabelProjection{HeadSHA: &reality.HeadSHA, Attention: pointer(Attention(reality)), ObservedAt: &observedAt})
 				return err
 			})
 			if e != nil {

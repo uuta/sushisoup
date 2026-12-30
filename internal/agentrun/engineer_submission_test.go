@@ -38,10 +38,10 @@ func TestEngineerAcknowledgment(t *testing.T) {
 				f := newEngineerFixture(t)
 				d.Git = f.d.Git
 				d.Environment = f.d.Environment
-				db.EXPECT().ReadPMRun("selected-run").Return(fixtureRow[store.PMRun](t, f.run), nil).Once()
+				db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, f.run), nil).Once()
 				db.EXPECT().EngineerStep(engineerStep).Return(fixtureRow[store.PMStep](t, f.step), nil).Once()
 				db.EXPECT().SubmitEngineer(mock.Anything, false).Return(fixtureRow[store.EngineerAcknowledgment](t, row), true, nil).Once()
-				db.EXPECT().ReadPMRun("selected-run").Return(fixtureRow[store.PMRun](t, f.run), nil).Once()
+				db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, f.run), nil).Once()
 				args := engineerArguments()
 				args[9] = f.base
 				args[11] = f.head
@@ -81,7 +81,7 @@ func TestEngineerPending(t *testing.T) {
 			})
 			reason := "handoff is still pending; result NOT recorded; retry after acknowledgment"
 			if kind == "pending-deadline" {
-				db.EXPECT().BlockEngineerRejection("selected-run", engineerStep, engineerGeneration, reason).Return(nil, nil).Once()
+				db.EXPECT().BlockEngineerRejection("o/r", 1, engineerStep, engineerGeneration, reason).Return(nil, nil).Once()
 			}
 			started := time.Now()
 			code, out, errout := runOwner(t, "engineer-result", engineerArguments(), d)
@@ -112,7 +112,7 @@ func TestEngineerCandidate(t *testing.T) {
 	tx.EXPECT().ReviewOptions().Return(fixtureJSON(t, pyjson.O(reviewprotocol.Standard, standard, reviewprotocol.Lightweight, light)), nil).Once()
 	var anchor store.PreparedReviewInput
 	tx.EXPECT().AnchorPrepared(fixtureRow[store.PMRun](t, f.run).RunID, a.IDs[3], mock.Anything).Run(func(_, _ string, v store.PreparedReviewInput) { anchor = v }).Return(nil).Once()
-	f.db.EXPECT().LockPMRun("selected-run", mock.Anything).RunAndReturn(func(_ string, fn func(AnchorTx, *store.PMRun) error) error {
+	f.db.EXPECT().LockPMRun("o/r", 1, mock.Anything).RunAndReturn(func(_ string, _ int, fn func(AnchorTx, *store.PMRun) error) error {
 		return fn(tx, fixtureRow[store.PMRun](t, f.run))
 	}).Once()
 	f.db.EXPECT().SubmitEngineer(mock.Anything, false).RunAndReturn(func(got store.EngineerReport, _ bool) (*store.EngineerAcknowledgment, bool, error) {
@@ -133,7 +133,7 @@ func TestEngineerCandidate(t *testing.T) {
 		require.Equal(t, os.FileMode(0600), info.Mode().Perm())
 		return &store.EngineerAcknowledgment{SubmissionID: "accepted", PayloadSHA256: "digest", Kind: "candidate"}, true, nil
 	}).Once()
-	report, err := parseEngineerFixtureReport(f.o, 1)
+	report, err := parseEngineerReport(f.o, 1)
 	require.NoError(t, err)
 	row, created, err := submitOnce(f.db, report, f.tree, f.d)
 	require.NoError(t, err)
@@ -167,7 +167,7 @@ func TestEngineerPreparedReplay(t *testing.T) {
 			}
 			f.prepareReads(t, a)
 			tx := NewMockAnchorTx(t) // Persisted policies must be reused without reading current settings.
-			f.db.EXPECT().LockPMRun("selected-run", mock.Anything).RunAndReturn(func(_ string, fn func(AnchorTx, *store.PMRun) error) error {
+			f.db.EXPECT().LockPMRun("o/r", 1, mock.Anything).RunAndReturn(func(_ string, _ int, fn func(AnchorTx, *store.PMRun) error) error {
 				return fn(tx, fixtureRow[store.PMRun](t, f.run))
 			}).Once()
 			replay, err := prepareCandidate(f.db, a, fixtureRow[store.PMRun](t, f.run), f.tree, f.d)
@@ -212,22 +212,22 @@ func TestEngineerFollowup(t *testing.T) {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, name+".json"), raw, 0600))
 				previous.Set(name+"_sha256", reviewprocess.Digest(raw))
 			}
-			f.db.EXPECT().EngineerPlanning("selected-run", engineerGeneration, true).Return(fixtureRow[store.EngineerPlan](t, f.step), nil).Once()
-			f.db.EXPECT().ReadPMRun("selected-run").Return(fixtureRow[store.PMRun](t, f.run), nil).Once()
+			f.db.EXPECT().EngineerPlanning("o/r", 1, engineerGeneration, true).Return(fixtureRow[store.EngineerPlan](t, f.step), nil).Once()
+			f.db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, f.run), nil).Once()
 			if kind == "large-diff" {
 				previous = nil
 			}
-			f.db.EXPECT().ReviewLatestCompleted("selected-run", a.IDs[3]).Return(fixtureRow[store.ReviewExecution](t, previous), nil).Once()
+			f.db.EXPECT().ReviewLatestCompleted("o/r", 1, a.IDs[3]).Return(fixtureRow[store.ReviewExecution](t, previous), nil).Once()
 			history := []any{pyjson.O("status", "clean")}
 			if previous != nil {
 				var historyErr error
 				if kind == "large-history-error" {
 					historyErr = errors.New("persisted manager candidate identity is invalid")
 				}
-				f.db.EXPECT().ReviewDispositionHistory("selected-run", a.IDs[3]).Return(fixtureJSON(t, history), historyErr).Once()
+				f.db.EXPECT().ReviewDispositionHistory("o/r", 1, a.IDs[3]).Return(fixtureJSON(t, history), historyErr).Once()
 			}
 			if kind != "large-history-error" {
-				f.db.EXPECT().ReviewLineageStandard("selected-run").Return(false, nil).Once()
+				f.db.EXPECT().ReviewLineageStandard("o/r", 1).Return(false, nil).Once()
 				f.anchor(t, f.run)
 			}
 			request, err := prepareCandidate(f.db, a, fixtureRow[store.PMRun](t, f.run), f.tree, f.d)
@@ -287,11 +287,11 @@ func TestEngineerNotifications(t *testing.T) {
 				var previous *mock.Call
 				if service == "rejection" {
 					db.EXPECT().SubmitEngineer(mock.Anything, true).Return(nil, false, store.EngineerRejected("base SHA does not match the Engineer assignment")).Once()
-					previous = db.EXPECT().BlockEngineerRejection("selected-run", engineerStep, engineerGeneration, "base SHA does not match the Engineer assignment").Return(fixtureRow[store.PMRun](t, run), nil).Once()
+					previous = db.EXPECT().BlockEngineerRejection("o/r", 1, engineerStep, engineerGeneration, "base SHA does not match the Engineer assignment").Return(fixtureRow[store.PMRun](t, run), nil).Once()
 				} else {
 					previous = db.EXPECT().SubmitEngineer(mock.Anything, true).Return(fixtureRow[store.EngineerAcknowledgment](t, pyjson.O("result_kind", "blocked", "submission_id", "accepted", "payload_sha256", "digest", "run_generation", engineerGeneration)), true, nil).Once()
 				}
-				previous = db.EXPECT().ReadPMRun("selected-run").Return(fixtureRow[store.PMRun](t, run), nil).Once().NotBefore(previous)
+				previous = db.EXPECT().ReadPMRun("o/r", 1).Return(fixtureRow[store.PMRun](t, run), nil).Once().NotBefore(previous)
 				warning := ""
 				d.Get = func(string) string {
 					if kind == "no-webhook" {
@@ -349,7 +349,7 @@ func TestEngineerStaleRejection(t *testing.T) {
 	d.GH = NewMockGitHub(t)
 	d.Slack = NewMockSlack(t)
 	db.EXPECT().SubmitEngineer(mock.Anything, true).Return(nil, false, store.EngineerRejected("stale engineer generation")).Once()
-	db.EXPECT().BlockEngineerRejection("selected-run", engineerStep, engineerGeneration, "stale engineer generation").Return(nil, nil).Once()
+	db.EXPECT().BlockEngineerRejection("o/r", 1, engineerStep, engineerGeneration, "stale engineer generation").Return(nil, nil).Once()
 	code, out, errout := runOwner(t, "engineer-result", engineerArguments(), d)
 	require.Equal(t, 2, code)
 	require.Empty(t, out)

@@ -87,7 +87,7 @@ func (w *Runner) resolveDefault(wt, supplied, remote string, fresh bool) (string
 }
 func (w *Runner) assertBranch(wt, expected, action, managed, remote string, fresh bool) (string, error) {
 	if expected == "" {
-		return "", baseError(fmt.Sprintf("refusing to %s: no expected feature branch was given. Base recovery must name the branch the run owns; an empty value is refused rather than treated as no constraint.", action))
+		return "", baseError(fmt.Sprintf("refusing to %s: no expected feature branch was given. Base recovery must name the branch the run owns (feat/<issue>); an empty value is refused rather than treated as no constraint.", action))
 	}
 	if e := w.validateBranch(wt, expected, "the feature branch"); e != nil {
 		return "", e

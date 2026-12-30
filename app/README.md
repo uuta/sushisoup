@@ -39,9 +39,8 @@ Run tests from the repository root:
 mise -C app run test
 ```
 
-Engineers use the absolute checkout reserved for their run under `.worktrees/`.
-Each finite run owns one Herdr worktree workspace.
-`SUSHISOUP_HERDR_SESSION` defaults to `sushisoup`;
+Engineers use existing absolute `.worktrees/<issue>/` checkouts in one Herdr
+worktree workspace per finite run. `SUSHISOUP_HERDR_SESSION` defaults to `sushisoup`;
 all calls explicitly select the persisted session. See the dedicated server
 plist and isolated config in `examples/`, and the detection canary in
 [the operator guide](../docs/sushisoup.md). The server is an operator prerequisite,

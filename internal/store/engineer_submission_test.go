@@ -24,7 +24,7 @@ func seedEngineerSubmission(t *testing.T, s *Store, existing bool) engineerSubmi
 	run, err := s.reviewRun("o/r", 1)
 	require.NoError(t, err)
 	generation := pyjson.Str(reviewObject(run.Get("metadata")).Get("orchestration_generation"))
-	a := engineerSubmission{Repo: "o/r", Issue: 1, RunID: testRunID(s, "o/r", 1), Step: submissionStep, Generation: generation, Base: strings.Repeat("a", 40), Head: strings.Repeat("b", 40), Kind: "candidate", Evidence: pyjson.O("commands", []any{"fixture check"}, "outcomes", []any{"passed"}), Details: pyjson.O(), IDs: [4]string{"71990bd6-b087-449a-9be4-540b94275a10", "71990bd6-b087-449a-9be4-540b94275a11", "71990bd6-b087-449a-9be4-540b94275a12", "71990bd6-b087-449a-9be4-540b94275a13"}}
+	a := engineerSubmission{Repo: "o/r", Issue: 1, Step: submissionStep, Generation: generation, Base: strings.Repeat("a", 40), Head: strings.Repeat("b", 40), Kind: "candidate", Evidence: pyjson.O("commands", []any{"fixture check"}, "outcomes", []any{"passed"}), Details: pyjson.O(), IDs: [4]string{"71990bd6-b087-449a-9be4-540b94275a10", "71990bd6-b087-449a-9be4-540b94275a11", "71990bd6-b087-449a-9be4-540b94275a12", "71990bd6-b087-449a-9be4-540b94275a13"}}
 	a.ActualHead = func() (string, error) { return a.Head, nil }
 	standard, _ := reviewprotocol.Specification(reviewprotocol.Standard)
 	light, _ := reviewprotocol.Specification(reviewprotocol.Lightweight)
@@ -50,7 +50,7 @@ func TestEngineerSubmission(t *testing.T) {
 			if kind != "candidate" {
 				a.Details.Set("summary", "  Fixture blocker\u3000")
 			}
-			report := EngineerReport{Repo: a.Repo, Issue: a.Issue, RunID: a.RunID, Step: a.Step, Generation: a.Generation, Base: a.Base, Head: a.Head,
+			report := EngineerReport{Repo: a.Repo, Issue: a.Issue, Step: a.Step, Generation: a.Generation, Base: a.Base, Head: a.Head,
 				Kind: a.Kind, Evidence: fixtureProtocol(t, a.Evidence), Details: fixtureProtocol(t, a.Details),
 				Input: fixtureProtocol(t, a.Input), IDs: a.IDs, ActualHead: a.ActualHead}
 			ack, created, err := s.SubmitEngineer(report, false)
@@ -94,7 +94,7 @@ func TestEngineerSubmission(t *testing.T) {
 				report.Details = []byte(`{"summary":"changed payload"}`)
 				_, _, err = s.SubmitEngineer(report, true)
 				require.EqualError(t, err, "this Engineer assignment already has a different submission")
-				blocked, err := s.blockEngineerRejection(testRunID(s, a.Repo, a.Issue), a.Step, a.Generation, "different payload")
+				blocked, err := s.blockEngineerRejection(a.Repo, a.Issue, a.Step, a.Generation, "different payload")
 				require.NoError(t, err)
 				require.Nil(t, blocked)
 			})
@@ -135,18 +135,18 @@ func TestEngineerConsumer(t *testing.T) {
 					launcherExec(t, s, `UPDATE pm_step_executions SET input=jsonb_set(input,'{review_input_sha256}',to_jsonb(repeat('a',64))) WHERE step_execution_id=$1`, a.IDs[1])
 				}
 				// app.pm_steps.finish_review_selection_effect: reject before dispatch, atomically.
-				require.EqualError(t, s.PMFinishSelection(testRunID(s, "o/r", 1), fixturePMRow[PMStep](t, job), nil), "persisted review selection input changed")
+				require.EqualError(t, s.PMFinishSelection("o/r", 1, fixturePMRow[PMStep](t, job), nil), "persisted review selection input changed")
 				require.Zero(t, engineerCount(t, s, "review_executions"))
 				var unchanged bool
 				require.NoError(t, s.conn.QueryRow(reviewContext, `SELECT selected_at IS NULL AND dispatched_at IS NULL FROM review_workflow_selections`).Scan(&unchanged))
 				require.True(t, unchanged)
 				return
 			}
-			require.NoError(t, s.PMFinishSelection(testRunID(s, "o/r", 1), fixturePMRow[PMStep](t, job), nil))
+			require.NoError(t, s.PMFinishSelection("o/r", 1, fixturePMRow[PMStep](t, job), nil))
 			step, err := s.engineerStep(a.IDs[1])
 			require.NoError(t, err)
 			require.Equal(t, "applied", step.Get("effect_state"))
-			execution, err := s.ReviewCurrent(testRunID(s, "o/r", 1))
+			execution, err := s.ReviewCurrent("o/r", 1)
 			require.NoError(t, err)
 			require.NotNil(t, execution)
 			// app.review_executions.selected_request: dispatch preserves candidate and exact HEAD.
@@ -237,7 +237,7 @@ func TestEngineerRejection(t *testing.T) {
 				require.NotNil(t, before.Get("locked_by"))
 				require.NotNil(t, before.Get("lease_until"))
 			}
-			blocked, err := s.blockEngineerRejection(testRunID(s, "o/r", 1), strings.ToUpper(a.Step), "{"+a.Generation+"}", "specific refusal")
+			blocked, err := s.blockEngineerRejection("o/r", 1, strings.ToUpper(a.Step), "{"+a.Generation+"}", "specific refusal")
 			require.NoError(t, err)
 			if name == "rejection" {
 				require.NotNil(t, blocked)
@@ -251,7 +251,7 @@ func TestEngineerRejection(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, pyjson.Equal(before, after))
 			}
-			blocked, err = s.blockEngineerRejection(testRunID(s, "o/r", 1), a.Step, a.Generation, "repeat")
+			blocked, err = s.blockEngineerRejection("o/r", 1, a.Step, a.Generation, "repeat")
 			require.NoError(t, err)
 			require.Nil(t, blocked)
 		})
@@ -263,7 +263,7 @@ func TestEngineerAnchor(t *testing.T) {
 	a := seedEngineerSubmission(t, s, false)
 	launcherExec(t, s, `UPDATE agent_runs SET metadata=metadata||'{"prepared_review_inputs":null}'`)
 	anchor := PreparedReviewInput{Generation: a.Generation, HeadSHA: a.Head, InputSHA256: strings.Repeat("c", 64), ProfileOptions: []byte("{}")}
-	require.NoError(t, s.LockPMRun(testRunID(s, "o/r", 1), func(tx *ReviewTx, run *PMRun) error {
+	require.NoError(t, s.LockPMRun("o/r", 1, func(tx *ReviewTx, run *PMRun) error {
 		return tx.AnchorPrepared(run.RunID, a.IDs[3], anchor)
 	}))
 	launcherExec(t, s, `CREATE FUNCTION reject_submission() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture INSERT failure'; END $$; CREATE TRIGGER reject_submission BEFORE INSERT ON engineer_submissions FOR EACH ROW EXECUTE FUNCTION reject_submission()`)
@@ -271,11 +271,11 @@ func TestEngineerAnchor(t *testing.T) {
 	require.ErrorContains(t, err, "fixture INSERT failure")
 	require.Zero(t, engineerCount(t, s, "engineer_submissions"))
 	require.Zero(t, engineerCount(t, s, "review_workflow_selections"))
-	run, err := s.ReadPMRun(testRunID(s, "o/r", 1))
+	run, err := s.ReadPMRun("o/r", 1)
 	require.NoError(t, err)
 	require.Equal(t, &anchor, run.Metadata.PreparedInputs[a.IDs[3]])
 	sentinel := errors.New("rollback anchor")
-	require.ErrorIs(t, s.LockPMRun(testRunID(s, "o/r", 1), func(tx *ReviewTx, run *PMRun) error {
+	require.ErrorIs(t, s.LockPMRun("o/r", 1, func(tx *ReviewTx, run *PMRun) error {
 		require.NoError(t, tx.AnchorPrepared(run.RunID, a.IDs[3], PreparedReviewInput{}))
 		return sentinel
 	}), sentinel)
@@ -329,13 +329,13 @@ func TestEngineerRepair(t *testing.T) {
 func TestEngineerHistory(t *testing.T) {
 	s, _ := testStore(t)
 	seedCommandResult(t, s, "fix_required", "")
-	latest, err := s.ReviewLatestCompleted(testRunID(s, "o/r", 1), "")
+	latest, err := s.ReviewLatestCompleted("o/r", 1, "")
 	require.NoError(t, err)
 	require.Equal(t, selectionExecution, latest.ExecutionID)
-	excluded, err := s.ReviewLatestCompleted(testRunID(s, "o/r", 1), selectionExecution)
+	excluded, err := s.ReviewLatestCompleted("o/r", 1, selectionExecution)
 	require.NoError(t, err)
 	require.Nil(t, excluded)
-	history, err := s.reviewDispositionHistory(testRunID(s, "o/r", 1), "")
+	history, err := s.reviewDispositionHistory("o/r", 1, "")
 	require.NoError(t, err)
 	require.Len(t, history, 1)
 	entry := reviewObject(history[0])
@@ -343,22 +343,22 @@ func TestEngineerHistory(t *testing.T) {
 	require.Equal(t, "fix_required", entry.Get("status"))
 	require.Len(t, entry.Get("dispositions"), 1)
 	for _, repo := range []string{"o/r", "other/repo"} {
-		history, err = s.reviewDispositionHistory(testRunID(s, repo, 1), selectionExecution)
+		history, err = s.reviewDispositionHistory(repo, 1, selectionExecution)
 		require.NoError(t, err)
 		require.Empty(t, history)
 	}
-	sticky, err := s.ReviewLineageStandard(testRunID(s, "o/r", 1))
+	sticky, err := s.ReviewLineageStandard("o/r", 1)
 	require.NoError(t, err)
 	require.False(t, sticky)
 	a := seedEngineerSubmission(t, s, true)
 	reviewObject(a.Input.Get("profile_assessment")).Set("profile", reviewprotocol.Standard)
 	_, _, err = s.submitEngineer(a, false)
 	require.NoError(t, err)
-	sticky, err = s.ReviewLineageStandard(testRunID(s, "o/r", 1))
+	sticky, err = s.ReviewLineageStandard("o/r", 1)
 	require.NoError(t, err)
 	require.True(t, sticky)
 	launcherExec(t, s, `UPDATE review_finding_dispositions SET candidate_id='sha256:'||repeat('f',64)`)
-	history, err = s.reviewDispositionHistory(testRunID(s, "o/r", 1), "")
+	history, err = s.reviewDispositionHistory("o/r", 1, "")
 	require.EqualError(t, err, "persisted manager candidate identity is invalid")
 	require.Nil(t, history)
 }
@@ -421,7 +421,7 @@ func TestEngineerSemanticRejection(t *testing.T) {
 			require.False(t, created)
 			require.EqualError(t, err, reason)
 			require.Equal(t, "EngineerReportRejected", err.(*reviewprotocol.Error).Class)
-			blocked, err := s.blockEngineerRejection(testRunID(s, a.Repo, a.Issue), a.Step, a.Generation, reason)
+			blocked, err := s.blockEngineerRejection(a.Repo, a.Issue, a.Step, a.Generation, reason)
 			require.NoError(t, err)
 			after, err := s.reviewRun(a.Repo, a.Issue)
 			require.NoError(t, err)

@@ -61,20 +61,22 @@ const pmRecoverInterrupted1SQL = `UPDATE pm_step_executions s SET state='uncerta
                  AND r.runner_id=$1 AND r.machine_id=$2
                  AND s.state='running' RETURNING s.*`
 
-// app/pm_steps.py:926; arguments: runID
+// app/pm_steps.py:926; arguments: repo, issue
 const pmListEffects1SQL = `SELECT s.* FROM pm_step_executions s
                JOIN agent_runs r ON r.run_id=s.agent_run_id
-               WHERE r.run_id=$1
+               WHERE r.repository_full_name=$1
+                 AND r.github_issue_number=$2
                  AND s.run_generation::text=r.metadata->>'orchestration_generation'
                  AND s.state='completed' AND s.effect_state IN ('pending','applying')
                  AND (s.error_code IS DISTINCT FROM '` + engineerDeliveryNotAttempted + `'
                       OR s.effect_started_at <= now() - interval '60 seconds')
                ORDER BY s.enqueued_at`
 
-// app/pm_steps.py:940; arguments: runID
+// app/pm_steps.py:940; arguments: repo, issue
 const pmListUnhandledFailures1SQL = `SELECT s.* FROM pm_step_executions s
                JOIN agent_runs r ON r.run_id=s.agent_run_id
-               WHERE r.run_id=$1
+               WHERE r.repository_full_name=$1
+                 AND r.github_issue_number=$2
                  AND s.run_generation::text=r.metadata->>'orchestration_generation'
                  AND s.state IN ('failed','uncertain')
                  AND s.effect_state='pending' ORDER BY s.enqueued_at`

@@ -20,7 +20,7 @@ const observationLabel = "observation"
 // failure is only logged, so PR preparation proceeds and nothing is replayed.
 func (w *worker) fileObservation(run *store.PMRun) {
 	repo, issue := run.Repository, run.Issue
-	reserved, err := w.db.ReserveObservation(run.RunID, run.Metadata.Generation)
+	reserved, err := w.db.ReserveObservation(repo, issue, run.Metadata.Generation)
 	if err != nil {
 		fmt.Fprintf(w.errout, "WARN: observation for %s#%d not filed: %s\n", repo, issue, class(err))
 		return

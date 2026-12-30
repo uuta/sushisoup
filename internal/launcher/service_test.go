@@ -186,7 +186,7 @@ fi`)
 				}).Return(snapshotErr).Once()
 			}
 			if cancel != "" && !dry {
-				db.EXPECT().CancelClaim(mock.Anything, payload, cancel, mock.Anything).Return(nil).Once()
+				db.EXPECT().CancelClaim(mock.Anything, payload, cancel).Return(nil).Once()
 			}
 			if cancel == "" && !dry && payload.PR == nil || name == "enqueue-failed" {
 				var enqueueErr error
@@ -730,7 +730,7 @@ func TestLauncherSkipsUnreadableDBReadyRun(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, code, log.String())
 	require.Contains(t, log.String(), "WARN: pre-claim issue read failed for o/r#1:")
-	db.AssertNotCalled(t, "CancelClaim", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	db.AssertNotCalled(t, "CancelClaim", mock.Anything, mock.Anything, mock.Anything)
 }
 
 func TestLauncherDBReadyRecoveryWithoutTimeline(t *testing.T) {

@@ -193,10 +193,10 @@ func TestWatcherCommandStatusStderr(t *testing.T) {
 	r := reconcileReality()
 	r.Closed = true
 	f.EXPECT().FetchPRReality("o/r", 45, 7).Return(r, nil).Once()
-	db.MockStore.EXPECT().RecordIssueLabelProjectionObservation(fixtureRunID, "pr_watching", 45, "feat/12", mock.Anything, mock.Anything).Return(fixtureAs[store.WatcherRun](run), true, nil).Once()
+	db.MockStore.EXPECT().RecordIssueLabelProjectionObservation("o/r", 13, "pr_watching", 45, "feat/12", mock.Anything, mock.Anything).Return(fixtureAs[store.WatcherRun](run), true, nil).Once()
 	blocked := run.Copy()
 	blocked.Set("status", "blocked")
-	db.MockStore.EXPECT().MarkBlocked(fixtureRunID, "PR #45 is closed without being merged", mock.Anything, []string{"pr_watching"}).Return(fixtureAs[store.WatcherRun](blocked), nil).Once()
+	db.MockStore.EXPECT().MarkBlocked("o/r", 13, "PR #45 is closed without being merged", mock.Anything, []string{"pr_watching"}).Return(fixtureAs[store.WatcherRun](blocked), nil).Once()
 	n.EXPECT().Comment(fixtureMatch[*store.WatcherRun](blocked), "PR #45 is closed without being merged").Return(nil).Once()
 	n.EXPECT().Blocked(fixtureMatch[*store.WatcherRun](blocked), true).Return(nil).Once()
 	db.MockStore.EXPECT().Close().Once()
@@ -374,8 +374,8 @@ printf '%s' '{"snapshot":{"workspaces":[],"agents":[],"panes":[]}}'`,
 		return nil
 	}
 	row := pyjson.O("repository_full_name", "o/r", "github_issue_number", 12, "pr_number", 45)
-	db.MockStore.EXPECT().RunEventRecorded(fixtureRunID, "slack_ready_to_merge_notified", mock.Anything).Return(false, nil).Once()
-	db.MockStore.EXPECT().RecordRunNotification(fixtureRunID, "slack_ready_to_merge_notified", mock.Anything).Return(true, nil).Once()
+	db.MockStore.EXPECT().RunEventRecorded("o/r", 12, "slack_ready_to_merge_notified", mock.Anything).Return(false, nil).Once()
+	db.MockStore.EXPECT().RecordRunNotification("o/r", 12, "slack_ready_to_merge_notified", mock.Anything).Return(true, nil).Once()
 	ok, err := notifier.Ready(fixtureAs[store.WatcherRun](row), big.NewInt(0), 0)
 	require.NoError(t, err)
 	require.True(t, ok)

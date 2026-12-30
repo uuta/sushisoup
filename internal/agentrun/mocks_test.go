@@ -483,12 +483,12 @@ func (_m *MockStore) EXPECT() *MockStore_Expecter {
 }
 
 // ApplyCurrentResult provides a mock function for the type MockStore
-func (_mock *MockStore) ApplyCurrentResult(s string, s1 string, s2 string, fn func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error, measureReviewGrowths ...store.MeasureReviewGrowth) (*store.AppliedReviewResult, error) {
+func (_mock *MockStore) ApplyCurrentResult(s string, n int, s1 string, s2 string, fn func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error, measureReviewGrowths ...store.MeasureReviewGrowth) (*store.AppliedReviewResult, error) {
 	var tmpRet mock.Arguments
 	if len(measureReviewGrowths) > 0 {
-		tmpRet = _mock.Called(s, s1, s2, fn, measureReviewGrowths)
+		tmpRet = _mock.Called(s, n, s1, s2, fn, measureReviewGrowths)
 	} else {
-		tmpRet = _mock.Called(s, s1, s2, fn)
+		tmpRet = _mock.Called(s, n, s1, s2, fn)
 	}
 	ret := tmpRet
 
@@ -498,18 +498,18 @@ func (_mock *MockStore) ApplyCurrentResult(s string, s1 string, s2 string, fn fu
 
 	var r0 *store.AppliedReviewResult
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string, string, string, func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error, ...store.MeasureReviewGrowth) (*store.AppliedReviewResult, error)); ok {
-		return returnFunc(s, s1, s2, fn, measureReviewGrowths...)
+	if returnFunc, ok := ret.Get(0).(func(string, int, string, string, func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error, ...store.MeasureReviewGrowth) (*store.AppliedReviewResult, error)); ok {
+		return returnFunc(s, n, s1, s2, fn, measureReviewGrowths...)
 	}
-	if returnFunc, ok := ret.Get(0).(func(string, string, string, func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error, ...store.MeasureReviewGrowth) *store.AppliedReviewResult); ok {
-		r0 = returnFunc(s, s1, s2, fn, measureReviewGrowths...)
+	if returnFunc, ok := ret.Get(0).(func(string, int, string, string, func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error, ...store.MeasureReviewGrowth) *store.AppliedReviewResult); ok {
+		r0 = returnFunc(s, n, s1, s2, fn, measureReviewGrowths...)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(*store.AppliedReviewResult)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(string, string, string, func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error, ...store.MeasureReviewGrowth) error); ok {
-		r1 = returnFunc(s, s1, s2, fn, measureReviewGrowths...)
+	if returnFunc, ok := ret.Get(1).(func(string, int, string, string, func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error, ...store.MeasureReviewGrowth) error); ok {
+		r1 = returnFunc(s, n, s1, s2, fn, measureReviewGrowths...)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -523,45 +523,51 @@ type MockStore_ApplyCurrentResult_Call struct {
 
 // ApplyCurrentResult is a helper method to define mock.On call
 //   - s string
+//   - n int
 //   - s1 string
 //   - s2 string
 //   - fn func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error
 //   - measureReviewGrowths ...store.MeasureReviewGrowth
-func (_e *MockStore_Expecter) ApplyCurrentResult(s any, s1 any, s2 any, fn any, measureReviewGrowths ...any) *MockStore_ApplyCurrentResult_Call {
+func (_e *MockStore_Expecter) ApplyCurrentResult(s any, n any, s1 any, s2 any, fn any, measureReviewGrowths ...any) *MockStore_ApplyCurrentResult_Call {
 	return &MockStore_ApplyCurrentResult_Call{Call: _e.mock.On("ApplyCurrentResult",
-		append([]any{s, s1, s2, fn}, measureReviewGrowths...)...)}
+		append([]any{s, n, s1, s2, fn}, measureReviewGrowths...)...)}
 }
 
-func (_c *MockStore_ApplyCurrentResult_Call) Run(run func(s string, s1 string, s2 string, fn func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error, measureReviewGrowths ...store.MeasureReviewGrowth)) *MockStore_ApplyCurrentResult_Call {
+func (_c *MockStore_ApplyCurrentResult_Call) Run(run func(s string, n int, s1 string, s2 string, fn func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error, measureReviewGrowths ...store.MeasureReviewGrowth)) *MockStore_ApplyCurrentResult_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 string
 		if args[0] != nil {
 			arg0 = args[0].(string)
 		}
-		var arg1 string
+		var arg1 int
 		if args[1] != nil {
-			arg1 = args[1].(string)
+			arg1 = args[1].(int)
 		}
 		var arg2 string
 		if args[2] != nil {
 			arg2 = args[2].(string)
 		}
-		var arg3 func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error
+		var arg3 string
 		if args[3] != nil {
-			arg3 = args[3].(func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error)
+			arg3 = args[3].(string)
 		}
-		var arg4 []store.MeasureReviewGrowth
+		var arg4 func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error
+		if args[4] != nil {
+			arg4 = args[4].(func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error)
+		}
+		var arg5 []store.MeasureReviewGrowth
 		var variadicArgs []store.MeasureReviewGrowth
-		if len(args) > 4 {
-			variadicArgs = args[4].([]store.MeasureReviewGrowth)
+		if len(args) > 5 {
+			variadicArgs = args[5].([]store.MeasureReviewGrowth)
 		}
-		arg4 = variadicArgs
+		arg5 = variadicArgs
 		run(
 			arg0,
 			arg1,
 			arg2,
 			arg3,
-			arg4...,
+			arg4,
+			arg5...,
 		)
 	})
 	return _c
@@ -572,14 +578,14 @@ func (_c *MockStore_ApplyCurrentResult_Call) Return(appliedReviewResult *store.A
 	return _c
 }
 
-func (_c *MockStore_ApplyCurrentResult_Call) RunAndReturn(run func(s string, s1 string, s2 string, fn func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error, measureReviewGrowths ...store.MeasureReviewGrowth) (*store.AppliedReviewResult, error)) *MockStore_ApplyCurrentResult_Call {
+func (_c *MockStore_ApplyCurrentResult_Call) RunAndReturn(run func(s string, n int, s1 string, s2 string, fn func(*store.ReviewTx, *store.PMRun, *store.AppliedReviewResult) error, measureReviewGrowths ...store.MeasureReviewGrowth) (*store.AppliedReviewResult, error)) *MockStore_ApplyCurrentResult_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // BlockEngineerRejection provides a mock function for the type MockStore
-func (_mock *MockStore) BlockEngineerRejection(s string, s1 string, s2 string, s3 string) (*store.PMRun, error) {
-	ret := _mock.Called(s, s1, s2, s3)
+func (_mock *MockStore) BlockEngineerRejection(s string, n int, s1 string, s2 string, s3 string) (*store.PMRun, error) {
+	ret := _mock.Called(s, n, s1, s2, s3)
 
 	if len(ret) == 0 {
 		panic("no return value specified for BlockEngineerRejection")
@@ -587,18 +593,18 @@ func (_mock *MockStore) BlockEngineerRejection(s string, s1 string, s2 string, s
 
 	var r0 *store.PMRun
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string, string, string, string) (*store.PMRun, error)); ok {
-		return returnFunc(s, s1, s2, s3)
+	if returnFunc, ok := ret.Get(0).(func(string, int, string, string, string) (*store.PMRun, error)); ok {
+		return returnFunc(s, n, s1, s2, s3)
 	}
-	if returnFunc, ok := ret.Get(0).(func(string, string, string, string) *store.PMRun); ok {
-		r0 = returnFunc(s, s1, s2, s3)
+	if returnFunc, ok := ret.Get(0).(func(string, int, string, string, string) *store.PMRun); ok {
+		r0 = returnFunc(s, n, s1, s2, s3)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(*store.PMRun)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(string, string, string, string) error); ok {
-		r1 = returnFunc(s, s1, s2, s3)
+	if returnFunc, ok := ret.Get(1).(func(string, int, string, string, string) error); ok {
+		r1 = returnFunc(s, n, s1, s2, s3)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -612,22 +618,23 @@ type MockStore_BlockEngineerRejection_Call struct {
 
 // BlockEngineerRejection is a helper method to define mock.On call
 //   - s string
+//   - n int
 //   - s1 string
 //   - s2 string
 //   - s3 string
-func (_e *MockStore_Expecter) BlockEngineerRejection(s any, s1 any, s2 any, s3 any) *MockStore_BlockEngineerRejection_Call {
-	return &MockStore_BlockEngineerRejection_Call{Call: _e.mock.On("BlockEngineerRejection", s, s1, s2, s3)}
+func (_e *MockStore_Expecter) BlockEngineerRejection(s any, n any, s1 any, s2 any, s3 any) *MockStore_BlockEngineerRejection_Call {
+	return &MockStore_BlockEngineerRejection_Call{Call: _e.mock.On("BlockEngineerRejection", s, n, s1, s2, s3)}
 }
 
-func (_c *MockStore_BlockEngineerRejection_Call) Run(run func(s string, s1 string, s2 string, s3 string)) *MockStore_BlockEngineerRejection_Call {
+func (_c *MockStore_BlockEngineerRejection_Call) Run(run func(s string, n int, s1 string, s2 string, s3 string)) *MockStore_BlockEngineerRejection_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 string
 		if args[0] != nil {
 			arg0 = args[0].(string)
 		}
-		var arg1 string
+		var arg1 int
 		if args[1] != nil {
-			arg1 = args[1].(string)
+			arg1 = args[1].(int)
 		}
 		var arg2 string
 		if args[2] != nil {
@@ -637,11 +644,16 @@ func (_c *MockStore_BlockEngineerRejection_Call) Run(run func(s string, s1 strin
 		if args[3] != nil {
 			arg3 = args[3].(string)
 		}
+		var arg4 string
+		if args[4] != nil {
+			arg4 = args[4].(string)
+		}
 		run(
 			arg0,
 			arg1,
 			arg2,
 			arg3,
+			arg4,
 		)
 	})
 	return _c
@@ -652,7 +664,7 @@ func (_c *MockStore_BlockEngineerRejection_Call) Return(pMRun *store.PMRun, err 
 	return _c
 }
 
-func (_c *MockStore_BlockEngineerRejection_Call) RunAndReturn(run func(s string, s1 string, s2 string, s3 string) (*store.PMRun, error)) *MockStore_BlockEngineerRejection_Call {
+func (_c *MockStore_BlockEngineerRejection_Call) RunAndReturn(run func(s string, n int, s1 string, s2 string, s3 string) (*store.PMRun, error)) *MockStore_BlockEngineerRejection_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -691,8 +703,8 @@ func (_c *MockStore_Close_Call) RunAndReturn(run func()) *MockStore_Close_Call {
 }
 
 // CommandClassifyCI provides a mock function for the type MockStore
-func (_mock *MockStore) CommandClassifyCI(s string, s1 string, s2 string, s3 string, strings []string, s4 string) (*store.CIFailure, error) {
-	ret := _mock.Called(s, s1, s2, s3, strings, s4)
+func (_mock *MockStore) CommandClassifyCI(s string, n int, s1 string, s2 string, s3 string, strings []string, s4 string) (*store.CIFailure, error) {
+	ret := _mock.Called(s, n, s1, s2, s3, strings, s4)
 
 	if len(ret) == 0 {
 		panic("no return value specified for CommandClassifyCI")
@@ -700,18 +712,18 @@ func (_mock *MockStore) CommandClassifyCI(s string, s1 string, s2 string, s3 str
 
 	var r0 *store.CIFailure
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string, string, string, string, []string, string) (*store.CIFailure, error)); ok {
-		return returnFunc(s, s1, s2, s3, strings, s4)
+	if returnFunc, ok := ret.Get(0).(func(string, int, string, string, string, []string, string) (*store.CIFailure, error)); ok {
+		return returnFunc(s, n, s1, s2, s3, strings, s4)
 	}
-	if returnFunc, ok := ret.Get(0).(func(string, string, string, string, []string, string) *store.CIFailure); ok {
-		r0 = returnFunc(s, s1, s2, s3, strings, s4)
+	if returnFunc, ok := ret.Get(0).(func(string, int, string, string, string, []string, string) *store.CIFailure); ok {
+		r0 = returnFunc(s, n, s1, s2, s3, strings, s4)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(*store.CIFailure)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(string, string, string, string, []string, string) error); ok {
-		r1 = returnFunc(s, s1, s2, s3, strings, s4)
+	if returnFunc, ok := ret.Get(1).(func(string, int, string, string, string, []string, string) error); ok {
+		r1 = returnFunc(s, n, s1, s2, s3, strings, s4)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -725,24 +737,25 @@ type MockStore_CommandClassifyCI_Call struct {
 
 // CommandClassifyCI is a helper method to define mock.On call
 //   - s string
+//   - n int
 //   - s1 string
 //   - s2 string
 //   - s3 string
 //   - strings []string
 //   - s4 string
-func (_e *MockStore_Expecter) CommandClassifyCI(s any, s1 any, s2 any, s3 any, strings any, s4 any) *MockStore_CommandClassifyCI_Call {
-	return &MockStore_CommandClassifyCI_Call{Call: _e.mock.On("CommandClassifyCI", s, s1, s2, s3, strings, s4)}
+func (_e *MockStore_Expecter) CommandClassifyCI(s any, n any, s1 any, s2 any, s3 any, strings any, s4 any) *MockStore_CommandClassifyCI_Call {
+	return &MockStore_CommandClassifyCI_Call{Call: _e.mock.On("CommandClassifyCI", s, n, s1, s2, s3, strings, s4)}
 }
 
-func (_c *MockStore_CommandClassifyCI_Call) Run(run func(s string, s1 string, s2 string, s3 string, strings []string, s4 string)) *MockStore_CommandClassifyCI_Call {
+func (_c *MockStore_CommandClassifyCI_Call) Run(run func(s string, n int, s1 string, s2 string, s3 string, strings []string, s4 string)) *MockStore_CommandClassifyCI_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 string
 		if args[0] != nil {
 			arg0 = args[0].(string)
 		}
-		var arg1 string
+		var arg1 int
 		if args[1] != nil {
-			arg1 = args[1].(string)
+			arg1 = args[1].(int)
 		}
 		var arg2 string
 		if args[2] != nil {
@@ -752,13 +765,17 @@ func (_c *MockStore_CommandClassifyCI_Call) Run(run func(s string, s1 string, s2
 		if args[3] != nil {
 			arg3 = args[3].(string)
 		}
-		var arg4 []string
+		var arg4 string
 		if args[4] != nil {
-			arg4 = args[4].([]string)
+			arg4 = args[4].(string)
 		}
-		var arg5 string
+		var arg5 []string
 		if args[5] != nil {
-			arg5 = args[5].(string)
+			arg5 = args[5].([]string)
+		}
+		var arg6 string
+		if args[6] != nil {
+			arg6 = args[6].(string)
 		}
 		run(
 			arg0,
@@ -767,6 +784,7 @@ func (_c *MockStore_CommandClassifyCI_Call) Run(run func(s string, s1 string, s2
 			arg3,
 			arg4,
 			arg5,
+			arg6,
 		)
 	})
 	return _c
@@ -777,14 +795,14 @@ func (_c *MockStore_CommandClassifyCI_Call) Return(cIFailure *store.CIFailure, e
 	return _c
 }
 
-func (_c *MockStore_CommandClassifyCI_Call) RunAndReturn(run func(s string, s1 string, s2 string, s3 string, strings []string, s4 string) (*store.CIFailure, error)) *MockStore_CommandClassifyCI_Call {
+func (_c *MockStore_CommandClassifyCI_Call) RunAndReturn(run func(s string, n int, s1 string, s2 string, s3 string, strings []string, s4 string) (*store.CIFailure, error)) *MockStore_CommandClassifyCI_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // CommandCurrentResult provides a mock function for the type MockStore
-func (_mock *MockStore) CommandCurrentResult(s string) (*store.CurrentReviewResult, error) {
-	ret := _mock.Called(s)
+func (_mock *MockStore) CommandCurrentResult(s string, n int) (*store.CurrentReviewResult, error) {
+	ret := _mock.Called(s, n)
 
 	if len(ret) == 0 {
 		panic("no return value specified for CommandCurrentResult")
@@ -792,18 +810,18 @@ func (_mock *MockStore) CommandCurrentResult(s string) (*store.CurrentReviewResu
 
 	var r0 *store.CurrentReviewResult
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string) (*store.CurrentReviewResult, error)); ok {
-		return returnFunc(s)
+	if returnFunc, ok := ret.Get(0).(func(string, int) (*store.CurrentReviewResult, error)); ok {
+		return returnFunc(s, n)
 	}
-	if returnFunc, ok := ret.Get(0).(func(string) *store.CurrentReviewResult); ok {
-		r0 = returnFunc(s)
+	if returnFunc, ok := ret.Get(0).(func(string, int) *store.CurrentReviewResult); ok {
+		r0 = returnFunc(s, n)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(*store.CurrentReviewResult)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(string) error); ok {
-		r1 = returnFunc(s)
+	if returnFunc, ok := ret.Get(1).(func(string, int) error); ok {
+		r1 = returnFunc(s, n)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -817,18 +835,24 @@ type MockStore_CommandCurrentResult_Call struct {
 
 // CommandCurrentResult is a helper method to define mock.On call
 //   - s string
-func (_e *MockStore_Expecter) CommandCurrentResult(s any) *MockStore_CommandCurrentResult_Call {
-	return &MockStore_CommandCurrentResult_Call{Call: _e.mock.On("CommandCurrentResult", s)}
+//   - n int
+func (_e *MockStore_Expecter) CommandCurrentResult(s any, n any) *MockStore_CommandCurrentResult_Call {
+	return &MockStore_CommandCurrentResult_Call{Call: _e.mock.On("CommandCurrentResult", s, n)}
 }
 
-func (_c *MockStore_CommandCurrentResult_Call) Run(run func(s string)) *MockStore_CommandCurrentResult_Call {
+func (_c *MockStore_CommandCurrentResult_Call) Run(run func(s string, n int)) *MockStore_CommandCurrentResult_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 string
 		if args[0] != nil {
 			arg0 = args[0].(string)
 		}
+		var arg1 int
+		if args[1] != nil {
+			arg1 = args[1].(int)
+		}
 		run(
 			arg0,
+			arg1,
 		)
 	})
 	return _c
@@ -839,14 +863,14 @@ func (_c *MockStore_CommandCurrentResult_Call) Return(currentReviewResult *store
 	return _c
 }
 
-func (_c *MockStore_CommandCurrentResult_Call) RunAndReturn(run func(s string) (*store.CurrentReviewResult, error)) *MockStore_CommandCurrentResult_Call {
+func (_c *MockStore_CommandCurrentResult_Call) RunAndReturn(run func(s string, n int) (*store.CurrentReviewResult, error)) *MockStore_CommandCurrentResult_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // CommandMarkBlocked provides a mock function for the type MockStore
-func (_mock *MockStore) CommandMarkBlocked(s string, s1 string) (*store.PMRun, error) {
-	ret := _mock.Called(s, s1)
+func (_mock *MockStore) CommandMarkBlocked(s string, n int, s1 string) (*store.PMRun, error) {
+	ret := _mock.Called(s, n, s1)
 
 	if len(ret) == 0 {
 		panic("no return value specified for CommandMarkBlocked")
@@ -854,18 +878,18 @@ func (_mock *MockStore) CommandMarkBlocked(s string, s1 string) (*store.PMRun, e
 
 	var r0 *store.PMRun
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string, string) (*store.PMRun, error)); ok {
-		return returnFunc(s, s1)
+	if returnFunc, ok := ret.Get(0).(func(string, int, string) (*store.PMRun, error)); ok {
+		return returnFunc(s, n, s1)
 	}
-	if returnFunc, ok := ret.Get(0).(func(string, string) *store.PMRun); ok {
-		r0 = returnFunc(s, s1)
+	if returnFunc, ok := ret.Get(0).(func(string, int, string) *store.PMRun); ok {
+		r0 = returnFunc(s, n, s1)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(*store.PMRun)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(string, string) error); ok {
-		r1 = returnFunc(s, s1)
+	if returnFunc, ok := ret.Get(1).(func(string, int, string) error); ok {
+		r1 = returnFunc(s, n, s1)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -879,24 +903,30 @@ type MockStore_CommandMarkBlocked_Call struct {
 
 // CommandMarkBlocked is a helper method to define mock.On call
 //   - s string
+//   - n int
 //   - s1 string
-func (_e *MockStore_Expecter) CommandMarkBlocked(s any, s1 any) *MockStore_CommandMarkBlocked_Call {
-	return &MockStore_CommandMarkBlocked_Call{Call: _e.mock.On("CommandMarkBlocked", s, s1)}
+func (_e *MockStore_Expecter) CommandMarkBlocked(s any, n any, s1 any) *MockStore_CommandMarkBlocked_Call {
+	return &MockStore_CommandMarkBlocked_Call{Call: _e.mock.On("CommandMarkBlocked", s, n, s1)}
 }
 
-func (_c *MockStore_CommandMarkBlocked_Call) Run(run func(s string, s1 string)) *MockStore_CommandMarkBlocked_Call {
+func (_c *MockStore_CommandMarkBlocked_Call) Run(run func(s string, n int, s1 string)) *MockStore_CommandMarkBlocked_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 string
 		if args[0] != nil {
 			arg0 = args[0].(string)
 		}
-		var arg1 string
+		var arg1 int
 		if args[1] != nil {
-			arg1 = args[1].(string)
+			arg1 = args[1].(int)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
 		}
 		run(
 			arg0,
 			arg1,
+			arg2,
 		)
 	})
 	return _c
@@ -907,18 +937,18 @@ func (_c *MockStore_CommandMarkBlocked_Call) Return(pMRun *store.PMRun, err erro
 	return _c
 }
 
-func (_c *MockStore_CommandMarkBlocked_Call) RunAndReturn(run func(s string, s1 string) (*store.PMRun, error)) *MockStore_CommandMarkBlocked_Call {
+func (_c *MockStore_CommandMarkBlocked_Call) RunAndReturn(run func(s string, n int, s1 string) (*store.PMRun, error)) *MockStore_CommandMarkBlocked_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // CommandMarkPROpen provides a mock function for the type MockStore
-func (_mock *MockStore) CommandMarkPROpen(s string, n int, s1 *string, fns ...func(gh.ResidualPR) error) (*store.PMRun, error) {
+func (_mock *MockStore) CommandMarkPROpen(s string, n int, n1 int, s1 *string, fns ...func(gh.ResidualPR) error) (*store.PMRun, error) {
 	var tmpRet mock.Arguments
 	if len(fns) > 0 {
-		tmpRet = _mock.Called(s, n, s1, fns)
+		tmpRet = _mock.Called(s, n, n1, s1, fns)
 	} else {
-		tmpRet = _mock.Called(s, n, s1)
+		tmpRet = _mock.Called(s, n, n1, s1)
 	}
 	ret := tmpRet
 
@@ -928,18 +958,18 @@ func (_mock *MockStore) CommandMarkPROpen(s string, n int, s1 *string, fns ...fu
 
 	var r0 *store.PMRun
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string, int, *string, ...func(gh.ResidualPR) error) (*store.PMRun, error)); ok {
-		return returnFunc(s, n, s1, fns...)
+	if returnFunc, ok := ret.Get(0).(func(string, int, int, *string, ...func(gh.ResidualPR) error) (*store.PMRun, error)); ok {
+		return returnFunc(s, n, n1, s1, fns...)
 	}
-	if returnFunc, ok := ret.Get(0).(func(string, int, *string, ...func(gh.ResidualPR) error) *store.PMRun); ok {
-		r0 = returnFunc(s, n, s1, fns...)
+	if returnFunc, ok := ret.Get(0).(func(string, int, int, *string, ...func(gh.ResidualPR) error) *store.PMRun); ok {
+		r0 = returnFunc(s, n, n1, s1, fns...)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(*store.PMRun)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(string, int, *string, ...func(gh.ResidualPR) error) error); ok {
-		r1 = returnFunc(s, n, s1, fns...)
+	if returnFunc, ok := ret.Get(1).(func(string, int, int, *string, ...func(gh.ResidualPR) error) error); ok {
+		r1 = returnFunc(s, n, n1, s1, fns...)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -954,14 +984,15 @@ type MockStore_CommandMarkPROpen_Call struct {
 // CommandMarkPROpen is a helper method to define mock.On call
 //   - s string
 //   - n int
+//   - n1 int
 //   - s1 *string
 //   - fns ...func(gh.ResidualPR) error
-func (_e *MockStore_Expecter) CommandMarkPROpen(s any, n any, s1 any, fns ...any) *MockStore_CommandMarkPROpen_Call {
+func (_e *MockStore_Expecter) CommandMarkPROpen(s any, n any, n1 any, s1 any, fns ...any) *MockStore_CommandMarkPROpen_Call {
 	return &MockStore_CommandMarkPROpen_Call{Call: _e.mock.On("CommandMarkPROpen",
-		append([]any{s, n, s1}, fns...)...)}
+		append([]any{s, n, n1, s1}, fns...)...)}
 }
 
-func (_c *MockStore_CommandMarkPROpen_Call) Run(run func(s string, n int, s1 *string, fns ...func(gh.ResidualPR) error)) *MockStore_CommandMarkPROpen_Call {
+func (_c *MockStore_CommandMarkPROpen_Call) Run(run func(s string, n int, n1 int, s1 *string, fns ...func(gh.ResidualPR) error)) *MockStore_CommandMarkPROpen_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 string
 		if args[0] != nil {
@@ -971,21 +1002,26 @@ func (_c *MockStore_CommandMarkPROpen_Call) Run(run func(s string, n int, s1 *st
 		if args[1] != nil {
 			arg1 = args[1].(int)
 		}
-		var arg2 *string
+		var arg2 int
 		if args[2] != nil {
-			arg2 = args[2].(*string)
+			arg2 = args[2].(int)
 		}
-		var arg3 []func(gh.ResidualPR) error
+		var arg3 *string
+		if args[3] != nil {
+			arg3 = args[3].(*string)
+		}
+		var arg4 []func(gh.ResidualPR) error
 		var variadicArgs []func(gh.ResidualPR) error
-		if len(args) > 3 {
-			variadicArgs = args[3].([]func(gh.ResidualPR) error)
+		if len(args) > 4 {
+			variadicArgs = args[4].([]func(gh.ResidualPR) error)
 		}
-		arg3 = variadicArgs
+		arg4 = variadicArgs
 		run(
 			arg0,
 			arg1,
 			arg2,
-			arg3...,
+			arg3,
+			arg4...,
 		)
 	})
 	return _c
@@ -996,14 +1032,14 @@ func (_c *MockStore_CommandMarkPROpen_Call) Return(pMRun *store.PMRun, err error
 	return _c
 }
 
-func (_c *MockStore_CommandMarkPROpen_Call) RunAndReturn(run func(s string, n int, s1 *string, fns ...func(gh.ResidualPR) error) (*store.PMRun, error)) *MockStore_CommandMarkPROpen_Call {
+func (_c *MockStore_CommandMarkPROpen_Call) RunAndReturn(run func(s string, n int, n1 int, s1 *string, fns ...func(gh.ResidualPR) error) (*store.PMRun, error)) *MockStore_CommandMarkPROpen_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // CommandResume provides a mock function for the type MockStore
-func (_mock *MockStore) CommandResume(s string, b bool, s1 string, s2 string, fn func(*store.PMRun) error) (*store.ResumeResult, error) {
-	ret := _mock.Called(s, b, s1, s2, fn)
+func (_mock *MockStore) CommandResume(s string, n int, b bool, s1 string, s2 string) (*store.ResumeResult, error) {
+	ret := _mock.Called(s, n, b, s1, s2)
 
 	if len(ret) == 0 {
 		panic("no return value specified for CommandResume")
@@ -1011,18 +1047,18 @@ func (_mock *MockStore) CommandResume(s string, b bool, s1 string, s2 string, fn
 
 	var r0 *store.ResumeResult
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string, bool, string, string, func(*store.PMRun) error) (*store.ResumeResult, error)); ok {
-		return returnFunc(s, b, s1, s2, fn)
+	if returnFunc, ok := ret.Get(0).(func(string, int, bool, string, string) (*store.ResumeResult, error)); ok {
+		return returnFunc(s, n, b, s1, s2)
 	}
-	if returnFunc, ok := ret.Get(0).(func(string, bool, string, string, func(*store.PMRun) error) *store.ResumeResult); ok {
-		r0 = returnFunc(s, b, s1, s2, fn)
+	if returnFunc, ok := ret.Get(0).(func(string, int, bool, string, string) *store.ResumeResult); ok {
+		r0 = returnFunc(s, n, b, s1, s2)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(*store.ResumeResult)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(string, bool, string, string, func(*store.PMRun) error) error); ok {
-		r1 = returnFunc(s, b, s1, s2, fn)
+	if returnFunc, ok := ret.Get(1).(func(string, int, bool, string, string) error); ok {
+		r1 = returnFunc(s, n, b, s1, s2)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -1036,35 +1072,35 @@ type MockStore_CommandResume_Call struct {
 
 // CommandResume is a helper method to define mock.On call
 //   - s string
+//   - n int
 //   - b bool
 //   - s1 string
 //   - s2 string
-//   - fn func(*store.PMRun) error
-func (_e *MockStore_Expecter) CommandResume(s any, b any, s1 any, s2 any, fn any) *MockStore_CommandResume_Call {
-	return &MockStore_CommandResume_Call{Call: _e.mock.On("CommandResume", s, b, s1, s2, fn)}
+func (_e *MockStore_Expecter) CommandResume(s any, n any, b any, s1 any, s2 any) *MockStore_CommandResume_Call {
+	return &MockStore_CommandResume_Call{Call: _e.mock.On("CommandResume", s, n, b, s1, s2)}
 }
 
-func (_c *MockStore_CommandResume_Call) Run(run func(s string, b bool, s1 string, s2 string, fn func(*store.PMRun) error)) *MockStore_CommandResume_Call {
+func (_c *MockStore_CommandResume_Call) Run(run func(s string, n int, b bool, s1 string, s2 string)) *MockStore_CommandResume_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 string
 		if args[0] != nil {
 			arg0 = args[0].(string)
 		}
-		var arg1 bool
+		var arg1 int
 		if args[1] != nil {
-			arg1 = args[1].(bool)
+			arg1 = args[1].(int)
 		}
-		var arg2 string
+		var arg2 bool
 		if args[2] != nil {
-			arg2 = args[2].(string)
+			arg2 = args[2].(bool)
 		}
 		var arg3 string
 		if args[3] != nil {
 			arg3 = args[3].(string)
 		}
-		var arg4 func(*store.PMRun) error
+		var arg4 string
 		if args[4] != nil {
-			arg4 = args[4].(func(*store.PMRun) error)
+			arg4 = args[4].(string)
 		}
 		run(
 			arg0,
@@ -1082,14 +1118,14 @@ func (_c *MockStore_CommandResume_Call) Return(resumeResult *store.ResumeResult,
 	return _c
 }
 
-func (_c *MockStore_CommandResume_Call) RunAndReturn(run func(s string, b bool, s1 string, s2 string, fn func(*store.PMRun) error) (*store.ResumeResult, error)) *MockStore_CommandResume_Call {
+func (_c *MockStore_CommandResume_Call) RunAndReturn(run func(s string, n int, b bool, s1 string, s2 string) (*store.ResumeResult, error)) *MockStore_CommandResume_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // EngineerPlanning provides a mock function for the type MockStore
-func (_mock *MockStore) EngineerPlanning(s string, s1 string, b bool) (*store.EngineerPlan, error) {
-	ret := _mock.Called(s, s1, b)
+func (_mock *MockStore) EngineerPlanning(s string, n int, s1 string, b bool) (*store.EngineerPlan, error) {
+	ret := _mock.Called(s, n, s1, b)
 
 	if len(ret) == 0 {
 		panic("no return value specified for EngineerPlanning")
@@ -1097,18 +1133,18 @@ func (_mock *MockStore) EngineerPlanning(s string, s1 string, b bool) (*store.En
 
 	var r0 *store.EngineerPlan
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string, string, bool) (*store.EngineerPlan, error)); ok {
-		return returnFunc(s, s1, b)
+	if returnFunc, ok := ret.Get(0).(func(string, int, string, bool) (*store.EngineerPlan, error)); ok {
+		return returnFunc(s, n, s1, b)
 	}
-	if returnFunc, ok := ret.Get(0).(func(string, string, bool) *store.EngineerPlan); ok {
-		r0 = returnFunc(s, s1, b)
+	if returnFunc, ok := ret.Get(0).(func(string, int, string, bool) *store.EngineerPlan); ok {
+		r0 = returnFunc(s, n, s1, b)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(*store.EngineerPlan)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(string, string, bool) error); ok {
-		r1 = returnFunc(s, s1, b)
+	if returnFunc, ok := ret.Get(1).(func(string, int, string, bool) error); ok {
+		r1 = returnFunc(s, n, s1, b)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -1122,30 +1158,36 @@ type MockStore_EngineerPlanning_Call struct {
 
 // EngineerPlanning is a helper method to define mock.On call
 //   - s string
+//   - n int
 //   - s1 string
 //   - b bool
-func (_e *MockStore_Expecter) EngineerPlanning(s any, s1 any, b any) *MockStore_EngineerPlanning_Call {
-	return &MockStore_EngineerPlanning_Call{Call: _e.mock.On("EngineerPlanning", s, s1, b)}
+func (_e *MockStore_Expecter) EngineerPlanning(s any, n any, s1 any, b any) *MockStore_EngineerPlanning_Call {
+	return &MockStore_EngineerPlanning_Call{Call: _e.mock.On("EngineerPlanning", s, n, s1, b)}
 }
 
-func (_c *MockStore_EngineerPlanning_Call) Run(run func(s string, s1 string, b bool)) *MockStore_EngineerPlanning_Call {
+func (_c *MockStore_EngineerPlanning_Call) Run(run func(s string, n int, s1 string, b bool)) *MockStore_EngineerPlanning_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 string
 		if args[0] != nil {
 			arg0 = args[0].(string)
 		}
-		var arg1 string
+		var arg1 int
 		if args[1] != nil {
-			arg1 = args[1].(string)
+			arg1 = args[1].(int)
 		}
-		var arg2 bool
+		var arg2 string
 		if args[2] != nil {
-			arg2 = args[2].(bool)
+			arg2 = args[2].(string)
+		}
+		var arg3 bool
+		if args[3] != nil {
+			arg3 = args[3].(bool)
 		}
 		run(
 			arg0,
 			arg1,
 			arg2,
+			arg3,
 		)
 	})
 	return _c
@@ -1156,7 +1198,7 @@ func (_c *MockStore_EngineerPlanning_Call) Return(engineerPlan *store.EngineerPl
 	return _c
 }
 
-func (_c *MockStore_EngineerPlanning_Call) RunAndReturn(run func(s string, s1 string, b bool) (*store.EngineerPlan, error)) *MockStore_EngineerPlanning_Call {
+func (_c *MockStore_EngineerPlanning_Call) RunAndReturn(run func(s string, n int, s1 string, b bool) (*store.EngineerPlan, error)) *MockStore_EngineerPlanning_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -1224,16 +1266,16 @@ func (_c *MockStore_EngineerStep_Call) RunAndReturn(run func(s string) (*store.P
 }
 
 // LockPMRun provides a mock function for the type MockStore
-func (_mock *MockStore) LockPMRun(s string, fn func(AnchorTx, *store.PMRun) error) error {
-	ret := _mock.Called(s, fn)
+func (_mock *MockStore) LockPMRun(s string, n int, fn func(AnchorTx, *store.PMRun) error) error {
+	ret := _mock.Called(s, n, fn)
 
 	if len(ret) == 0 {
 		panic("no return value specified for LockPMRun")
 	}
 
 	var r0 error
-	if returnFunc, ok := ret.Get(0).(func(string, func(AnchorTx, *store.PMRun) error) error); ok {
-		r0 = returnFunc(s, fn)
+	if returnFunc, ok := ret.Get(0).(func(string, int, func(AnchorTx, *store.PMRun) error) error); ok {
+		r0 = returnFunc(s, n, fn)
 	} else {
 		r0 = ret.Error(0)
 	}
@@ -1247,24 +1289,30 @@ type MockStore_LockPMRun_Call struct {
 
 // LockPMRun is a helper method to define mock.On call
 //   - s string
+//   - n int
 //   - fn func(AnchorTx, *store.PMRun) error
-func (_e *MockStore_Expecter) LockPMRun(s any, fn any) *MockStore_LockPMRun_Call {
-	return &MockStore_LockPMRun_Call{Call: _e.mock.On("LockPMRun", s, fn)}
+func (_e *MockStore_Expecter) LockPMRun(s any, n any, fn any) *MockStore_LockPMRun_Call {
+	return &MockStore_LockPMRun_Call{Call: _e.mock.On("LockPMRun", s, n, fn)}
 }
 
-func (_c *MockStore_LockPMRun_Call) Run(run func(s string, fn func(AnchorTx, *store.PMRun) error)) *MockStore_LockPMRun_Call {
+func (_c *MockStore_LockPMRun_Call) Run(run func(s string, n int, fn func(AnchorTx, *store.PMRun) error)) *MockStore_LockPMRun_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 string
 		if args[0] != nil {
 			arg0 = args[0].(string)
 		}
-		var arg1 func(AnchorTx, *store.PMRun) error
+		var arg1 int
 		if args[1] != nil {
-			arg1 = args[1].(func(AnchorTx, *store.PMRun) error)
+			arg1 = args[1].(int)
+		}
+		var arg2 func(AnchorTx, *store.PMRun) error
+		if args[2] != nil {
+			arg2 = args[2].(func(AnchorTx, *store.PMRun) error)
 		}
 		run(
 			arg0,
 			arg1,
+			arg2,
 		)
 	})
 	return _c
@@ -1275,7 +1323,7 @@ func (_c *MockStore_LockPMRun_Call) Return(err error) *MockStore_LockPMRun_Call 
 	return _c
 }
 
-func (_c *MockStore_LockPMRun_Call) RunAndReturn(run func(s string, fn func(AnchorTx, *store.PMRun) error) error) *MockStore_LockPMRun_Call {
+func (_c *MockStore_LockPMRun_Call) RunAndReturn(run func(s string, n int, fn func(AnchorTx, *store.PMRun) error) error) *MockStore_LockPMRun_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -1370,8 +1418,8 @@ func (_c *MockStore_ModelSettings_Call) RunAndReturn(run func(context1 context.C
 }
 
 // ReadCIFailures provides a mock function for the type MockStore
-func (_mock *MockStore) ReadCIFailures(s string) ([]*store.CIFailure, error) {
-	ret := _mock.Called(s)
+func (_mock *MockStore) ReadCIFailures(s string, n int) ([]*store.CIFailure, error) {
+	ret := _mock.Called(s, n)
 
 	if len(ret) == 0 {
 		panic("no return value specified for ReadCIFailures")
@@ -1379,18 +1427,18 @@ func (_mock *MockStore) ReadCIFailures(s string) ([]*store.CIFailure, error) {
 
 	var r0 []*store.CIFailure
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string) ([]*store.CIFailure, error)); ok {
-		return returnFunc(s)
+	if returnFunc, ok := ret.Get(0).(func(string, int) ([]*store.CIFailure, error)); ok {
+		return returnFunc(s, n)
 	}
-	if returnFunc, ok := ret.Get(0).(func(string) []*store.CIFailure); ok {
-		r0 = returnFunc(s)
+	if returnFunc, ok := ret.Get(0).(func(string, int) []*store.CIFailure); ok {
+		r0 = returnFunc(s, n)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).([]*store.CIFailure)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(string) error); ok {
-		r1 = returnFunc(s)
+	if returnFunc, ok := ret.Get(1).(func(string, int) error); ok {
+		r1 = returnFunc(s, n)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -1404,18 +1452,24 @@ type MockStore_ReadCIFailures_Call struct {
 
 // ReadCIFailures is a helper method to define mock.On call
 //   - s string
-func (_e *MockStore_Expecter) ReadCIFailures(s any) *MockStore_ReadCIFailures_Call {
-	return &MockStore_ReadCIFailures_Call{Call: _e.mock.On("ReadCIFailures", s)}
+//   - n int
+func (_e *MockStore_Expecter) ReadCIFailures(s any, n any) *MockStore_ReadCIFailures_Call {
+	return &MockStore_ReadCIFailures_Call{Call: _e.mock.On("ReadCIFailures", s, n)}
 }
 
-func (_c *MockStore_ReadCIFailures_Call) Run(run func(s string)) *MockStore_ReadCIFailures_Call {
+func (_c *MockStore_ReadCIFailures_Call) Run(run func(s string, n int)) *MockStore_ReadCIFailures_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 string
 		if args[0] != nil {
 			arg0 = args[0].(string)
 		}
+		var arg1 int
+		if args[1] != nil {
+			arg1 = args[1].(int)
+		}
 		run(
 			arg0,
+			arg1,
 		)
 	})
 	return _c
@@ -1426,14 +1480,14 @@ func (_c *MockStore_ReadCIFailures_Call) Return(cIFailures []*store.CIFailure, e
 	return _c
 }
 
-func (_c *MockStore_ReadCIFailures_Call) RunAndReturn(run func(s string) ([]*store.CIFailure, error)) *MockStore_ReadCIFailures_Call {
+func (_c *MockStore_ReadCIFailures_Call) RunAndReturn(run func(s string, n int) ([]*store.CIFailure, error)) *MockStore_ReadCIFailures_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // ReadPMRun provides a mock function for the type MockStore
-func (_mock *MockStore) ReadPMRun(s string) (*store.PMRun, error) {
-	ret := _mock.Called(s)
+func (_mock *MockStore) ReadPMRun(s string, n int) (*store.PMRun, error) {
+	ret := _mock.Called(s, n)
 
 	if len(ret) == 0 {
 		panic("no return value specified for ReadPMRun")
@@ -1441,18 +1495,18 @@ func (_mock *MockStore) ReadPMRun(s string) (*store.PMRun, error) {
 
 	var r0 *store.PMRun
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string) (*store.PMRun, error)); ok {
-		return returnFunc(s)
+	if returnFunc, ok := ret.Get(0).(func(string, int) (*store.PMRun, error)); ok {
+		return returnFunc(s, n)
 	}
-	if returnFunc, ok := ret.Get(0).(func(string) *store.PMRun); ok {
-		r0 = returnFunc(s)
+	if returnFunc, ok := ret.Get(0).(func(string, int) *store.PMRun); ok {
+		r0 = returnFunc(s, n)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(*store.PMRun)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(string) error); ok {
-		r1 = returnFunc(s)
+	if returnFunc, ok := ret.Get(1).(func(string, int) error); ok {
+		r1 = returnFunc(s, n)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -1466,18 +1520,24 @@ type MockStore_ReadPMRun_Call struct {
 
 // ReadPMRun is a helper method to define mock.On call
 //   - s string
-func (_e *MockStore_Expecter) ReadPMRun(s any) *MockStore_ReadPMRun_Call {
-	return &MockStore_ReadPMRun_Call{Call: _e.mock.On("ReadPMRun", s)}
+//   - n int
+func (_e *MockStore_Expecter) ReadPMRun(s any, n any) *MockStore_ReadPMRun_Call {
+	return &MockStore_ReadPMRun_Call{Call: _e.mock.On("ReadPMRun", s, n)}
 }
 
-func (_c *MockStore_ReadPMRun_Call) Run(run func(s string)) *MockStore_ReadPMRun_Call {
+func (_c *MockStore_ReadPMRun_Call) Run(run func(s string, n int)) *MockStore_ReadPMRun_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 string
 		if args[0] != nil {
 			arg0 = args[0].(string)
 		}
+		var arg1 int
+		if args[1] != nil {
+			arg1 = args[1].(int)
+		}
 		run(
 			arg0,
+			arg1,
 		)
 	})
 	return _c
@@ -1488,92 +1548,14 @@ func (_c *MockStore_ReadPMRun_Call) Return(pMRun *store.PMRun, err error) *MockS
 	return _c
 }
 
-func (_c *MockStore_ReadPMRun_Call) RunAndReturn(run func(s string) (*store.PMRun, error)) *MockStore_ReadPMRun_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
-// ResolveRun provides a mock function for the type MockStore
-func (_mock *MockStore) ResolveRun(context1 context.Context, s string, s1 string, n int) (store.LauncherRun, error) {
-	ret := _mock.Called(context1, s, s1, n)
-
-	if len(ret) == 0 {
-		panic("no return value specified for ResolveRun")
-	}
-
-	var r0 store.LauncherRun
-	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, int) (store.LauncherRun, error)); ok {
-		return returnFunc(context1, s, s1, n)
-	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, int) store.LauncherRun); ok {
-		r0 = returnFunc(context1, s, s1, n)
-	} else {
-		r0 = ret.Get(0).(store.LauncherRun)
-	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, string, string, int) error); ok {
-		r1 = returnFunc(context1, s, s1, n)
-	} else {
-		r1 = ret.Error(1)
-	}
-	return r0, r1
-}
-
-// MockStore_ResolveRun_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ResolveRun'
-type MockStore_ResolveRun_Call struct {
-	*mock.Call
-}
-
-// ResolveRun is a helper method to define mock.On call
-//   - context1 context.Context
-//   - s string
-//   - s1 string
-//   - n int
-func (_e *MockStore_Expecter) ResolveRun(context1 any, s any, s1 any, n any) *MockStore_ResolveRun_Call {
-	return &MockStore_ResolveRun_Call{Call: _e.mock.On("ResolveRun", context1, s, s1, n)}
-}
-
-func (_c *MockStore_ResolveRun_Call) Run(run func(context1 context.Context, s string, s1 string, n int)) *MockStore_ResolveRun_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 context.Context
-		if args[0] != nil {
-			arg0 = args[0].(context.Context)
-		}
-		var arg1 string
-		if args[1] != nil {
-			arg1 = args[1].(string)
-		}
-		var arg2 string
-		if args[2] != nil {
-			arg2 = args[2].(string)
-		}
-		var arg3 int
-		if args[3] != nil {
-			arg3 = args[3].(int)
-		}
-		run(
-			arg0,
-			arg1,
-			arg2,
-			arg3,
-		)
-	})
-	return _c
-}
-
-func (_c *MockStore_ResolveRun_Call) Return(launcherRun store.LauncherRun, err error) *MockStore_ResolveRun_Call {
-	_c.Call.Return(launcherRun, err)
-	return _c
-}
-
-func (_c *MockStore_ResolveRun_Call) RunAndReturn(run func(context1 context.Context, s string, s1 string, n int) (store.LauncherRun, error)) *MockStore_ResolveRun_Call {
+func (_c *MockStore_ReadPMRun_Call) RunAndReturn(run func(s string, n int) (*store.PMRun, error)) *MockStore_ReadPMRun_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // ReviewDispositionHistory provides a mock function for the type MockStore
-func (_mock *MockStore) ReviewDispositionHistory(s string, s1 string) (json.RawMessage, error) {
-	ret := _mock.Called(s, s1)
+func (_mock *MockStore) ReviewDispositionHistory(s string, n int, s1 string) (json.RawMessage, error) {
+	ret := _mock.Called(s, n, s1)
 
 	if len(ret) == 0 {
 		panic("no return value specified for ReviewDispositionHistory")
@@ -1581,18 +1563,18 @@ func (_mock *MockStore) ReviewDispositionHistory(s string, s1 string) (json.RawM
 
 	var r0 json.RawMessage
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string, string) (json.RawMessage, error)); ok {
-		return returnFunc(s, s1)
+	if returnFunc, ok := ret.Get(0).(func(string, int, string) (json.RawMessage, error)); ok {
+		return returnFunc(s, n, s1)
 	}
-	if returnFunc, ok := ret.Get(0).(func(string, string) json.RawMessage); ok {
-		r0 = returnFunc(s, s1)
+	if returnFunc, ok := ret.Get(0).(func(string, int, string) json.RawMessage); ok {
+		r0 = returnFunc(s, n, s1)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(json.RawMessage)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(string, string) error); ok {
-		r1 = returnFunc(s, s1)
+	if returnFunc, ok := ret.Get(1).(func(string, int, string) error); ok {
+		r1 = returnFunc(s, n, s1)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -1606,24 +1588,30 @@ type MockStore_ReviewDispositionHistory_Call struct {
 
 // ReviewDispositionHistory is a helper method to define mock.On call
 //   - s string
+//   - n int
 //   - s1 string
-func (_e *MockStore_Expecter) ReviewDispositionHistory(s any, s1 any) *MockStore_ReviewDispositionHistory_Call {
-	return &MockStore_ReviewDispositionHistory_Call{Call: _e.mock.On("ReviewDispositionHistory", s, s1)}
+func (_e *MockStore_Expecter) ReviewDispositionHistory(s any, n any, s1 any) *MockStore_ReviewDispositionHistory_Call {
+	return &MockStore_ReviewDispositionHistory_Call{Call: _e.mock.On("ReviewDispositionHistory", s, n, s1)}
 }
 
-func (_c *MockStore_ReviewDispositionHistory_Call) Run(run func(s string, s1 string)) *MockStore_ReviewDispositionHistory_Call {
+func (_c *MockStore_ReviewDispositionHistory_Call) Run(run func(s string, n int, s1 string)) *MockStore_ReviewDispositionHistory_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 string
 		if args[0] != nil {
 			arg0 = args[0].(string)
 		}
-		var arg1 string
+		var arg1 int
 		if args[1] != nil {
-			arg1 = args[1].(string)
+			arg1 = args[1].(int)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
 		}
 		run(
 			arg0,
 			arg1,
+			arg2,
 		)
 	})
 	return _c
@@ -1634,14 +1622,14 @@ func (_c *MockStore_ReviewDispositionHistory_Call) Return(rawMessage json.RawMes
 	return _c
 }
 
-func (_c *MockStore_ReviewDispositionHistory_Call) RunAndReturn(run func(s string, s1 string) (json.RawMessage, error)) *MockStore_ReviewDispositionHistory_Call {
+func (_c *MockStore_ReviewDispositionHistory_Call) RunAndReturn(run func(s string, n int, s1 string) (json.RawMessage, error)) *MockStore_ReviewDispositionHistory_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // ReviewLatestCompleted provides a mock function for the type MockStore
-func (_mock *MockStore) ReviewLatestCompleted(s string, s1 string) (*store.ReviewExecution, error) {
-	ret := _mock.Called(s, s1)
+func (_mock *MockStore) ReviewLatestCompleted(s string, n int, s1 string) (*store.ReviewExecution, error) {
+	ret := _mock.Called(s, n, s1)
 
 	if len(ret) == 0 {
 		panic("no return value specified for ReviewLatestCompleted")
@@ -1649,18 +1637,18 @@ func (_mock *MockStore) ReviewLatestCompleted(s string, s1 string) (*store.Revie
 
 	var r0 *store.ReviewExecution
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string, string) (*store.ReviewExecution, error)); ok {
-		return returnFunc(s, s1)
+	if returnFunc, ok := ret.Get(0).(func(string, int, string) (*store.ReviewExecution, error)); ok {
+		return returnFunc(s, n, s1)
 	}
-	if returnFunc, ok := ret.Get(0).(func(string, string) *store.ReviewExecution); ok {
-		r0 = returnFunc(s, s1)
+	if returnFunc, ok := ret.Get(0).(func(string, int, string) *store.ReviewExecution); ok {
+		r0 = returnFunc(s, n, s1)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(*store.ReviewExecution)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(string, string) error); ok {
-		r1 = returnFunc(s, s1)
+	if returnFunc, ok := ret.Get(1).(func(string, int, string) error); ok {
+		r1 = returnFunc(s, n, s1)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -1674,24 +1662,30 @@ type MockStore_ReviewLatestCompleted_Call struct {
 
 // ReviewLatestCompleted is a helper method to define mock.On call
 //   - s string
+//   - n int
 //   - s1 string
-func (_e *MockStore_Expecter) ReviewLatestCompleted(s any, s1 any) *MockStore_ReviewLatestCompleted_Call {
-	return &MockStore_ReviewLatestCompleted_Call{Call: _e.mock.On("ReviewLatestCompleted", s, s1)}
+func (_e *MockStore_Expecter) ReviewLatestCompleted(s any, n any, s1 any) *MockStore_ReviewLatestCompleted_Call {
+	return &MockStore_ReviewLatestCompleted_Call{Call: _e.mock.On("ReviewLatestCompleted", s, n, s1)}
 }
 
-func (_c *MockStore_ReviewLatestCompleted_Call) Run(run func(s string, s1 string)) *MockStore_ReviewLatestCompleted_Call {
+func (_c *MockStore_ReviewLatestCompleted_Call) Run(run func(s string, n int, s1 string)) *MockStore_ReviewLatestCompleted_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 string
 		if args[0] != nil {
 			arg0 = args[0].(string)
 		}
-		var arg1 string
+		var arg1 int
 		if args[1] != nil {
-			arg1 = args[1].(string)
+			arg1 = args[1].(int)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
 		}
 		run(
 			arg0,
 			arg1,
+			arg2,
 		)
 	})
 	return _c
@@ -1702,14 +1696,14 @@ func (_c *MockStore_ReviewLatestCompleted_Call) Return(reviewExecution *store.Re
 	return _c
 }
 
-func (_c *MockStore_ReviewLatestCompleted_Call) RunAndReturn(run func(s string, s1 string) (*store.ReviewExecution, error)) *MockStore_ReviewLatestCompleted_Call {
+func (_c *MockStore_ReviewLatestCompleted_Call) RunAndReturn(run func(s string, n int, s1 string) (*store.ReviewExecution, error)) *MockStore_ReviewLatestCompleted_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // ReviewLineageStandard provides a mock function for the type MockStore
-func (_mock *MockStore) ReviewLineageStandard(s string) (bool, error) {
-	ret := _mock.Called(s)
+func (_mock *MockStore) ReviewLineageStandard(s string, n int) (bool, error) {
+	ret := _mock.Called(s, n)
 
 	if len(ret) == 0 {
 		panic("no return value specified for ReviewLineageStandard")
@@ -1717,16 +1711,16 @@ func (_mock *MockStore) ReviewLineageStandard(s string) (bool, error) {
 
 	var r0 bool
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string) (bool, error)); ok {
-		return returnFunc(s)
+	if returnFunc, ok := ret.Get(0).(func(string, int) (bool, error)); ok {
+		return returnFunc(s, n)
 	}
-	if returnFunc, ok := ret.Get(0).(func(string) bool); ok {
-		r0 = returnFunc(s)
+	if returnFunc, ok := ret.Get(0).(func(string, int) bool); ok {
+		r0 = returnFunc(s, n)
 	} else {
 		r0 = ret.Get(0).(bool)
 	}
-	if returnFunc, ok := ret.Get(1).(func(string) error); ok {
-		r1 = returnFunc(s)
+	if returnFunc, ok := ret.Get(1).(func(string, int) error); ok {
+		r1 = returnFunc(s, n)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -1740,18 +1734,24 @@ type MockStore_ReviewLineageStandard_Call struct {
 
 // ReviewLineageStandard is a helper method to define mock.On call
 //   - s string
-func (_e *MockStore_Expecter) ReviewLineageStandard(s any) *MockStore_ReviewLineageStandard_Call {
-	return &MockStore_ReviewLineageStandard_Call{Call: _e.mock.On("ReviewLineageStandard", s)}
+//   - n int
+func (_e *MockStore_Expecter) ReviewLineageStandard(s any, n any) *MockStore_ReviewLineageStandard_Call {
+	return &MockStore_ReviewLineageStandard_Call{Call: _e.mock.On("ReviewLineageStandard", s, n)}
 }
 
-func (_c *MockStore_ReviewLineageStandard_Call) Run(run func(s string)) *MockStore_ReviewLineageStandard_Call {
+func (_c *MockStore_ReviewLineageStandard_Call) Run(run func(s string, n int)) *MockStore_ReviewLineageStandard_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 string
 		if args[0] != nil {
 			arg0 = args[0].(string)
 		}
+		var arg1 int
+		if args[1] != nil {
+			arg1 = args[1].(int)
+		}
 		run(
 			arg0,
+			arg1,
 		)
 	})
 	return _c
@@ -1762,7 +1762,7 @@ func (_c *MockStore_ReviewLineageStandard_Call) Return(b bool, err error) *MockS
 	return _c
 }
 
-func (_c *MockStore_ReviewLineageStandard_Call) RunAndReturn(run func(s string) (bool, error)) *MockStore_ReviewLineageStandard_Call {
+func (_c *MockStore_ReviewLineageStandard_Call) RunAndReturn(run func(s string, n int) (bool, error)) *MockStore_ReviewLineageStandard_Call {
 	_c.Call.Return(run)
 	return _c
 }

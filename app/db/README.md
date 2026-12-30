@@ -305,14 +305,13 @@ retry, use the owner command (requires `SUSHISOUP_DATABASE_URL` and an
 authenticated `gh` user):
 
 ```sh
-sushisoup resume --run <run-uuid> --reason 'Block investigated; safe to retry'
+sushisoup resume 'owner/repo#123' --reason 'Block investigated; safe to retry'
 # Only when granting a fresh PR review repair allowance:
-sushisoup resume --run <run-uuid> --reset-fix-rounds --reason 'Repair allowance approved'
+sushisoup resume 'owner/repo#123' --reset-fix-rounds --reason 'Repair allowance approved'
 ```
 
-The selected run must be `blocked` or `cancelled` and the Issue must be open.
-`sushisoup resume 'owner/repo#123'` works when the issue has exactly one run.
-A cancelled run must have no PR (`pr_number` must be NULL). A cancelled run
+The command requires exactly one `blocked` or `cancelled` row, an open Issue,
+and, for cancelled runs, no PR (`pr_number` must be NULL). A cancelled run
 with a PR is refused with instructions to create a new Issue. For cancellation
 recovery, it archives the old
 Herdr identity, close marker, delivery and assignment in the resume audit and
@@ -612,9 +611,8 @@ cache reads and writes. Only these normalized buckets are summed. Nullable
 reasoning is a subset of output, never an additional token charge. No prices or
 costs are stored. Migration 025 has a paired down migration.
 
-`sushisoup run-evidence --run <run-uuid>` reads PostgreSQL only, using
-the runner identity environment. The issue selector `--repo owner/name --issue 123`
-works when exactly one run matches. It returns JSON with a `generations` array:
+`sushisoup run-evidence --repo owner/name --issue 123` reads PostgreSQL only, using
+the runner identity environment. It returns JSON with a `generations` array:
 issue snapshot and hash, available SHAs, findings grouped by lens with
 manager dispositions as `resolution`, review call events carrying actual model
 policies, watcher resolutions and PM/watcher disagreements, and token totals by
@@ -775,22 +773,3 @@ records exist. Event payloads contain the step ID, both model triples, candidate
 summaries and touched paths, and final action. `run-evidence` exposes the events
 as `planning_events` for their recorded generation. Generations without a
 competition return an empty array.
-
-## One run per issue and base branch (migration 039)
-
-Migration 039 replaces the unique index on repository and issue with an index
-on repository, issue, and parent branch. Existing run UUIDs, branches,
-worktree names, and linked records survive unchanged. The down migration locks
-out writes while checking that every issue has at most one run. It refuses to
-replace the index if any issue has siblings.
-
-The maintainer rehearses migration and rollback on a copy of the live database.
-Wait until there are no active Engineers with pre-cutover commands. Stop all
-sushisoup services, back up the database, migrate and install the matching build,
-then run `sushisoup doctor` before restarting. Inspect active PRs for automatic
-closing links and check their titles, descriptions, and commit messages for
-closing references before admitting a second run. Resolve any closing
-references so the watcher controls issue closure. On a
-sandbox repository, queue a single issue on two bases and merge both PRs.
-Verify that the issue stays open after the first merge and closes after the
-second run completes.
