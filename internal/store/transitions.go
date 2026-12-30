@@ -11,7 +11,7 @@ import (
 // runTransitions is the sole policy for run status changes. Empty means insertion.
 // Phase one observes only: an unlisted transition must never be refused here.
 var runTransitions = map[string][]string{
-	"":               {"ready", "claimed"},                                                        // Command enqueue or direct label claim.
+	"":               {"claimed"},                                                                 // Launcher takes a new issue.
 	"ready":          {"claimed", "pr_open", "done"},                                              // Reclaim; a run with a PR returns to its PR stage. A merged PR completes any unfinished run.
 	"claimed":        {"engineering", "blocked", "done", "cancelled"},                             // Planning finished; human attention; merge; cancellation.
 	"engineering":    {"reviewing", "blocked", "done", "cancelled"},                               // Engineer submitted; human attention; merge; cancellation.

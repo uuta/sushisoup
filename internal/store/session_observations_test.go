@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -207,7 +208,7 @@ func TestWatcherStoredReceiptAfterResume(t *testing.T) {
 
 			_, err = s.CommandResume("o/r", 1, true, "operator", "inspected; resume")
 			require.NoError(t, err)
-			_, err = reclaimLauncher(t, s, 1)
+			_, err = s.AcquireClaim(context.Background(), launcherClaim(t, s, 1))
 			require.NoError(t, err)
 			reclaimed := watcherRun(t, s)
 			require.Equal(t, "pr_open", reclaimed.Get("status"))

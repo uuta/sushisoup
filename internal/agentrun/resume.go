@@ -57,7 +57,7 @@ func resume(db Store, o options, issue int, d Dependencies, out, errout io.Write
 	// Use the committed event so the Issue comment and DB audit agree, including time.
 	raw := event.Audit
 	body := fmt.Sprintf("Agent run resumed: %s → %s.\n\nResume audit (quoted JSON data):\n\n```json\n%s\n```", event.PreviousStatus, event.Status, raw)
-	result := d.GH.Run([]string{"issue", "comment", fmt.Sprint(issue), "--repo", gh.ResidualHost + "/" + repo, "--body", body})
+	result := d.GH.Run([]string{"issue", "comment", fmt.Sprint(issue), "--repo", gh.ResidualHost+"/"+repo, "--body", body})
 	if result.Code != 0 {
 		fmt.Fprintf(errout, "%s#%d: resumed and audit saved, but Issue comment failed. Inspect the Issue before posting the audit manually; do not repeat resume.\nAudit: %s\n", repo, issue, raw)
 		return 1
@@ -68,19 +68,26 @@ func resume(db Store, o options, issue int, d Dependencies, out, errout io.Write
 
 // Failed or malformed external reads grant no permission to change the run.
 func resumeEligibility(github GitHub, repo string, issue int, run *store.PMRun) error {
-	var status string
-	var hasPR bool
+	status := ""
 	if run != nil {
-		status, hasPR = run.Status, run.PRNumber != nil
+		status = run.Status
 	}
-	if err := store.ValidateResumeTarget(status, hasPR); err != nil {
-		return err
+	switch status {
+	case "cancelled":
+		if run.PRNumber != nil {
+			return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "cancelled run already has a PR; create a new Issue; nothing was resumed")
+		}
+	case "blocked":
+	default:
+		return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "resume requires a blocked or cancelled run; nothing was resumed")
 	}
-	result := github.Run([]string{"issue", "view", fmt.Sprint(issue), "--repo", gh.ResidualHost + "/" + repo, "--json", "state"})
+	result := github.Run([]string{"issue", "view", fmt.Sprint(issue), "--repo", gh.ResidualHost+"/"+repo, "--json", "state"})
 	value, err := pyjson.Decode([]byte(result.Out))
-	var state string
-	if result.Code == 0 && err == nil {
-		state, _ = obj(value).Get("state").(string)
+	if result.Code != 0 || err != nil || (obj(value).Get("state") != "OPEN" && obj(value).Get("state") != "CLOSED") {
+		return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "could not verify Issue state; nothing was resumed")
 	}
-	return store.ValidateResumeIssueState(state)
+	if obj(value).Get("state") == "CLOSED" {
+		return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "Issue is closed; reopen it before running sushisoup resume; nothing was resumed")
+	}
+	return nil
 }

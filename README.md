@@ -33,7 +33,7 @@ model. With the default primary, run
   <img src="docs/assets/flow.png" alt="An issue moves along a conveyor-belt lane: you add status:ready, the Launcher claims it, the PM prepares the assignment, the Engineer implements and commits, Reviewers check the commit read-only in a sandbox, the PM opens the PR, and the PR watcher checks CI, conflicts, and comments until the PR is status:ready-to-merge and you merge it. Required fixes from the Reviewers or the PR watcher go back to the Engineer. If the run cannot continue safely it becomes status:blocked until you run sushisoup resume." width="880">
 </p>
 
-1. **You** queue an issue with `sushisoup run` or label it `status:ready`.
+1. **You** label an issue `status:ready`.
 2. **Launcher** claims it and creates a worktree on branch `feat/<issue number>`. The issue label becomes `status:in-progress`.
 3. **PM** reads the issue body and prepares an assignment.
 4. **Engineer** implements the change in a terminal you can watch through Herdr, commits it, and submits the result.
@@ -119,17 +119,7 @@ If you already run the sushisoup launchd jobs, see [Switch from launchd to sushi
 
 ### Give sushisoup an issue
 
-Put the goal, requested changes, non-goals, acceptance criteria, and required verification in the **issue body**. Queue the open issue from an enabled repository with:
-
-```sh
-sushisoup run 'owner/repo#123'
-sushisoup run 'https://github.com/owner/repo/issues/124' --base release
-```
-
-The command prints the run ID and the launcher picks up the queued run. If the
-runner uses `sushisoup up --config PATH`, pass that same `--config PATH` after the
-issue reference. You can also start a new run by adding `status:ready`. Select a non-default branch on
-origin with one `base:<branch>` label or one `--base` flag. [Choosing a run base](docs/sushisoup.md#choosing-a-run-base).
+Put the goal, requested changes, non-goals, acceptance criteria, and required verification in the **issue body**. Then add `status:ready`. To target a branch other than the configured default, add one `base:<branch>` label before the first claim. The branch must already exist on origin. See [choosing a run base](docs/sushisoup.md#choosing-a-run-base).
 
 The issue body is the work contract. Issue comments are not included in that contract. Edit the body to change requirements; do not rely on a comment to update an assignment already in progress.
 
@@ -142,8 +132,8 @@ sushisoup slice --repo owner/repo --from-issue 42 --parent 30 --create
 
 The default preview runs a read-only planner against the configured base checkout.
 Use `--create` to publish the validated drafts and `--parent` to link them under an
-open issue. Review the contracts, then use `sushisoup run` or add `status:ready`
-when each issue is ready for the runner. See the [slice command guide](docs/sushisoup.md#draft-vertical-slices).
+open issue. Review the contracts and add `status:ready` manually when each issue
+is ready for the runner. See the [slice command guide](docs/sushisoup.md#draft-vertical-slices).
 
 ### Read the labels
 

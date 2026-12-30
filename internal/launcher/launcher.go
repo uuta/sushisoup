@@ -17,7 +17,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/uuta/sushisoup/internal/config"
 	"github.com/uuta/sushisoup/internal/gh"
 	"github.com/uuta/sushisoup/internal/pathutil"
@@ -32,10 +31,6 @@ type Store interface {
 	ListClaimCandidates(context.Context, []string) ([]store.LauncherRun, error)
 	ListActive(context.Context) ([]store.LauncherRun, error)
 	AcquireClaim(context.Context, store.LauncherRun) (store.LauncherRun, error)
-	ClaimReady(context.Context, store.LauncherRun, string, store.Identity, time.Time) (store.LauncherRun, error)
-	GetLauncherRun(context.Context, string, int) (store.LauncherRun, error)
-	EnqueueRun(context.Context, store.LauncherRun) (store.LauncherRun, error)
-	CheckResumeEligibility(context.Context, string) error
 	CancelClaim(context.Context, store.LauncherRun, string) error
 	RecordIssueSnapshot(context.Context, store.LauncherRun, store.IssueSnapshot) error
 	RecordTmpIgnoreWarning(context.Context, store.LauncherRun, time.Time) (bool, error)
@@ -71,9 +66,9 @@ type issue struct {
 
 type launchPlan struct {
 	issue
-	run    store.LauncherRun
-	parent string
-	reuse  bool
+	parent  string
+	reuse   bool
+	dbReady bool
 }
 
 func (i issue) ref() string { return fmt.Sprintf("%s#%d", i.Repo.FullName, i.Number) }
@@ -177,11 +172,7 @@ func warnDifferentBinary(installPath string, stderr io.Writer) {
 }
 
 func Command(args []string, dir string, load runtimeenv.Loader, out, errout io.Writer) int {
-	return Run(args, dir, Dependencies{setup: configureDependencies(load, errout)}, out, errout)
-}
-
-func configureDependencies(load runtimeenv.Loader, errout io.Writer) func() (Dependencies, bool) {
-	return runtimeenv.Configure(load, errout, func(env runtimeenv.Environment) Dependencies {
+	configure := runtimeenv.Configure(load, errout, func(env runtimeenv.Environment) Dependencies {
 
 		child := env.Child()
 		d := Dependencies{commandContext: env.CommandContext(), Lookup: env.Get, GH: gh.WithContext(env.CommandContext(), child), Post: slack.Post, Environment: child, Home: env.Home}
@@ -197,7 +188,9 @@ func configureDependencies(load runtimeenv.Loader, errout io.Writer) func() (Dep
 			selfupdate.Update(selfupdate.Options{Context: env.CommandContext(), Checkout: checkout, InstallDir: installDir, TempDir: temp, DryRun: dry, Lookup: env.Get, Environment: checkoutGitEnvironment(child), Post: slack.Post, Programs: selfupdate.Programs{Git: "git", Tar: "tar", Go: "go"}, Stderr: errout})
 		}
 		return d
+
 	})
+	return Run(args, dir, Dependencies{setup: configure}, out, errout)
 }
 
 // PythonHome exposes Path.home-compatible lookup for the command ports.
@@ -276,12 +269,59 @@ func Run(args []string, dir string, d Dependencies, out, errout io.Writer) (code
 			return 1
 		}
 	}
-	repos, path, e := discoverRepositories(dir, d, o, checkoutGiven, errout)
+	if !checkoutGiven {
+		o.checkout = d.Lookup("SUSHISOUP_SOURCE_CHECKOUT")
+	}
+	if o.checkout != "" {
+		dir = o.checkout
+	}
+	cli := d.commandContext
+	if cli == nil {
+		cli = context.Background()
+	}
+	_, checkout, err := CheckoutPathsContext(cli, dir, d.Environment)
+	if err != nil {
+		fmt.Fprintln(errout, err)
+		return 1
+	}
+	if o.checkout != "" && checkout == "" {
+		fmt.Fprintf(errout, "ERROR: %s is not a sushisoup checkout\n", dir)
+		return 1
+	}
+	home := d.Lookup("HOME")
+	if d.Home != nil {
+		var err error
+		home, err = d.Home()
+		if err != nil {
+			fmt.Fprintln(errout, err)
+			return 1
+		}
+	}
+	if checkout != "" && d.update != nil {
+		installDir := pathutil.Join(home, ".local/share/sushisoup/bin")
+		if o.checkout != "" {
+			warnDifferentBinary(pathutil.Join(installDir, "sushisoup"), errout)
+		}
+		func() {
+			defer func() {
+				if e := recover(); e != nil {
+					fmt.Fprintf(errout, "WARN: self-update crashed (%T: %v); continuing cycle on the already-imported code\n", e, e)
+				}
+			}()
+			d.update(checkout, installDir, o.dry)
+		}()
+	}
+	path, e := FindConfig(checkout, home, o.path, o.pathGiven)
 	if e != nil {
 		fmt.Fprintln(errout, e)
 		return 1
 	}
 	o.path = path
+	repos, e := config.LoadRepositoriesContext(cli, path, d.Environment)
+	if e != nil {
+		fmt.Fprintln(errout, e)
+		return 1
+	}
 	names := []string{}
 	for _, r := range repos {
 		if r.Enabled && matches(r, o.repo) {
@@ -316,61 +356,13 @@ func Run(args []string, dir string, d Dependencies, out, errout io.Writer) (code
 		fmt.Fprintf(errout, "ERROR: could not read active agent_runs to compute capacity: %T\n       Aborting cycle without claiming (DB infra gate).\n", e)
 		return 2
 	}
-	cycle := cycle{ctx: ctx, cli: d.commandContext, db: db, id: id, gh: d.GH, w: errout, o: o, lookup: d.Lookup, post: d.Post, environment: d.Environment}
+	cycle := cycle{ctx: ctx, cli: cli, db: db, id: id, gh: d.GH, w: errout, o: o, lookup: d.Lookup, post: d.Post, environment: d.Environment}
 	result, e := cycle.once(repos, known, len(active))
 	if e != nil {
 		fmt.Fprintln(errout, e)
 		return 1
 	}
 	return result
-}
-
-func discoverRepositories(dir string, d Dependencies, o options, checkoutGiven bool, errout io.Writer) ([]config.Repository, string, error) {
-	if !checkoutGiven {
-		o.checkout = d.Lookup("SUSHISOUP_SOURCE_CHECKOUT")
-	}
-	if o.checkout != "" {
-		dir = o.checkout
-	}
-	cli := d.commandContext
-	if cli == nil {
-		cli = context.Background()
-	}
-	_, checkout, err := CheckoutPathsContext(cli, dir, d.Environment)
-	if err != nil {
-		return nil, "", err
-	}
-	if o.checkout != "" && checkout == "" {
-		return nil, "", fmt.Errorf("ERROR: %s is not a sushisoup checkout", dir)
-	}
-	home := d.Lookup("HOME")
-	if d.Home != nil {
-		var err error
-		home, err = d.Home()
-		if err != nil {
-			return nil, "", err
-		}
-	}
-	if checkout != "" && d.update != nil {
-		installDir := pathutil.Join(home, ".local/share/sushisoup/bin")
-		if o.checkout != "" {
-			warnDifferentBinary(pathutil.Join(installDir, "sushisoup"), errout)
-		}
-		func() {
-			defer func() {
-				if e := recover(); e != nil {
-					fmt.Fprintf(errout, "WARN: self-update crashed (%T: %v); continuing cycle on the already-imported code\n", e, e)
-				}
-			}()
-			d.update(checkout, installDir, o.dry)
-		}()
-	}
-	path, err := FindConfig(checkout, home, o.path, o.pathGiven)
-	if err != nil {
-		return nil, "", err
-	}
-	repos, err := config.LoadRepositoriesContext(cli, path, d.Environment)
-	return repos, path, err
 }
 
 // ParseIssueNumber shares the launcher's Python-compatible CLI integer syntax.
@@ -603,17 +595,19 @@ func (c cycle) list(r config.Repository) ([]int, error) {
 // labels rather than recording an incomplete issue snapshot.
 func issueReadArgs(repo string, n int) []string {
 	parts := strings.SplitN(repo, "/", 2)
-	return []string{"api", "graphql", "--hostname", gh.ResidualHost, "-f", `query=query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){number title url state body lastEditedAt labels(first:100){nodes{name} pageInfo{hasNextPage}}}}}`, "-f", "owner=" + parts[0], "-f", "name=" + parts[1], "-F", fmt.Sprintf("number=%d", n), "--jq", `.data.repository.issue | if .labels.pageInfo.hasNextPage then error("issue labels truncated") else .labels = .labels.nodes end`}
+	return []string{"api", "graphql", "-f", `query=query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){number title url state body lastEditedAt labels(first:100){nodes{name} pageInfo{hasNextPage}}}}}`, "-f", "owner=" + parts[0], "-f", "name=" + parts[1], "-F", fmt.Sprintf("number=%d", n), "--jq", `.data.repository.issue | if .labels.pageInfo.hasNextPage then error("issue labels truncated") else .labels = .labels.nodes end`}
 }
 
 func (c cycle) fetch(r config.Repository, n int) (*issue, error) {
 	result := c.gh.Run(issueReadArgs(r.FullName, n))
 	if result.Code != 0 {
-		return nil, fmt.Errorf("GitHub issue read failed: %s", strings.TrimSpace(result.Err))
+		c.log("WARN: gh api graphql failed for %s#%d: %s", r.FullName, n, strings.TrimSpace(result.Err))
+		return nil, errors.New("GitHub issue read failed")
 	}
 	var raw any
 	if e := json.Unmarshal([]byte(result.Out), &raw); e != nil {
-		return nil, fmt.Errorf("GitHub issue read returned malformed JSON: %w", e)
+		c.log("WARN: gh api graphql returned malformed JSON for %s#%d: %v", r.FullName, n, e)
+		return nil, errors.New("GitHub issue read returned malformed JSON")
 	}
 	data, ok := raw.(map[string]any)
 	if !ok {
@@ -693,49 +687,22 @@ func (c cycle) cancel(r store.LauncherRun, reason string) error {
 	return c.db.CancelClaim(c.ctx, r, reason)
 }
 func (c cycle) dispatch(i launchPlan) (int, error) {
-	run := i.run
-	dbReady := run.ID != ""
-	now := time.Now()
-	var e error
-	if !dbReady {
-		run, e = store.NewClaim(i.Repo.FullName, i.Number, i.parent, i.Repo.ShortName(), c.id, now)
-		if e != nil {
-			return 0, e
-		}
-		run.ReadyEvent = i.ReadyEvent
-	}
-	c.log("Claiming %s \"%s\"", i.ref(), i.Title)
-	current := &i.issue
-	switch {
-	case c.o.dry:
-		c.log("DRY: would acquire agent_runs claim lease for %s (status=claimed, worktree_basename=%s, tmux_window=%s)", i.ref(), run.Worktree, run.Window)
-	case dbReady:
-		run, e = c.db.ClaimReady(c.ctx, run, i.ReadyEvent, c.id, now)
-	default:
-		// Base validation can take a remote round trip. Read the issue again
-		// before the insert so withdrawing the label during that check leaves no row.
-		latest, err := c.fetch(i.Repo, i.Number)
-		switch {
-		case err != nil:
-			c.log("WARN: pre-claim issue read failed for %s: %v; retrying next cycle", i.ref(), err)
-			return 2, nil
-		case latest.Snapshot.State != "OPEN" || !latest.ready():
-			c.log("SKIP: %s is closed or no longer status:ready before claim", i.ref())
-			return 0, nil
-		case !slices.Equal(baseLabels(i.Labels), baseLabels(latest.Labels)):
-			c.log("SKIP: %s base labels changed before claim; retrying next cycle", i.ref())
-			return 0, nil
-		}
-		run, e = c.db.AcquireClaim(c.ctx, run)
-	}
-	if errors.Is(e, pgx.ErrNoRows) {
-		return 0, nil
-	}
+	payload, e := store.NewClaim(i.Repo.FullName, i.Number, i.parent, i.Repo.ShortName(), c.id, time.Now())
 	if e != nil {
-		c.log("ERROR: DB claim failed for %s: %T: %v\n       Aborting dispatch before GitHub label mutation or terminal work.", i.ref(), e, e)
-		return 2, nil
+		return 0, e
 	}
-	if !c.o.dry {
+	payload.ReadyEvent = i.ReadyEvent
+	c.log("Claiming %s \"%s\"", i.ref(), i.Title)
+	run := payload
+	current := &i.issue
+	if c.o.dry {
+		c.log("DRY: would acquire agent_runs claim lease for %s (status=claimed, locked_by=%s, lease_until=%s, worktree_basename=%s, tmux_window=%s)", i.ref(), *payload.LockedBy, store.PythonTimestamp(*payload.Lease), payload.Worktree, payload.Window)
+	} else {
+		run, e = c.db.AcquireClaim(c.ctx, payload)
+		if e != nil {
+			c.log("ERROR: DB claim failed for %s: %T: %v\n       Aborting dispatch before GitHub label mutation or terminal work.", i.ref(), e, e)
+			return 2, nil
+		}
 		current, e = c.fetch(i.Repo, i.Number)
 		if e != nil {
 			c.log("WARN: issue snapshot read failed for %s: %v", i.ref(), e)
@@ -745,12 +712,12 @@ func (c cycle) dispatch(i launchPlan) (int, error) {
 			c.log("WARN: issue snapshot write failed for %s: %v", i.ref(), e)
 			return 0, c.cancel(run, "issue_snapshot_write_failed")
 		}
-		if current.Snapshot.State != "OPEN" || (!dbReady && !current.ready()) {
+		if current.Snapshot.State != "OPEN" || (!i.dbReady && !current.ready()) {
 			c.log("SKIP: %s is closed or no longer eligible after claim (state %s)", i.ref(), current.Snapshot.State)
 			return 0, c.cancel(run, "github_reverification_failed")
 		}
 	}
-	tree, e := worktree.PrepareRecordedContext(c.commandContext(), i.Repo, i.Number, run.Worktree, run.Branch, run.Parent, i.reuse, c.o.dry, c.w, c.environment)
+	tree, e := worktree.PrepareContext(c.commandContext(), i.Repo, i.Number, run.Parent, i.reuse, c.o.dry, c.w, c.environment)
 	if e != nil {
 		c.log("ERROR: workspace preparation failed for %s: %T: %v\n       Aborting dispatch before GitHub label mutation and terminal work.", i.ref(), e, e)
 		return 2, c.cancel(run, "workspace_preparation_failed")
@@ -769,7 +736,7 @@ func (c cycle) dispatch(i launchPlan) (int, error) {
 	head := worktree.RunGitContext(c.commandContext(), c.environment, tree, "merge-base", "refs/remotes/origin/"+run.Parent, "HEAD")
 	base := strings.TrimSpace(head.Out)
 	if head.Code != 0 || !regexp.MustCompile("^[0-9a-f]{40,64}$").MatchString(base) {
-		if e := c.cancel(run, store.LauncherStartingHeadUnavailable); e != nil {
+		if e := c.cancel(run, "starting_head_unavailable"); e != nil {
 			return 0, e
 		}
 		c.log("ERROR: could not pin the Engineer assignment base SHA")
@@ -781,7 +748,7 @@ func (c cycle) dispatch(i launchPlan) (int, error) {
 		return 0, nil
 	}
 	if e := c.db.EnqueuePlanning(c.ctx, run, input); e != nil {
-		if err := c.cancel(run, store.LauncherPlanningEnqueueFailed); err != nil {
+		if err := c.cancel(run, "finite_planning_enqueue_failed"); err != nil {
 			return 0, err
 		}
 		code := fmt.Sprintf("%T", e)

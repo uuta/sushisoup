@@ -32,20 +32,15 @@ func TestCommandResume(t *testing.T) {
 				}
 				before, err := s.reviewRun("o/r", issue)
 				require.NoError(t, err)
-				run, err := s.GetLauncherRun(t.Context(), "o/r", issue)
-				require.NoError(t, err)
-				eligibility := s.CheckResumeEligibility(t.Context(), run.ID)
 				result, err := s.CommandResume("o/r", issue, reset, "operator", "Approved after inspection 界")
 				after, readErr := s.reviewRun("o/r", issue)
 				require.NoError(t, readErr)
 				if status != "blocked" && status != "cancelled" {
-					require.Error(t, eligibility)
 					require.ErrorContains(t, err, "changed 0 rows; nothing committed")
 					require.True(t, pyjson.Equal(before, after))
 					return
 				}
 				require.NoError(t, err)
-				require.NoError(t, eligibility)
 				event := resumeAudit(t, result)
 				require.Equal(t, "ready", after.Get("status"))
 				require.Nil(t, after.Get("block_reason"))
@@ -145,20 +140,15 @@ func TestCancelledResumeArchivesTerminal(t *testing.T) {
 				launcherExec(t, s, `UPDATE agent_runs SET status=$1,pr_number=CASE WHEN $1='blocked' THEN 7 END,block_reason=CASE WHEN $1='blocked' THEN 'inspection' END,herdr_session='test-session',herdr_workspace_id='old-ws',herdr_pane_id='old-pane',herdr_agent_name='eng-old',herdr_terminal_id='old-term',metadata=metadata || jsonb_build_object('cancel_reason','issue closed while blocked','herdr_workspace_close',jsonb_build_object('state',$2::text),'engineer_delivery',jsonb_build_object('state','delivered'),'engineer_assignment',jsonb_build_object('step_id','old-step'))`, status, closeState)
 				before, err := s.reviewRun("o/r", 1)
 				require.NoError(t, err)
-				run, err := s.GetLauncherRun(t.Context(), "o/r", 1)
-				require.NoError(t, err)
-				eligibility := s.CheckResumeEligibility(t.Context(), run.ID)
 				result, err := s.CommandResume("o/r", 1, false, "owner", "investigated")
 				after, readErr := s.reviewRun("o/r", 1)
 				require.NoError(t, readErr)
 				if status == "cancelled" && closeState != "closed" && closeState != "absent" {
-					require.ErrorContains(t, eligibility, "confirmed closed/absent")
 					require.ErrorContains(t, err, "confirmed closed/absent")
 					require.True(t, pyjson.Equal(before, after))
 					return
 				}
 				require.NoError(t, err)
-				require.NoError(t, eligibility)
 				event := resumeAudit(t, result)
 				for _, key := range []string{"session", "workspace_id", "pane_id", "agent_name", "terminal_id"} {
 					if status == "cancelled" {
@@ -196,7 +186,7 @@ func TestCancelledResumeLifecycle(t *testing.T) {
 	launcherExec(t, s, "UPDATE agent_runs SET "+transitionAssignment("status", "'cancelled'")+`,metadata=metadata || '{"cancel_reason":"test cancellation","herdr_workspace_close":{"state":"closed"},"engineer_assignment":{"step_id":"old"}}'`)
 	_, err = s.CommandResume("o/r", 1, false, "owner", "inspection complete")
 	require.NoError(t, err)
-	claimed, err := reclaimLauncher(t, s, 1)
+	claimed, err := s.AcquireClaim(ctx, launcherClaim(t, s, 1))
 	require.NoError(t, err)
 	require.Equal(t, original.ID, claimed.ID)
 	require.NotEqual(t, original.Generation(), claimed.Generation())
@@ -252,9 +242,6 @@ func TestCancelledResumeWithPRRejected(t *testing.T) {
 			before, err := s.reviewRun("o/r", 1)
 			require.NoError(t, err)
 			historyStart := transitionHistoryStart(t, s)
-			run, err := s.GetLauncherRun(t.Context(), "o/r", 1)
-			require.NoError(t, err)
-			require.ErrorContains(t, s.CheckResumeEligibility(t.Context(), run.ID), "create a new Issue")
 			_, err = s.CommandResume("o/r", 1, reset, "owner", "investigated")
 			require.ErrorContains(t, err, "create a new Issue")
 			after, err := s.reviewRun("o/r", 1)
@@ -287,9 +274,6 @@ func TestCommandResumeRejectsLegacy(t *testing.T) {
 			before, err := s.reviewRun("o/r", 1)
 			require.NoError(t, err)
 			eventsBefore := engineerCount(t, s, "run_events")
-			run, err := s.GetLauncherRun(t.Context(), "o/r", 1)
-			require.NoError(t, err)
-			require.ErrorContains(t, s.CheckResumeEligibility(t.Context(), run.ID), "legacy PM runs are read-only")
 			result, err := s.CommandResume("o/r", 1, true, "operator", "inspect")
 			require.ErrorContains(t, err, "legacy PM runs are read-only")
 			require.Nil(t, result)

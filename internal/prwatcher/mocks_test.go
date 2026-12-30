@@ -6,7 +6,6 @@ package prwatcher
 
 import (
 	"math/big"
-	"time"
 
 	mock "github.com/stretchr/testify/mock"
 	"github.com/uuta/sushisoup/internal/gh"
@@ -2469,68 +2468,6 @@ func (_c *MockStore_PruneCIRetryValidationUnavailable_Call) Return(cIRetryMutati
 }
 
 func (_c *MockStore_PruneCIRetryValidationUnavailable_Call) RunAndReturn(run func(s string, n int, cIRetryPrune store.CIRetryPrune) (store.CIRetryMutation, error)) *MockStore_PruneCIRetryValidationUnavailable_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
-// QueuedFirstClaimTime provides a mock function for the type MockStore
-func (_mock *MockStore) QueuedFirstClaimTime(s string) (*time.Time, error) {
-	ret := _mock.Called(s)
-
-	if len(ret) == 0 {
-		panic("no return value specified for QueuedFirstClaimTime")
-	}
-
-	var r0 *time.Time
-	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string) (*time.Time, error)); ok {
-		return returnFunc(s)
-	}
-	if returnFunc, ok := ret.Get(0).(func(string) *time.Time); ok {
-		r0 = returnFunc(s)
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(*time.Time)
-		}
-	}
-	if returnFunc, ok := ret.Get(1).(func(string) error); ok {
-		r1 = returnFunc(s)
-	} else {
-		r1 = ret.Error(1)
-	}
-	return r0, r1
-}
-
-// MockStore_QueuedFirstClaimTime_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'QueuedFirstClaimTime'
-type MockStore_QueuedFirstClaimTime_Call struct {
-	*mock.Call
-}
-
-// QueuedFirstClaimTime is a helper method to define mock.On call
-//   - s string
-func (_e *MockStore_Expecter) QueuedFirstClaimTime(s any) *MockStore_QueuedFirstClaimTime_Call {
-	return &MockStore_QueuedFirstClaimTime_Call{Call: _e.mock.On("QueuedFirstClaimTime", s)}
-}
-
-func (_c *MockStore_QueuedFirstClaimTime_Call) Run(run func(s string)) *MockStore_QueuedFirstClaimTime_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 string
-		if args[0] != nil {
-			arg0 = args[0].(string)
-		}
-		run(
-			arg0,
-		)
-	})
-	return _c
-}
-
-func (_c *MockStore_QueuedFirstClaimTime_Call) Return(time1 *time.Time, err error) *MockStore_QueuedFirstClaimTime_Call {
-	_c.Call.Return(time1, err)
-	return _c
-}
-
-func (_c *MockStore_QueuedFirstClaimTime_Call) RunAndReturn(run func(s string) (*time.Time, error)) *MockStore_QueuedFirstClaimTime_Call {
 	_c.Call.Return(run)
 	return _c
 }

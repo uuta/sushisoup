@@ -1,7 +1,6 @@
 package store
 
 const (
-	RunEventEnqueued                = "run_enqueued" // The run command inserted a ready row.
 	RunEventPlanningCompetition     = "planning_competition"
 	RunEventEngineerSessionObserved = "engineer_session_observed"     // Successful Engineer delivery observed a different CLI session.
 	RunEventLegacyMetadata          = "legacy_metadata"               // Unused historical metadata archived by migration 032.
@@ -26,7 +25,6 @@ const (
 )
 
 var runEventKinds = map[string]string{
-	RunEventEnqueued:                "run",
 	RunEventPlanningCompetition:     "pm-step-service",
 	RunEventEngineerSessionObserved: "pm-step-service",
 	RunEventLegacyMetadata:          "032_legacy_metadata",

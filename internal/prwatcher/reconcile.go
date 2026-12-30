@@ -9,7 +9,6 @@ import (
 	"math/big"
 	"os"
 	"strconv"
-	"time"
 
 	"github.com/uuta/sushisoup/internal/herdr"
 	"github.com/uuta/sushisoup/internal/prwatcher/internal/watcherrors"
@@ -41,7 +40,6 @@ type Store interface {
 	MarkDone(string, int, *store.WatcherMetadata, []string) (*store.WatcherRun, error)
 	MarkPRWatcherFixing(string, int, *big.Int, store.PRFields) (*store.WatcherRun, error)
 	UpdatePRFields(string, int, store.PRFields) (*store.WatcherRun, error)
-	QueuedFirstClaimTime(string) (*time.Time, error)
 	ForeignCommitCheck(string, int, int, string, string) (*store.ForeignCommitObservation, string, error)
 	AcknowledgePRReviewContractComment(*store.WatcherRun) (*store.WatcherRun, error)
 	ResetPRReviewContract(*store.WatcherRun, string, string) (*store.WatcherRun, error)

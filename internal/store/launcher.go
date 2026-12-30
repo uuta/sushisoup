@@ -22,10 +22,6 @@ type LauncherRun struct {
 	Lease                                *time.Time
 	// ReadyEvent identifies the status:ready label-add event authorizing this claim.
 	ReadyEvent string
-	// FirstQueuedStart identifies a command-queued ready row with no prior claim.
-	FirstQueuedStart bool
-	// QueuedWorkspacePending remains true across reclaims until preparation is evidenced.
-	QueuedWorkspacePending bool
 }
 
 func (r LauncherRun) Generation() string {
@@ -40,14 +36,9 @@ func (r LauncherRun) Mode() string {
 	return v
 }
 func scanLauncher(row pgx.Row) (r LauncherRun, e error) {
-	e = row.Scan(launcherFields(&r)...)
+	e = row.Scan(&r.Repo, &r.Issue, &r.Status, &r.Runner, &r.Machine, &r.PR, &r.Metadata, &r.Parent, &r.Branch, &r.LockedBy, &r.Lease, &r.Worktree, &r.Window, &r.ID)
 	return
 }
-
-func launcherFields(r *LauncherRun) []any {
-	return []any{&r.Repo, &r.Issue, &r.Status, &r.Runner, &r.Machine, &r.PR, &r.Metadata, &r.Parent, &r.Branch, &r.LockedBy, &r.Lease, &r.Worktree, &r.Window, &r.ID}
-}
-
 func validRepository(repo string) error {
 	parts := strings.Split(repo, "/")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" || strings.ContainsFunc(repo, unicode.IsSpace) {
@@ -64,15 +55,14 @@ func (s *Store) ListClaimCandidates(ctx context.Context, repos []string) ([]Laun
 			return nil, e
 		}
 	}
-	rows, e := s.conn.Query(ctx, listClaimCandidatesSQL, repos)
+	rows, e := s.conn.Query(ctx, "SELECT "+launcherColumns+" FROM agent_runs WHERE repository_full_name=ANY($1) ORDER BY updated_at ASC", repos)
 	if e != nil {
 		return nil, e
 	}
 	defer rows.Close()
 	out := []LauncherRun{}
 	for rows.Next() {
-		var r LauncherRun
-		e := rows.Scan(append(launcherFields(&r), &r.FirstQueuedStart, &r.QueuedWorkspacePending)...)
+		r, e := scanLauncher(rows)
 		if e != nil {
 			return nil, e
 		}
@@ -115,28 +105,18 @@ func UUID() (string, error) {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:]), nil
 }
 func NewClaim(repo string, issue int, parent, short string, id Identity, now time.Time) (LauncherRun, error) {
-	r, err := NewQueuedRun(repo, issue, parent, short, id)
-	r.Status = "claimed"
-	r.LockedBy, r.Lease = claimLease(id, now)
-	return r, err
-}
-
-func claimLease(id Identity, now time.Time) (*string, *time.Time) {
-	owner := id.Runner + "@" + id.Machine
-	lease := now.Add(900 * time.Second)
-	return &owner, &lease
-}
-
-func NewQueuedRun(repo string, issue int, parent, short string, id Identity) (LauncherRun, error) {
-	r := LauncherRun{Run: Run{Repo: repo, Issue: issue, Status: "ready", Runner: id.Runner, Machine: id.Machine}, Parent: parent, Branch: fmt.Sprintf("feat/%d", issue), Worktree: fmt.Sprint(issue), Window: fmt.Sprintf("%s-%d", short, issue)}
+	r := LauncherRun{Run: Run{Repo: repo, Issue: issue, Status: "claimed", Runner: id.Runner, Machine: id.Machine}, Parent: parent, Branch: fmt.Sprintf("feat/%d", issue), Worktree: fmt.Sprint(issue), Window: fmt.Sprintf("%s-%d", short, issue)}
 	if e := validRepository(repo); e != nil {
 		return r, e
 	}
 	if issue <= 0 {
 		return r, errors.New("github_issue_number must be a positive integer")
 	}
-
-	for _, field := range []struct{ name, value string }{{"parent_branch", parent}, {"branch_name", r.Branch}, {"runner_id", id.Runner}, {"machine_id", id.Machine}, {"tmux_window", r.Window}} {
+	owner := id.Runner + "@" + id.Machine
+	r.LockedBy = &owner
+	lease := now.Add(900 * time.Second)
+	r.Lease = &lease
+	for _, field := range []struct{ name, value string }{{"parent_branch", parent}, {"branch_name", r.Branch}, {"runner_id", id.Runner}, {"machine_id", id.Machine}, {"locked_by", owner}, {"tmux_window", r.Window}} {
 		if strings.TrimSpace(field.value) == "" {
 			return r, fmt.Errorf("%s must be non-empty", field.name)
 		}
@@ -151,68 +131,15 @@ func NewQueuedRun(repo string, issue int, parent, short string, id Identity) (La
 	r.Metadata = map[string]any{"engineer_terminal_backend": "herdr", "review_backend": "noninteractive", "orchestration_mode": "finite_steps", "orchestration_generation": generation}
 	return r, nil
 }
-
-// AcquireClaim inserts the direct label claim. ErrNoRows means another launch won.
 func (s *Store) AcquireClaim(ctx context.Context, r LauncherRun) (LauncherRun, error) {
-	r.Status = "claimed"
-	return insertLauncherRun(ctx, s.conn, r)
-}
-
-// EnqueueRun commits the command trigger alongside the ready row.
-func (s *Store) EnqueueRun(ctx context.Context, r LauncherRun) (LauncherRun, error) {
-	r.Status, r.LockedBy, r.Lease = "ready", nil, nil
-	tx, err := s.conn.Begin(ctx)
-	if err != nil {
-		return LauncherRun{}, err
-	}
-	defer tx.Rollback(ctx)
-	run, err := insertLauncherRun(ctx, tx, r)
-	if err != nil {
-		return LauncherRun{}, err
-	}
-	if err := appendRunEvent(ctx, tx, run.ID, RunEventEnqueued, runEventKinds[RunEventEnqueued], run.Generation(), map[string]any{}); err != nil {
-		return LauncherRun{}, err
-	}
-	return run, tx.Commit(ctx)
-}
-
-func insertLauncherRun(ctx context.Context, db reviewDB, r LauncherRun) (LauncherRun, error) {
-	return scanLauncher(db.QueryRow(ctx, insertLauncherRunSQL, pgx.NamedArgs{
-		"repository_full_name": r.Repo,
-		"github_issue_number":  r.Issue,
-		"parent_branch":        r.Parent,
-		"branch_name":          r.Branch,
-		"status":               r.Status,
-		"runner_id":            r.Runner,
-		"machine_id":           r.Machine,
-		"locked_by":            r.LockedBy,
-		"lease_until":          r.Lease,
-		"worktree_basename":    r.Worktree,
-		"tmux_window":          r.Window,
+	result, e := scanLauncher(s.conn.QueryRow(ctx, acquireClaimSQL, pgx.NamedArgs{
 		"ready_event":          r.ReadyEvent,
-		"metadata":             r.Metadata,
+		"repository_full_name": r.Repo, "github_issue_number": r.Issue, "parent_branch": r.Parent, "branch_name": r.Branch, "status": "claimed", "runner_id": r.Runner, "machine_id": r.Machine, "locked_by": r.LockedBy, "lease_until": r.Lease, "worktree_basename": r.Worktree, "tmux_window": r.Window, "review_result_relative_path": "tmp/review-result.json", "review_backend": "noninteractive", "orchestration_mode": "finite_steps", "orchestration_generation": r.Generation(),
 	}))
-}
-
-// ClaimReady takes an observed ready row by ID. ErrNoRows means the selection
-// no longer matches or the row does not have the supported execution policy.
-func (s *Store) ClaimReady(ctx context.Context, observed LauncherRun, event string, id Identity, now time.Time) (LauncherRun, error) {
-	generation, err := UUID()
-	if err != nil {
-		return LauncherRun{}, err
+	if errors.Is(e, pgx.ErrNoRows) {
+		e = fmt.Errorf("agent_runs claim requires an absent or ready row with the finite noninteractive backend for %s#%d", r.Repo, r.Issue)
 	}
-	owner, lease := claimLease(id, now)
-	return scanLauncher(s.conn.QueryRow(ctx, claimReadySQL, pgx.NamedArgs{
-		"run_id": observed.ID, "observed_generation": observed.Generation(),
-		"runner_id": id.Runner, "machine_id": id.Machine, "locked_by": owner, "lease_until": lease,
-		"orchestration_generation": generation, "ready_event": event, "first_start": observed.FirstQueuedStart,
-	}))
-}
-
-func (s *Store) QueuedFirstClaimTime(runID string) (*time.Time, error) {
-	var at *time.Time
-	err := s.conn.QueryRow(reviewContext, "SELECT CASE WHEN "+runEnqueuedSQL+" THEN "+firstClaimTimeSQL+" END FROM agent_runs WHERE run_id=$1", runID).Scan(&at)
-	return at, err
+	return result, e
 }
 
 // CancelClaim releases only the acquired pre-dispatch state. A resumed PR may

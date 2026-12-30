@@ -64,19 +64,9 @@ func (s *reconcileState) foreignCommits() (*store.WatcherRun, bool, error) {
 }
 
 func (s *reconcileState) checkForeignCommits(repo string, pr int) (*store.ForeignCommitObservation, error) {
-	firstClaim, err := s.db.QueuedFirstClaimTime(s.run.RunID)
-	if err != nil {
-		return nil, err
-	}
-	var claimed time.Time
-	if firstClaim == nil {
-		var ok bool
-		claimed, ok = parseTimestamp(s.run.CreatedAt)
-		if !ok {
-			return nil, runtimeError("run has no usable created_at")
-		}
-	} else {
-		claimed = *firstClaim
+	claimed, ok := parseTimestamp(s.run.CreatedAt)
+	if !ok {
+		return nil, runtimeError("run has no usable created_at")
 	}
 	commits, err := s.ciClient.FetchPRCommits(repo, pr)
 	if err != nil {
