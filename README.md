@@ -16,7 +16,7 @@ License: [Apache-2.0](LICENSE)
 
 To see what a run records without installing anything, read [one real run, from issue to merged PR](docs/run-evidence.md). It shows the issue contract, the reviewed diff, the Reviewers' findings, which findings were rejected, and the cost.
 
-Write an issue and add `status:ready`. sushisoup plans the work, starts a coding agent (the Engineer) in its own git worktree, reviews the result with separate agents, and opens a PR. It then checks CI, merge conflicts, and review comments until the PR is ready to merge. You review and merge it yourself.
+Write an issue and run `sushisoup run 'owner/repo#123'` or add `status:ready`. sushisoup plans the work, starts a coding agent (the Engineer) in its own git worktree, reviews the result with separate agents, and opens a PR. It then checks CI, merge conflicts, and review comments until the PR is ready to merge. You review and merge it yourself.
 
 sushisoup runs `codex`, `claude`, `opencode`, and `agy` for Engineer, PM, and review roles. Each CLI handles its own login; sushisoup stores no model API keys.
 On Linux, `sakana` (Sakana Code) is also available for PM and all review roles.
@@ -33,7 +33,7 @@ model. With the default primary, run
   <img src="docs/assets/flow.png" alt="An issue moves along a conveyor-belt lane: you add status:ready, the Launcher claims it, the PM prepares the assignment, the Engineer implements and commits, Reviewers check the commit read-only in a sandbox, the PM opens the PR, and the PR watcher checks CI, conflicts, and comments until the PR is status:ready-to-merge and you merge it. Required fixes from the Reviewers or the PR watcher go back to the Engineer. If the run cannot continue safely it becomes status:blocked until you run sushisoup resume." width="880">
 </p>
 
-1. **You** label an issue `status:ready`.
+1. **You** run `sushisoup run` for an issue or label it `status:ready`.
 2. **Launcher** claims it and creates a worktree on branch `feat/<issue number>`. The issue label becomes `status:in-progress`.
 3. **PM** reads the issue body and prepares an assignment.
 4. **Engineer** implements the change in a terminal you can watch through Herdr, commits it, and submits the result.
@@ -119,7 +119,7 @@ If you already run the sushisoup launchd jobs, see [Switch from launchd to sushi
 
 ### Give sushisoup an issue
 
-Put the goal, requested changes, non-goals, acceptance criteria, and required verification in the **issue body**. Then add `status:ready`. To target a branch other than the configured default, add one `base:<branch>` label before the first claim. The branch must already exist on origin. See [choosing a run base](docs/sushisoup.md#choosing-a-run-base).
+Put the goal, requested changes, non-goals, acceptance criteria, and required verification in the **issue body**. Then start it with `sushisoup run 'owner/repo#123'` or add `status:ready`. Use either `--base BRANCH` with the command or one `base:<branch>` label to target an existing branch on origin. If you started the runner with `sushisoup up --config PATH`, pass the same `--config PATH` to `sushisoup run`. See [starting a run from the command line](docs/sushisoup.md#starting-a-run-from-the-command-line).
 
 The issue body is the work contract. Issue comments are not included in that contract. Edit the body to change requirements; do not rely on a comment to update an assignment already in progress.
 

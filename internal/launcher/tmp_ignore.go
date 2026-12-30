@@ -10,15 +10,15 @@ import (
 	"github.com/uuta/sushisoup/internal/worktree"
 )
 
-func TmpIgnoreWarningBody(repo string, issue int) string {
-	return fmt.Sprintf("Warning: `tmp/` is not ignored in %s. Scratch files such as tmp/review-result.json could be committed by a broad git add; add `tmp/` to .gitignore. sushisoup does not change .gitignore.\nhttps://github.com/%s/issues/%d", repo, repo, issue)
+func TmpIgnoreWarningBody(repo, issueURL string) string {
+	return fmt.Sprintf("Warning: `tmp/` is not ignored in %s. Scratch files such as tmp/review-result.json could be committed by a broad git add; add `tmp/` to .gitignore. sushisoup does not change .gitignore.\n%s", repo, issueURL)
 }
 
-func TmpIgnoreSlackText(repo string, issue int) string {
-	return fmt.Sprintf("sushisoup tmp ignore [warning]\n%s#%d\nhttps://github.com/%s/issues/%d\nrepo: %s\nfix: add tmp/ to .gitignore (sushisoup does not change it)", repo, issue, repo, issue, repo)
+func TmpIgnoreSlackText(repo string, issue int, issueURL string) string {
+	return fmt.Sprintf("sushisoup tmp ignore [warning]\n%s#%d\n%s\nrepo: %s\nfix: add tmp/ to .gitignore (sushisoup does not change it)", repo, issue, issueURL, repo)
 }
 
-func (c cycle) warnTmpIgnore(run store.LauncherRun, tree string) {
+func (c cycle) warnTmpIgnore(run store.LauncherRun, i issue, tree string) {
 	if _, present := run.Metadata["tmp_ignore_warning"]; present {
 		return
 	}
@@ -42,13 +42,13 @@ func (c cycle) warnTmpIgnore(run store.LauncherRun, tree string) {
 		c.log("WARN: tmp ignore warning marker not recorded for %s#%d (%T); skipping notice", run.Repo, run.Issue, err)
 		return
 	}
-	body := TmpIgnoreWarningBody(run.Repo, run.Issue)
-	if result := c.gh.Run([]string{"issue", "comment", fmt.Sprint(run.Issue), "--repo", run.Repo, "--body", body}); result.Code != 0 {
+	body := TmpIgnoreWarningBody(run.Repo, i.URL)
+	if result := c.gh.Run([]string{"issue", "comment", fmt.Sprint(run.Issue), "--repo", i.host + "/" + run.Repo, "--body", body}); result.Code != 0 {
 		c.log("WARN: tmp ignore warning comment failed for %s#%d", run.Repo, run.Issue)
 	}
 	if c.lookup != nil {
 		if url := strings.TrimSpace(c.lookup("SUSHISOUP_SLACK_WEBHOOK_URL")); url != "" {
-			if err := c.post(url, TmpIgnoreSlackText(run.Repo, run.Issue)); err != nil {
+			if err := c.post(url, TmpIgnoreSlackText(run.Repo, run.Issue, i.URL)); err != nil {
 				c.log("WARN: tmp ignore warning Slack post failed for %s#%d (%T)", run.Repo, run.Issue, err)
 			}
 		}

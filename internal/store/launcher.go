@@ -21,7 +21,8 @@ type LauncherRun struct {
 	LockedBy                             *string
 	Lease                                *time.Time
 	// ReadyEvent identifies the status:ready label-add event authorizing this claim.
-	ReadyEvent string
+	ReadyEvent                                           string
+	CommandQueued, PreviouslyClaimed, GuardUnusedFeature bool
 }
 
 func (r LauncherRun) Generation() string {
@@ -35,8 +36,13 @@ func (r LauncherRun) Mode() string {
 	}
 	return v
 }
+func (r *LauncherRun) scan(row pgx.Row, extra ...any) error {
+	fields := []any{&r.Repo, &r.Issue, &r.Status, &r.Runner, &r.Machine, &r.PR, &r.Metadata, &r.Parent, &r.Branch, &r.LockedBy, &r.Lease, &r.Worktree, &r.Window, &r.ID}
+	return row.Scan(append(fields, extra...)...)
+}
+
 func scanLauncher(row pgx.Row) (r LauncherRun, e error) {
-	e = row.Scan(&r.Repo, &r.Issue, &r.Status, &r.Runner, &r.Machine, &r.PR, &r.Metadata, &r.Parent, &r.Branch, &r.LockedBy, &r.Lease, &r.Worktree, &r.Window, &r.ID)
+	e = r.scan(row)
 	return
 }
 func validRepository(repo string) error {
@@ -55,15 +61,15 @@ func (s *Store) ListClaimCandidates(ctx context.Context, repos []string) ([]Laun
 			return nil, e
 		}
 	}
-	rows, e := s.conn.Query(ctx, "SELECT "+launcherColumns+" FROM agent_runs WHERE repository_full_name=ANY($1) ORDER BY updated_at ASC", repos)
+	rows, e := s.conn.Query(ctx, launcherCandidateSQL, repos)
 	if e != nil {
 		return nil, e
 	}
 	defer rows.Close()
 	out := []LauncherRun{}
 	for rows.Next() {
-		r, e := scanLauncher(rows)
-		if e != nil {
+		var r LauncherRun
+		if e := r.scan(rows, &r.CommandQueued, &r.PreviouslyClaimed, &r.GuardUnusedFeature); e != nil {
 			return nil, e
 		}
 		out = append(out, r)
@@ -131,30 +137,87 @@ func NewClaim(repo string, issue int, parent, short string, id Identity, now tim
 	r.Metadata = map[string]any{"engineer_terminal_backend": "herdr", "review_backend": "noninteractive", "orchestration_mode": "finite_steps", "orchestration_generation": generation}
 	return r, nil
 }
-func (s *Store) AcquireClaim(ctx context.Context, r LauncherRun) (LauncherRun, error) {
-	result, e := scanLauncher(s.conn.QueryRow(ctx, acquireClaimSQL, pgx.NamedArgs{
-		"ready_event":          r.ReadyEvent,
-		"repository_full_name": r.Repo, "github_issue_number": r.Issue, "parent_branch": r.Parent, "branch_name": r.Branch, "status": "claimed", "runner_id": r.Runner, "machine_id": r.Machine, "locked_by": r.LockedBy, "lease_until": r.Lease, "worktree_basename": r.Worktree, "tmux_window": r.Window, "review_result_relative_path": "tmp/review-result.json", "review_backend": "noninteractive", "orchestration_mode": "finite_steps", "orchestration_generation": r.Generation(),
+
+type ExistingRunError struct{ Run LauncherRun }
+
+func (e *ExistingRunError) Error() string {
+	return fmt.Sprintf("run %s already exists for %s#%d (status %s)", e.Run.ID, e.Run.Repo, e.Run.Issue, e.Run.Status)
+}
+
+func insertLauncherRun(ctx context.Context, db reviewDB, r LauncherRun) (LauncherRun, error) {
+	metadata := maps.Clone(r.Metadata)
+	metadata["ready_label_event"] = r.ReadyEvent
+	run, err := scanLauncher(db.QueryRow(ctx, insertLauncherSQL, pgx.NamedArgs{
+		"repo": r.Repo, "issue": r.Issue, "parent": r.Parent, "branch": r.Branch,
+		"status": r.Status, "runner": r.Runner, "machine": r.Machine, "locked_by": r.LockedBy,
+		"lease_until": r.Lease, "worktree": r.Worktree, "window": r.Window, "metadata": metadata,
 	}))
-	if errors.Is(e, pgx.ErrNoRows) {
-		e = fmt.Errorf("agent_runs claim requires an absent or ready row with the finite noninteractive backend for %s#%d", r.Repo, r.Issue)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// A separate statement sees the winner even when INSERT waited for an
+		// uncommitted row at the unique key.
+		existing, err := scanLauncher(db.QueryRow(ctx, "SELECT "+launcherColumns+" FROM agent_runs WHERE repository_full_name=$1 AND github_issue_number=$2", r.Repo, r.Issue))
+		if err != nil {
+			return LauncherRun{}, err
+		}
+		return LauncherRun{}, &ExistingRunError{Run: existing}
 	}
-	return result, e
+	return run, err
+}
+
+func (s *Store) AcquireClaim(ctx context.Context, r LauncherRun) (LauncherRun, error) {
+	r.Status = "claimed"
+	return insertLauncherRun(ctx, s.conn, r)
+}
+
+func (s *Store) EnqueueRun(ctx context.Context, r LauncherRun, alternateBase bool) (LauncherRun, error) {
+	r.Status, r.LockedBy, r.Lease = "ready", nil, nil
+	tx, err := s.conn.Begin(ctx)
+	if err != nil {
+		return LauncherRun{}, err
+	}
+	defer tx.Rollback(ctx)
+	run, err := insertLauncherRun(ctx, tx, r)
+	if err != nil {
+		return LauncherRun{}, err
+	}
+	err = appendTypedRunEvent(ctx, tx, run.ID, RunEventEnqueued, runEventKinds[RunEventEnqueued], run.Generation(),
+		map[string]bool{"alternate_base": alternateBase})
+	if err != nil {
+		return LauncherRun{}, err
+	}
+	return run, tx.Commit(ctx)
+}
+
+func (s *Store) ClaimReady(ctx context.Context, r LauncherRun, now time.Time) (LauncherRun, error) {
+	reclaim := !r.CommandQueued || r.PreviouslyClaimed
+	generation := r.Generation()
+	if reclaim {
+		var err error
+		generation, err = UUID()
+		if err != nil {
+			return LauncherRun{}, err
+		}
+	}
+	return scanLauncher(s.conn.QueryRow(ctx, claimReadySQL, pgx.NamedArgs{
+		"id": r.ID, "runner": s.Identity.Runner, "machine": s.Identity.Machine,
+		"locked_by": s.Identity.Runner + "@" + s.Identity.Machine, "lease_until": now.Add(900 * time.Second),
+		"generation": generation, "expected_generation": r.Generation(), "reclaim": reclaim, "ready_event": r.ReadyEvent,
+	}))
 }
 
 // CancelClaim releases only the acquired pre-dispatch state. A resumed PR may
 // already have progressed in the watcher under the same generation.
 func (s *Store) CancelClaim(ctx context.Context, r LauncherRun, reason string) error {
-	_, e := scanLauncher(s.conn.QueryRow(ctx, "UPDATE agent_runs SET "+transitionAssignment("agent_runs.status", "'cancelled'")+",block_reason=NULL,locked_by=NULL,lease_until=NULL,metadata=metadata||$1::jsonb WHERE repository_full_name=$2 AND github_issue_number=$3 AND metadata->>'orchestration_generation'=$4 AND status=$5 AND status IN ('claimed','pr_open') RETURNING "+launcherColumns, map[string]any{"cancel_reason": reason}, r.Repo, r.Issue, r.Generation(), r.Status))
+	_, e := scanLauncher(s.conn.QueryRow(ctx, "UPDATE agent_runs SET "+transitionAssignment("agent_runs.status", "'cancelled'")+",block_reason=NULL,locked_by=NULL,lease_until=NULL,metadata=metadata||$1::jsonb WHERE run_id=$2 AND metadata->>'orchestration_generation'=$3 AND status=$4 AND status IN ('claimed','pr_open') RETURNING "+launcherColumns, map[string]any{"cancel_reason": reason}, r.ID, r.Generation(), r.Status))
 	if errors.Is(e, pgx.ErrNoRows) {
-		_, e = s.GetLauncherRun(ctx, r.Repo, r.Issue)
+		_, e = scanLauncher(s.conn.QueryRow(ctx, "SELECT "+launcherColumns+" FROM agent_runs WHERE run_id=$1", r.ID))
 	}
 	return e
 }
 
 // RecordTmpIgnoreWarning reserves the notice before either external delivery.
 func (s *Store) RecordTmpIgnoreWarning(ctx context.Context, r LauncherRun, at time.Time) (bool, error) {
-	tag, err := s.conn.Exec(ctx, `UPDATE agent_runs SET metadata=metadata||$1::jsonb WHERE repository_full_name=$2 AND github_issue_number=$3 AND metadata->>'orchestration_generation'=$4 AND NOT (metadata ? 'tmp_ignore_warning')`, map[string]any{"tmp_ignore_warning": map[string]any{"at": PythonTimestamp(at)}}, r.Repo, r.Issue, r.Generation())
+	tag, err := s.conn.Exec(ctx, `UPDATE agent_runs SET metadata=metadata||$1::jsonb WHERE run_id=$2 AND metadata->>'orchestration_generation'=$3 AND NOT (metadata ? 'tmp_ignore_warning')`, map[string]any{"tmp_ignore_warning": map[string]any{"at": PythonTimestamp(at)}}, r.ID, r.Generation())
 	return tag.RowsAffected() == 1, err
 }
 
@@ -182,7 +245,7 @@ func (s *Store) EnqueuePlanning(ctx context.Context, expected LauncherRun, input
 		return e
 	}
 	defer tx.Rollback(ctx)
-	r, e := scanLauncher(tx.QueryRow(ctx, "SELECT "+launcherColumns+" FROM agent_runs WHERE repository_full_name=$1 AND github_issue_number=$2 FOR UPDATE", expected.Repo, expected.Issue))
+	r, e := scanLauncher(tx.QueryRow(ctx, "SELECT "+launcherColumns+" FROM agent_runs WHERE run_id=$1 FOR UPDATE", expected.ID))
 	if e != nil {
 		return e
 	}

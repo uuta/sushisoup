@@ -186,7 +186,7 @@ func TestCancelledResumeLifecycle(t *testing.T) {
 	launcherExec(t, s, "UPDATE agent_runs SET "+transitionAssignment("status", "'cancelled'")+`,metadata=metadata || '{"cancel_reason":"test cancellation","herdr_workspace_close":{"state":"closed"},"engineer_assignment":{"step_id":"old"}}'`)
 	_, err = s.CommandResume("o/r", 1, false, "owner", "inspection complete")
 	require.NoError(t, err)
-	claimed, err := s.AcquireClaim(ctx, launcherClaim(t, s, 1))
+	claimed, err := s.ClaimReady(ctx, original, time.Now())
 	require.NoError(t, err)
 	require.Equal(t, original.ID, claimed.ID)
 	require.NotEqual(t, original.Generation(), claimed.Generation())

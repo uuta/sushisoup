@@ -13,7 +13,7 @@ import (
 
 const foreignCommitsShown = 10
 
-// foreignCommits stops a PR whose commits predate the run's first claim. Such
+// foreignCommits stops a PR whose commits predate the run's first claim (created_at for label runs). Such
 // commits are reachable from the PR head but not from its base, which means the
 // PR targets the wrong base. Base syncs bring only commits reachable from the
 // base, so GitHub omits them from the PR commit list. Each PR number/head/base
@@ -64,7 +64,11 @@ func (s *reconcileState) foreignCommits() (*store.WatcherRun, bool, error) {
 }
 
 func (s *reconcileState) checkForeignCommits(repo string, pr int) (*store.ForeignCommitObservation, error) {
-	claimed, ok := parseTimestamp(s.run.CreatedAt)
+	timestamp := s.run.FirstClaimAt
+	if timestamp == "" {
+		timestamp = s.run.CreatedAt
+	}
+	claimed, ok := parseTimestamp(timestamp)
 	if !ok {
 		return nil, runtimeError("run has no usable created_at")
 	}

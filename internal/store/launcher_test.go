@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/stretchr/testify/require"
 	"strings"
 	"sync"
@@ -108,9 +109,9 @@ func TestLauncherClaims(t *testing.T) {
 				results := make(chan error, 2)
 				var wg sync.WaitGroup
 				for _, conn := range []*Store{s, other} {
-					payload := launcherClaim(t, conn, 1)
+					payload := r
 					wg.Add(1)
-					go func(c *Store) { defer wg.Done(); <-start; _, e := c.AcquireClaim(ctx, payload); results <- e }(conn)
+					go func(c *Store) { defer wg.Done(); <-start; _, e := c.ClaimReady(ctx, payload, time.Now()); results <- e }(conn)
 				}
 				close(start)
 				wg.Wait()
@@ -124,7 +125,7 @@ func TestLauncherClaims(t *testing.T) {
 				require.Equal(t, 1, wins)
 				return
 			}
-			got, e := s.AcquireClaim(ctx, launcherClaim(t, s, 1))
+			got, e := s.ClaimReady(ctx, r, time.Now())
 			if name == "launcher-missing-backend" || name == "launcher-legacy-normal" {
 				require.Error(t, e)
 				return
@@ -213,7 +214,7 @@ func TestLauncherPlanning(t *testing.T) {
 				}
 				launcherExec(t, s, `INSERT INTO pm_step_executions(step_execution_id,agent_run_id,run_generation,step_kind,dedupe_key,input_sha256,input,state,deadline_at,process_pid,process_group_id,result,result_sha256,completed_at) VALUES(gen_random_uuid(),$1,$2,'planning','old',repeat('0',64),'{}',$3,now()+interval '900 seconds',$4,$4,CASE WHEN $3='completed' THEN '{}'::jsonb END,CASE WHEN $3='completed' THEN repeat('0',64) END,CASE WHEN $3='completed' THEN now() END)`, r.ID, r.Generation(), state, pid)
 				launcherExec(t, s, `UPDATE agent_runs SET status='ready'`)
-				r, e = s.AcquireClaim(ctx, launcherClaim(t, s, 1))
+				r, e = s.ClaimReady(ctx, r, time.Now())
 				require.NoError(t, e)
 				var got, code string
 				var retainedPID *int
@@ -306,7 +307,7 @@ func TestRecordTmpIgnoreWarning(t *testing.T) {
 			require.False(t, recorded)
 			require.NoError(t, s.CancelClaim(ctx, run, "test"))
 			launcherExec(t, s, `UPDATE agent_runs SET status='ready'`)
-			reclaimed, err := s.AcquireClaim(ctx, launcherClaim(t, s, 1))
+			reclaimed, err := s.ClaimReady(ctx, run, time.Now())
 			require.NoError(t, err)
 			require.NotEqual(t, run.Generation(), reclaimed.Generation())
 			require.Equal(t, after.Metadata["tmp_ignore_warning"], reclaimed.Metadata["tmp_ignore_warning"])
@@ -333,7 +334,7 @@ func TestReclaimKeepsFirstClaimBase(t *testing.T) {
 	require.Len(t, known, 1)
 	require.Equal(t, "ready", known[0].Status)
 	require.Equal(t, "release", known[0].Parent)
-	reclaimed, err := s.AcquireClaim(ctx, launcherClaim(t, s, 1))
+	reclaimed, err := s.ClaimReady(ctx, known[0], time.Now())
 	require.NoError(t, err)
 	require.Equal(t, "release", reclaimed.Parent)
 	require.NotEqual(t, first.Generation(), reclaimed.Generation())
@@ -355,7 +356,7 @@ func TestLauncherCancelledNeedsExplicitResume(t *testing.T) {
 			}
 			_, err = s.CommandResume("o/r", 1, false, "owner", "setup investigated")
 			require.NoError(t, err)
-			reclaimed, err := s.AcquireClaim(ctx, launcherClaim(t, s, 1))
+			reclaimed, err := s.ClaimReady(ctx, original, time.Now())
 			require.NoError(t, err)
 			require.Equal(t, original.ID, reclaimed.ID)
 			require.NotEqual(t, original.Generation(), reclaimed.Generation())
@@ -363,4 +364,125 @@ func TestLauncherCancelledNeedsExplicitResume(t *testing.T) {
 			require.NoError(t, s.EnqueuePlanning(ctx, reclaimed, map[string]any{"issue": 1}))
 		})
 	}
+}
+
+func TestCommandAndLabelCompeteForInitialInsert(t *testing.T) {
+	for _, commandFirst := range []bool{false, true} {
+		t.Run(fmt.Sprint("command first=", commandFirst), func(t *testing.T) {
+			s, _ := testStore(t)
+			ctx := context.Background()
+			command := launcherClaim(t, s, 1)
+			command.Parent = "release"
+			label := launcherClaim(t, s, 1)
+			label.ReadyEvent = "101"
+
+			var winner LauncherRun
+			var err error
+			if commandFirst {
+				winner, err = s.EnqueueRun(ctx, command, true)
+				require.NoError(t, err)
+				require.Equal(t, "ready", winner.Status)
+				require.Nil(t, winner.Lease)
+				require.Nil(t, winner.LockedBy)
+				require.Equal(t, "finite_steps", winner.Mode())
+				require.Equal(t, "herdr", winner.Metadata["engineer_terminal_backend"])
+				require.Equal(t, "noninteractive", winner.Metadata["review_backend"])
+				_, err = s.AcquireClaim(ctx, label)
+			} else {
+				winner, err = s.AcquireClaim(ctx, label)
+				require.NoError(t, err)
+				require.Equal(t, "claimed", winner.Status)
+				require.NotNil(t, winner.Lease)
+				require.Equal(t, "101", winner.Metadata["ready_label_event"])
+				_, err = s.EnqueueRun(ctx, command, true)
+			}
+			var conflict *ExistingRunError
+			require.ErrorAs(t, err, &conflict)
+			require.Equal(t, winner, conflict.Run)
+			current, err := s.GetLauncherRun(ctx, winner.Repo, winner.Issue)
+			require.NoError(t, err)
+			require.Equal(t, winner, current)
+			var count int
+			require.NoError(t, s.conn.QueryRow(ctx, `SELECT count(*) FROM run_events WHERE kind=$1 AND agent_run_id=$2`, RunEventEnqueued, winner.ID).Scan(&count))
+			if commandFirst {
+				require.Equal(t, 1, count)
+			} else {
+				require.Zero(t, count)
+			}
+		})
+	}
+}
+
+func TestQueuedClaimHistoryAndWorkspaceGuard(t *testing.T) {
+	s, _ := testStore(t)
+	ctx := context.Background()
+	initial := launcherClaim(t, s, 1)
+	initial.Parent, initial.Branch, initial.Worktree = "release", "feature/recorded", "recorded"
+	queued, err := s.EnqueueRun(ctx, initial, true)
+	require.NoError(t, err)
+	require.NoError(t, s.RegisterRunTransitionAlerts(ctx, []string{queued.Repo}))
+	var notices int
+	require.NoError(t, s.conn.QueryRow(ctx, `SELECT count(*) FROM monitor_notifications`).Scan(&notices))
+	require.Zero(t, notices)
+	launcherExec(t, s, `UPDATE agent_runs SET created_at='2026-11-15 07:00:00+00' WHERE run_id=$1`, queued.ID)
+
+	candidates, err := s.ListClaimCandidates(ctx, []string{queued.Repo})
+	require.NoError(t, err)
+	first := candidates[0]
+	require.True(t, first.CommandQueued)
+	require.False(t, first.PreviouslyClaimed)
+	require.True(t, first.GuardUnusedFeature)
+	claimed, err := s.ClaimReady(ctx, first, time.Now())
+	require.NoError(t, err)
+	require.Equal(t, queued.ID, claimed.ID)
+	require.Equal(t, queued.Generation(), claimed.Generation())
+	require.Equal(t, "claimed", claimed.Status)
+	require.NotNil(t, claimed.Lease)
+	require.NotContains(t, claimed.Metadata, "reclaimed")
+	require.NoError(t, s.CancelClaim(ctx, claimed, "issue_snapshot_read_failed"))
+	_, err = s.CommandResume(queued.Repo, queued.Issue, false, "operator", "read recovered")
+	require.NoError(t, err)
+	_, err = s.ClaimReady(ctx, first, time.Now())
+	require.Error(t, err, "a stale first-claim candidate cannot reclaim a resumed run")
+	candidates, err = s.ListClaimCandidates(ctx, []string{queued.Repo})
+	require.NoError(t, err)
+	ready := candidates[0]
+	require.True(t, ready.PreviouslyClaimed)
+	require.True(t, ready.GuardUnusedFeature)
+	reclaimed, err := s.ClaimReady(ctx, ready, time.Now())
+	require.NoError(t, err)
+	require.NotEqual(t, queued.Generation(), reclaimed.Generation())
+	require.Equal(t, true, reclaimed.Metadata["reclaimed"])
+	require.Equal(t, queued.Parent, reclaimed.Parent)
+	require.Equal(t, queued.Branch, reclaimed.Branch)
+	require.Equal(t, queued.Worktree, reclaimed.Worktree)
+	require.NoError(t, s.EnqueuePlanning(ctx, reclaimed, map[string]any{"issue": 1}))
+	candidates, err = s.ListClaimCandidates(ctx, []string{queued.Repo})
+	require.NoError(t, err)
+	require.False(t, candidates[0].GuardUnusedFeature)
+	launcherExec(t, s, `UPDATE agent_runs SET status='pr_open',pr_number=45 WHERE run_id=$1`, queued.ID)
+
+	// A historical label run only has a baseline and a newer reclaim record.
+	label, err := s.AcquireClaim(ctx, launcherClaim(t, s, 2))
+	require.NoError(t, err)
+	launcherExec(t, s, `UPDATE agent_runs SET status='ready',created_at='2026-11-15 07:00:00+00' WHERE run_id=$1`, label.ID)
+	launcherExec(t, s, `ALTER TABLE run_status_history DISABLE TRIGGER run_status_history_append_only`)
+	launcherExec(t, s, `UPDATE run_status_history SET event_kind='baseline' WHERE agent_run_id=$1 AND new_status='claimed'`, label.ID)
+	_, err = s.ClaimReady(ctx, label, time.Now())
+	require.NoError(t, err)
+	launcherExec(t, s, `UPDATE agent_runs SET status='pr_open',pr_number=46 WHERE run_id=$1`, label.ID)
+
+	runs, err := s.ListPRWatchRuns()
+	require.NoError(t, err)
+	require.Len(t, runs, 2)
+	require.Equal(t, queued.ID, runs[0].RunID)
+	var firstAt, laterAt time.Time
+	require.NoError(t, s.conn.QueryRow(ctx, `SELECT min(recorded_at),max(recorded_at) FROM run_status_history WHERE agent_run_id=$1 AND new_status='claimed'`, queued.ID).Scan(&firstAt, &laterAt))
+	require.True(t, firstAt.Before(laterAt))
+	got, err := time.Parse(time.RFC3339Nano, runs[0].FirstClaimAt)
+	require.NoError(t, err)
+	require.True(t, firstAt.Equal(got))
+	require.Equal(t, label.ID, runs[1].RunID)
+	require.Empty(t, runs[1].FirstClaimAt)
+	require.Equal(t, "2026-11-15T07:00:00+00:00", runs[1].CreatedAt)
 }

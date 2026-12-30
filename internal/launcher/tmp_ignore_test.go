@@ -91,13 +91,13 @@ func TestTmpIgnoreWarningDispatch(t *testing.T) {
 				if name == "comment-error" {
 					code = 1
 				}
-				github.EXPECT().Run([]string{"issue", "comment", "1", "--repo", repo.FullName, "--body", TmpIgnoreWarningBody(repo.FullName, 1)}).Run(func(_ []string) { require.True(t, markerWritten) }).Return(gh.Result{Code: code}).Once()
+				github.EXPECT().Run([]string{"issue", "comment", "1", "--repo", gh.ResidualHost + "/" + repo.FullName, "--body", TmpIgnoreWarningBody(repo.FullName, "https://example.invalid/issue")}).Run(func(_ []string) { require.True(t, markerWritten) }).Return(gh.Result{Code: code}).Once()
 			}
 			c.post = func(url, body string) *slack.DeliveryError {
 				posts++
 				require.True(t, markerWritten)
 				require.Equal(t, "https://slack.invalid/webhook", url)
-				require.Equal(t, TmpIgnoreSlackText(repo.FullName, 1), body)
+				require.Equal(t, TmpIgnoreSlackText(repo.FullName, 1, "https://example.invalid/issue"), body)
 				if name == "slack-error" {
 					return &slack.DeliveryError{Name: "HTTPError"}
 				}
@@ -112,7 +112,7 @@ func TestTmpIgnoreWarningDispatch(t *testing.T) {
 				db.EXPECT().EnqueuePlanning(mock.Anything, run, mock.Anything).Return(nil).Once()
 			}
 			before := launcherGit(t, worktree, "status", "--porcelain", "--ignored")
-			code, err := c.dispatch(launchPlan{issue: issue{Repo: repo, Number: 1}, parent: "main", reuse: true})
+			code, err := c.dispatch(launchPlan{issue: issue{Repo: repo, Number: 1, host: gh.ResidualHost}, run: run, reuse: true})
 			require.NoError(t, err)
 			if name == "legacy" {
 				require.Equal(t, 2, code)
@@ -138,7 +138,7 @@ func TestTmpIgnoreWarningDispatch(t *testing.T) {
 			if wantNotice {
 				// A later observation, including failed delivery, must not retry.
 				run.Metadata["tmp_ignore_warning"] = map[string]any{"at": "recorded"}
-				c.warnTmpIgnore(run, worktree)
+				c.warnTmpIgnore(run, issue{}, worktree)
 				require.Equal(t, wantPosts, posts)
 				require.Equal(t, wantChecks, checkCalls)
 			}
@@ -147,7 +147,7 @@ func TestTmpIgnoreWarningDispatch(t *testing.T) {
 }
 
 func TestTmpIgnoreWarningBody(t *testing.T) {
-	body := TmpIgnoreWarningBody("owner/repo", 110)
+	body := TmpIgnoreWarningBody("owner/repo", "https://github.com/owner/repo/issues/110")
 	for _, text := range []string{"`tmp/` is not ignored in owner/repo", "tmp/review-result.json", "add `tmp/` to .gitignore", "sushisoup does not change .gitignore"} {
 		require.Contains(t, body, text)
 	}
@@ -158,5 +158,5 @@ func TestTmpIgnoreSlackText(t *testing.T) {
 owner/repo#110
 https://github.com/owner/repo/issues/110
 repo: owner/repo
-fix: add tmp/ to .gitignore (sushisoup does not change it)`, TmpIgnoreSlackText("owner/repo", 110))
+fix: add tmp/ to .gitignore (sushisoup does not change it)`, TmpIgnoreSlackText("owner/repo", 110, "https://github.com/owner/repo/issues/110"))
 }

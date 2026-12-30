@@ -14,6 +14,7 @@ type WatcherRun struct {
 	PMRun
 	Metadata          WatcherMetadata `json:"metadata"`
 	HasWorkRecord     bool            `json:"has_work_record"`
+	FirstClaimAt      string          `json:"first_claim_at"`
 	CreatedAt         string          `json:"created_at"`
 	PRReviewFixRounds int             `json:"pr_review_fix_rounds"`
 	CIFixAttempts     int             `json:"ci_fix_attempts"`
