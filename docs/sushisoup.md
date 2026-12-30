@@ -76,10 +76,11 @@ The configured `default_branch` also locates the main checkout when
 `main_checkout_path` is absent and identifies the managed branch during
 conflict recovery.
 
-An invalid or missing branch, the issue's own feature branch, or multiple
-`base:` labels prevent a claim. A non-default base also requires the issue's
-worktree location and feature refs to be free of existing work, including
-feature branches on `origin` and cached remote-tracking refs. Existing work is
+An invalid or missing branch, a branch name containing Unicode whitespace,
+the issue's own feature branch, or multiple `base:` labels prevent a claim.
+A non-default base also requires the issue's worktree location and feature refs
+to be free of existing work, including feature branches on `origin` and cached
+remote-tracking refs. Existing work is
 preserved. The launcher comments once per `status:ready` event with the reason.
 Keep one valid label or remove all `base:` labels to use the default, and leave
 `status:ready` in place. If GitHub labels or Git refs cannot be read reliably,
@@ -88,6 +89,12 @@ refusals without posting comments.
 
 The first claim records the base. Resuming or reclaiming the run keeps that
 base and any existing work even if the labels have changed.
+
+If a stale tracking ref blocks the fetch, for example `origin/release` when the
+selected branch is `release/next`, the launcher logs Git's error and cancels the
+claim. Run `git remote prune origin` in the configured main checkout, then
+follow the [cancelled-run resume procedure](#resume-a-cancelled-run) to retry
+with the recorded base.
 
 ## Label projection
 

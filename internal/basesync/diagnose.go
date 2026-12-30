@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/uuta/sushisoup/internal/gittext"
 	"github.com/uuta/sushisoup/internal/pyjson"
 	"github.com/uuta/sushisoup/internal/pytext"
 )
@@ -16,7 +15,6 @@ import (
 type BaseRef struct {
 	Branch, Remote, CachedSHA, FetchedSHA string
 	Fetched                               bool
-	trackingConflict                      bool
 }
 
 func (b BaseRef) object() *pyjson.Object {
@@ -41,18 +39,9 @@ func (w *Runner) fetchBase(wt, base, remote string, fetch bool) (BaseRef, error)
 		return b, e
 	}
 	var e error
-	namespace := "refs/remotes/" + remote
-	trackingRef := namespace + "/" + base
-	b.CachedSHA, e = w.rev(wt, trackingRef)
+	b.CachedSHA, e = w.rev(wt, "refs/remotes/"+remote+"/"+base)
 	if e != nil {
 		return b, e
-	}
-	if b.CachedSHA == "" {
-		refs, err := w.ok(wt, "checking the base tracking namespace", "for-each-ref", "--format=%(refname)%09%(symref)", namespace)
-		if err != nil {
-			return b, err
-		}
-		b.trackingConflict = gittext.TrackingRefConflict(trackingRef, refs)
 	}
 	if !fetch {
 		if b.CachedSHA == "" {
@@ -61,12 +50,7 @@ func (w *Runner) fetchBase(wt, base, remote string, fetch bool) (BaseRef, error)
 		b.FetchedSHA = b.CachedSHA
 		return b, nil
 	}
-	fetchArgs := []string{"fetch"}
-	if b.trackingConflict {
-		// A stale ancestor or child tracking ref can obstruct a new cache entry.
-		fetchArgs = append(fetchArgs, "--refmap=")
-	}
-	r, e := w.git(wt, append(fetchArgs, remote, "--", "refs/heads/"+base)...)
+	r, e := w.git(wt, "fetch", remote, "--", "refs/heads/"+base)
 	if e != nil {
 		return b, e
 	}

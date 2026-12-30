@@ -10,7 +10,7 @@ import (
 )
 
 func TestRestoreBaseTree(t *testing.T) {
-	for _, scenario := range []string{"restore", "stale tracking namespace", "dirty", "untracked", "ignored collision", "staged", "open merge"} {
+	for _, scenario := range []string{"restore", "dirty", "untracked", "ignored collision", "staged", "open merge"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newFixture(t, false)
 			integrated := f.integrate()
@@ -23,14 +23,7 @@ func TestRestoreBaseTree(t *testing.T) {
 			for _, dir := range []string{"review-executions", "pm-step-executions"} {
 				f.write(f.wt, "tmp/"+dir+"/artifact", dir)
 			}
-			parent := "develop"
 			switch scenario {
-			case "stale tracking namespace":
-				parent = "develop/next"
-				f.git(f.origin, "update-ref", "-d", "refs/heads/develop")
-				f.git(f.origin, "update-ref", "refs/heads/"+parent, f.new)
-				diagnosis := f.diagnose(parent, true)
-				require.Equal(t, f.new, diagnosis.Base.FetchedSHA)
 			case "dirty":
 				f.write(f.wt, "doc", "local edit")
 			case "untracked":
@@ -47,14 +40,14 @@ func TestRestoreBaseTree(t *testing.T) {
 			runner, calls := f.loggingRunner()
 			var reserved RestoreOutcome
 			restore := func() (RestoreOutcome, error) {
-				return runner.RestoreBaseTree(f.wt, parent, "origin", "feat/145", "main", f.old, head, "test-step", reserved, func(out RestoreOutcome) error {
+				return runner.RestoreBaseTree(f.wt, "develop", "origin", "feat/145", "main", f.old, head, "test-step", reserved, func(out RestoreOutcome) error {
 					require.Equal(t, head, f.git(f.wt, "rev-parse", "HEAD"))
 					reserved = out
 					return nil
 				})
 			}
 			out, err := restore()
-			if scenario != "restore" && scenario != "stale tracking namespace" {
+			if scenario != "restore" {
 				require.Error(t, err)
 				require.Equal(t, head, f.git(f.wt, "rev-parse", "HEAD"))
 				if scenario != "open merge" {
@@ -64,7 +57,6 @@ func TestRestoreBaseTree(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, f.new, out.BaseSHA)
-			require.Equal(t, f.new, f.git(f.wt, "rev-parse", "refs/remotes/origin/develop"))
 			require.Empty(t, f.git(f.wt, "diff", out.BaseSHA, out.RestoreSHA))
 			require.Equal(t, head, f.git(f.wt, "rev-parse", "HEAD^"))
 			f.git(f.wt, "merge-base", "--is-ancestor", head, out.RestoreSHA)

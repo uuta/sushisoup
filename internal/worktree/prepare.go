@@ -3,7 +3,6 @@ package worktree
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/uuta/sushisoup/internal/config"
 	"github.com/uuta/sushisoup/internal/gh"
-	"github.com/uuta/sushisoup/internal/gittext"
 	"github.com/uuta/sushisoup/internal/pathutil"
 	"github.com/uuta/sushisoup/internal/runtimeenv"
 )
@@ -97,28 +95,7 @@ func PrepareContext(ctx context.Context, repo config.Repository, number int, par
 		}
 	}
 	trackingRef := "refs/remotes/origin/" + parent
-	fetchArgs := []string{"fetch"}
-	if parent != repo.DefaultBranch {
-		refs := git(main, "for-each-ref", "--format=%(refname)%09%(symref)", "refs/remotes/origin")
-		if refs.Code != 0 || refs.Err != "" {
-			return Preparation{}, fmt.Errorf("could not check the base tracking namespace: %s", strings.TrimSpace(refs.Err))
-		}
-		if gittext.TrackingRefConflict(trackingRef, refs.Out) {
-			// Hold the fetched objects until worktree add pins the commit.
-			// Skip origin's ref mappings so the existing cache stays intact.
-			trackingRef = "refs/sushisoup-fetch/" + rand.Text()
-			defer func() {
-				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				defer cancel()
-				result := RunGitContext(cleanupCtx, environment, main, "update-ref", "-d", trackingRef)
-				if result.Code != 0 {
-					fmt.Fprintf(w, "WARN: could not remove temporary fetch ref %s for %s\n", trackingRef, ref)
-				}
-			}()
-			fetchArgs = append(fetchArgs, "--refmap=", "--no-write-fetch-head", "--no-tags")
-		}
-	}
-	fetched := git(main, append(fetchArgs, "origin", "+refs/heads/"+parent+":"+trackingRef)...)
+	fetched := git(main, "fetch", "origin", "+refs/heads/"+parent+":"+trackingRef)
 	if fetched.Code != 0 {
 		return Preparation{}, fmt.Errorf("git fetch origin %s failed in %s: %s", parent, main, strings.TrimSpace(fetched.Err))
 	}

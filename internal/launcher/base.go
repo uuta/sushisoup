@@ -25,19 +25,33 @@ func chooseBase(defaultBranch string, labels []string, number int) (branch strin
 		}
 		branch, explicit = name, true
 	}
-	// Preflight checks the full Git ref. The stored parent must be whitespace-free.
 	switch {
 	case !explicit:
 		return branch, false, nil
-	case branch == "" || strings.ContainsRune(branch, 0) || strings.HasPrefix(branch, "-") || strings.HasPrefix(branch, "+"):
-		return "", true, errors.New("the `base:` label has an empty or unsafe branch name")
 	case strings.ContainsFunc(branch, unicode.IsSpace):
 		return "", true, errors.New("the run's base branch name must not contain whitespace")
+	case strings.HasPrefix(branch, "-") || strings.HasPrefix(branch, "+") || !validHeadsRefName(branch):
+		return "", true, errors.New("the `base:` label does not name a valid Git branch")
 	case branch == fmt.Sprintf("feat/%d", number):
 		return "", true, errors.New("the `base:` label names this issue's own feature branch")
 	default:
 		return branch, true, nil
 	}
+}
+
+// validHeadsRefName checks the suffix of refs/heads/<name> using Git's full-ref
+// rules. The fixed prefix already supplies the required slash and components.
+func validHeadsRefName(name string) bool {
+	if strings.HasSuffix(name, ".") || strings.Contains(name, "..") || strings.Contains(name, "@{") ||
+		strings.ContainsAny(name, " ~^:?*[\\") || strings.ContainsFunc(name, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		return false
+	}
+	for component := range strings.SplitSeq(name, "/") {
+		if component == "" || strings.HasPrefix(component, ".") || strings.HasSuffix(component, ".lock") {
+			return false
+		}
+	}
+	return true
 }
 
 func (c cycle) firstClaim(i *issue) bool {
@@ -68,19 +82,15 @@ func (c cycle) firstClaim(i *issue) bool {
 func (c cycle) checkBase(i issue, base string) (refusal, retry error) {
 	ctx, main := c.commandContext(), i.Repo.MainCheckout()
 	ref := "refs/heads/" + base
-	valid := worktree.RunGitContext(ctx, c.environment, main, "check-ref-format", ref)
-	switch {
-	case valid.Code == 1 && valid.Out == "" && valid.Err == "":
-		return errors.New("the `base:` label does not name a valid Git branch"), nil
-	case valid.Code != 0:
-		return nil, fmt.Errorf("git check-ref-format failed: %s", strings.TrimSpace(valid.Err))
+	exists, err := c.originHasHead(main, ref)
+	if err != nil {
+		return nil, err
 	}
-	exists, baseErr := c.originHasHead(main, ref)
-	if baseErr == nil && !exists {
+	if !exists {
 		return errors.New("the branch named by the `base:` label is missing from origin"), nil
 	}
 	if base == i.Repo.DefaultBranch {
-		return nil, baseErr
+		return nil, nil
 	}
 	leftover, localErr := worktree.LocalLeftover(ctx, i.Repo, i.Number, c.environment)
 	var featureErr error
@@ -95,19 +105,7 @@ func (c cycle) checkBase(i issue, base string) (refusal, retry error) {
 	if leftover != "" {
 		return fmt.Errorf("a non-default base cannot reuse %s", leftover), nil
 	}
-	if err := errors.Join(baseErr, localErr, featureErr); err != nil {
-		return nil, err
-	}
-	// Fetching to a symbolic tracking ref could update its target instead.
-	tracking := worktree.RunGitContext(ctx, c.environment, main, "symbolic-ref", "--quiet", "refs/remotes/origin/"+base)
-	switch tracking.Code {
-	case 0:
-		return nil, errors.New("the chosen base's local tracking ref is symbolic")
-	case 1:
-		return nil, nil
-	default:
-		return nil, errors.New("could not check the chosen base's local tracking ref")
-	}
+	return nil, errors.Join(localErr, featureErr)
 }
 
 var objectID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)

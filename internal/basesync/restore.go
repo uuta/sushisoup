@@ -30,9 +30,6 @@ func (w *Runner) RestoreBaseTree(wt, parent, remote, branch, managed, initial, r
 		return out, err
 	}
 	target, err := w.fetchBase(wt, parent, remote, false)
-	if err != nil && parent != managed && target.trackingConflict {
-		target, err = w.fetchBase(wt, parent, remote, true)
-	}
 	if err != nil {
 		return out, err
 	}

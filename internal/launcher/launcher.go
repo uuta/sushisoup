@@ -781,7 +781,7 @@ func (c cycle) dispatch(i issue, dbReady bool) (int, error) {
 	}
 	base := prepared.BaseSHA
 	if base == "" {
-		result := c.planningBase(tree, run.Parent, i.Repo.DefaultBranch)
+		result := worktree.RunGitContext(c.commandContext(), c.environment, tree, "merge-base", "refs/remotes/origin/"+run.Parent, "HEAD")
 		if result.Code == 0 {
 			base = strings.TrimSpace(result.Out)
 		}
@@ -811,22 +811,6 @@ func (c cycle) dispatch(i issue, dbReady bool) (int, error) {
 	}
 	c.log("OK: queued finite planning for %s; no persistent PM pane was created", i.ref())
 	return 0, nil
-}
-
-func (c cycle) planningBase(tree, parent, defaultBranch string) gh.Result {
-	git := func(args ...string) gh.Result {
-		return worktree.RunGitContext(c.commandContext(), c.environment, tree, args...)
-	}
-	ref := "refs/remotes/origin/" + parent
-	if parent != defaultBranch && !c.o.dry && git("show-ref", "--verify", "--quiet", ref).Code != 0 {
-		// A previous first claim may have fetched around a stale tracking ref.
-		result := git("fetch", "--no-tags", "--refmap=", "origin", "refs/heads/"+parent)
-		if result.Code != 0 {
-			return result
-		}
-		ref = "FETCH_HEAD"
-	}
-	return git("merge-base", ref, "HEAD")
 }
 
 const requiredOutcome = "Supplement only what is not written in the Issue; do not rewrite Issue content. No supplement is needed when the Issue is complete. Otherwise provide supplements, or a specific human-attention reason for an unresolved product or permission question. Successful work must submit a typed candidate for the pinned assignment and must not choose or start a reviewer."

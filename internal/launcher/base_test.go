@@ -49,17 +49,44 @@ func TestChooseBase(t *testing.T) {
 			}
 		})
 	}
+	t.Run("full ref parity", func(t *testing.T) {
+		for _, name := range []string{
+			"main", "release/next", "release./next", "refs/heads/main", "@", "HEAD",
+			"release/@/next", "topic/-one/+two", "release/日本語", "release/a]b",
+			"", "/", "/main", "release/", "release//next", ".", ".release", "release/.next", "release/next.",
+			"release..next", "release.lock/next", "release/next.lock", "release/next.locked",
+			"release@{next", "release^next", "release~next", "release:next", "release?next",
+			"release*next", "release[next", "release\\next", "release next", "release\tnext",
+			"release\nnext", "release\x1fnext", "release\x7fnext",
+		} {
+			t.Run(fmt.Sprintf("%q", name), func(t *testing.T) {
+				err := exec.Command("git", "check-ref-format", "refs/heads/"+name).Run()
+				if err != nil {
+					var exit *exec.ExitError
+					require.ErrorAs(t, err, &exit)
+					require.Equal(t, 1, exit.ExitCode())
+				}
+				branch, explicit, choiceErr := chooseBase("main", []string{"base:" + name}, 1)
+				require.True(t, explicit)
+				if err == nil {
+					require.NoError(t, choiceErr)
+					require.Equal(t, name, branch)
+				} else {
+					require.Error(t, choiceErr)
+					require.Empty(t, branch)
+				}
+			})
+		}
+	})
 }
 
 func TestBaseRefPreflight(t *testing.T) {
 	r := launcherRepo(t)
 	main := r.MainCheckout()
-	launcherGit(t, main, "tag", "release")
-	launcherGit(t, main, "push", "origin", "refs/tags/release")
+	launcherGit(t, main, "tag", "tag-only")
+	launcherGit(t, main, "push", "origin", "refs/tags/tag-only")
 	publishBranch(t, r, "prefix/refs/heads/release")
 	publishBranch(t, r, "release/next")
-	publishBranch(t, r, "symbolic")
-	launcherGit(t, main, "symbolic-ref", "refs/remotes/origin/symbolic", "refs/remotes/origin/main")
 
 	for _, tt := range []struct {
 		branch, refusal string
@@ -67,10 +94,8 @@ func TestBaseRefPreflight(t *testing.T) {
 		{"release/next", ""},
 		{"main", ""},
 		{"release", "missing from origin"},
+		{"tag-only", "missing from origin"},
 		{"missing", "missing from origin"},
-		{"release..next", "valid Git branch"},
-		{"release/./next", "valid Git branch"},
-		{"release@{next", "valid Git branch"},
 	} {
 		t.Run(tt.branch, func(t *testing.T) {
 			refusal, retry := (cycle{}).checkBase(issue{Repo: r, Number: 1}, tt.branch)
@@ -82,12 +107,9 @@ func TestBaseRefPreflight(t *testing.T) {
 			}
 		})
 	}
-	refusal, retry := (cycle{}).checkBase(issue{Repo: r, Number: 1}, "symbolic")
-	require.NoError(t, refusal)
-	require.ErrorContains(t, retry, "local tracking ref is symbolic")
 	r.MainCheckoutPath = main
 	r.DefaultBranch = "missing"
-	refusal, retry = (cycle{}).checkBase(issue{Repo: r, Number: 1}, r.DefaultBranch)
+	refusal, retry := (cycle{}).checkBase(issue{Repo: r, Number: 1}, r.DefaultBranch)
 	require.NoError(t, retry)
 	require.ErrorContains(t, refusal, "missing from origin")
 }
@@ -171,6 +193,10 @@ func TestLauncherBasePreflightRetries(t *testing.T) {
 				require.Contains(t, strings.Join(issueReadArgs(r.FullName, 1), " "), `if .labels.pageInfo.hasNextPage then error("issue labels truncated")`)
 				first = gh.Result{Code: 1, Err: "issue labels truncated"}
 			}
+			originFailed := failure == "unavailable" || failure == "unclear"
+			if originFailed {
+				launcherGit(t, main, "branch", "feat/1")
+			}
 			github.EXPECT().Run(viewArgs(r.FullName, 1)).Return(first).Once()
 			if first.Code == 0 {
 				github.EXPECT().Run(readyEventArgs(r.FullName, 1)).Return(gh.Result{Out: "101\n"}).Once()
@@ -180,6 +206,7 @@ func TestLauncherBasePreflightRetries(t *testing.T) {
 			require.NoDirExists(t, r.Worktree(1))
 			if first.Code == 0 {
 				require.Contains(t, log.String(), "retrying next cycle")
+				require.NotContains(t, log.String(), "base refused")
 			} else {
 				require.Contains(t, log.String(), "pre-claim issue read failed")
 			}
@@ -189,6 +216,10 @@ func TestLauncherBasePreflightRetries(t *testing.T) {
 			if failure == "unclear" {
 				_, originalPath, _ := strings.Cut(os.Getenv("PATH"), ":")
 				t.Setenv("PATH", originalPath)
+			}
+			if originFailed {
+				require.Equal(t, mainTip, launcherGit(t, main, "rev-parse", "refs/heads/feat/1"))
+				launcherGit(t, main, "branch", "-d", "feat/1")
 			}
 			mock.InOrder(
 				github.EXPECT().Run(viewArgs(r.FullName, 1)).Return(detail).Once(),
@@ -361,21 +392,42 @@ func TestLauncherAlternateBaseTrackingCollision(t *testing.T) {
 			mainTip := launcherGit(t, main, "rev-parse", "HEAD")
 			launcherGit(t, main, "update-ref", "-d", "refs/remotes/origin/"+tt.parent)
 			launcherGit(t, main, "update-ref", "refs/remotes/origin/"+tt.stale, mainTip)
-			c, github, db, _ := baseCycle(t, r, true)
+			c, github, db, log := baseCycle(t, r, true)
 			github.EXPECT().Run(viewArgs(r.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready", "base:"+tt.parent)}).Twice()
 			github.EXPECT().Run(readyEventArgs(r.FullName, 1)).Return(gh.Result{Out: "101\n"}).Once()
-			expectBaseClaim(t, db, 1, tt.parent, "101", tip)
-			runBaseCycle(t, c, r)
-			wt := r.Worktree(1)
-			require.Equal(t, tip, launcherGit(t, wt, "rev-parse", "HEAD"))
-			require.Equal(t, mainTip, launcherGit(t, main, "rev-parse", "refs/remotes/origin/"+tt.stale))
-			require.Empty(t, launcherGit(t, main, "for-each-ref", "refs/sushisoup-fetch"))
+			db.EXPECT().AcquireClaim(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, p store.LauncherRun) (store.LauncherRun, error) {
+				require.Equal(t, tt.parent, p.Parent)
+				return p, nil
+			}).Once()
+			db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
+			var cancelled store.LauncherRun
+			db.EXPECT().CancelClaim(mock.Anything, mock.Anything, "workspace_preparation_failed").Run(func(_ context.Context, p store.LauncherRun, _ string) {
+				cancelled = p
+			}).Return(nil).Once()
 
-			launcherGit(t, wt, "commit", "--allow-empty", "-qm", "feature work")
-			result := c.planningBase(wt, tt.parent, r.DefaultBranch)
-			require.Zero(t, result.Code, result.Err)
-			require.Equal(t, tip, strings.TrimSpace(result.Out))
+			code, err := c.once([]config.Repository{r}, nil, 0)
+			require.NoError(t, err)
+			require.Equal(t, 2, code, log.String())
+			require.Contains(t, log.String(), "git fetch origin "+tt.parent+" failed")
+			require.Contains(t, log.String(), "cannot lock ref 'refs/remotes/origin/"+tt.parent+"'")
+			require.NoDirExists(t, r.Worktree(1))
+			require.Empty(t, launcherGit(t, main, "for-each-ref", "refs/heads/feat/1", "refs/sushisoup-fetch"))
+			db.AssertNotCalled(t, "EnqueuePlanning", mock.Anything, mock.Anything, mock.Anything)
 			require.Equal(t, mainTip, launcherGit(t, main, "rev-parse", "refs/remotes/origin/"+tt.stale))
+
+			launcherGit(t, main, "remote", "prune", "origin")
+			require.Empty(t, launcherGit(t, main, "for-each-ref", "refs/remotes/origin/"+tt.stale))
+			// Model the operator's durable resume after pruning. Labels are no
+			// longer needed, and the previously recorded parent still controls.
+			cancelled.Status = "ready"
+			github.EXPECT().Run(viewArgs(r.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN")}).Twice()
+			expectBaseClaim(t, db, 1, tt.parent, "", tip)
+			code, err = c.once([]config.Repository{r}, []store.LauncherRun{cancelled}, 0)
+			require.NoError(t, err)
+			require.Zero(t, code, log.String())
+			require.Equal(t, tip, launcherGit(t, r.Worktree(1), "rev-parse", "HEAD"))
+			require.Equal(t, tip, launcherGit(t, main, "rev-parse", "refs/remotes/origin/"+tt.parent))
+			require.Equal(t, mainTip, launcherGit(t, main, "rev-parse", "HEAD"))
 		})
 	}
 }

@@ -366,10 +366,10 @@ func TestLauncherWorktrees(t *testing.T) {
 			want := initial
 			switch name {
 			case "launcher-local-branch":
-				launcherGit(t, main, "branch", "feat/1")
+				want = launcherGit(t, main, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "local work")
+				launcherGit(t, main, "branch", "feat/1", want)
 			case "launcher-remote-branch":
-				want = launcherGit(t, main, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "remote work")
-				launcherGit(t, main, "update-ref", "refs/remotes/origin/feat/1", want)
+				want = publishBranch(t, r, "feat/1")
 			case "launcher-wrong-branch":
 				launcherGit(t, main, "worktree", "add", "-b", "other", r.Worktree(1))
 			case "launcher-squatting-path":
@@ -407,6 +407,9 @@ func TestLauncherWorktrees(t *testing.T) {
 			require.Equal(t, r.Worktree(1), wt)
 			require.Equal(t, want, launcherGit(t, wt, "rev-parse", "HEAD"))
 			require.Equal(t, "feat/1", launcherGit(t, wt, "branch", "--show-current"))
+			if name == "launcher-local-branch" || name == "launcher-reclaim-fences-reuses-base" {
+				require.Equal(t, before, launcherGit(t, main, "show-ref"))
+			}
 			if name == "launcher-remote-branch" {
 				require.Equal(t, "origin/feat/1", launcherGit(t, wt, "rev-parse", "--abbrev-ref", "@{upstream}"))
 			}
@@ -721,6 +724,11 @@ func TestLauncherDBReadyRecoveryWithoutTimeline(t *testing.T) {
 					require.NoError(t, err)
 					launcherGit(t, r.Worktree(1), "commit", "--allow-empty", "-qm", "existing work")
 					head := launcherGit(t, r.Worktree(1), "rev-parse", "HEAD")
+					if !pr {
+						main := r.MainCheckout()
+						advanced := launcherGit(t, main, "commit-tree", tip+"^{tree}", "-p", tip, "-m", "advance release")
+						launcherGit(t, main, "push", "origin", advanced+":refs/heads/release")
+					}
 					old, err := store.NewClaim("o/r", 1, "release", "r", c.id, time.Now())
 					require.NoError(t, err)
 					old.Status = "ready"
@@ -730,6 +738,12 @@ func TestLauncherDBReadyRecoveryWithoutTimeline(t *testing.T) {
 						old.PR = &n
 					}
 					response := gh.Result{Out: issueJSON("OPEN", "status:ready", "base:main", "base:missing")}
+					switch tt.name {
+					case "missing":
+						response.Out = issueJSON("OPEN", "status:ready")
+					case "consumed":
+						response.Out = issueJSON("OPEN", "status:ready", "base:main")
+					}
 					if direct {
 						c.o.repoGiven, c.o.issueGiven, c.o.repo, c.o.issue = true, true, "r", 1
 						github.EXPECT().Run(viewArgs("o/r", 1)).Return(response).Once()
@@ -737,8 +751,9 @@ func TestLauncherDBReadyRecoveryWithoutTimeline(t *testing.T) {
 						github.EXPECT().Run(listArgs("o/r")).Return(gh.Result{Out: "[" + response.Out + "]"}).Once()
 					}
 					github.EXPECT().Run(readyEventArgs("o/r", 1)).Return(tt.event).Once()
-					db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(p store.LauncherRun) bool { return p.Issue == 1 && p.ReadyEvent == tt.signal })).RunAndReturn(func(_ context.Context, p store.LauncherRun) (store.LauncherRun, error) {
-						p.Parent = old.Parent
+					db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(p store.LauncherRun) bool {
+						return p.Issue == 1 && p.Parent == old.Parent && p.ReadyEvent == tt.signal
+					})).RunAndReturn(func(_ context.Context, p store.LauncherRun) (store.LauncherRun, error) {
 						p.PR = old.PR
 						if p.PR != nil {
 							p.Status = "pr_open"
