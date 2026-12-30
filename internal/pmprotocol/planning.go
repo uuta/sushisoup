@@ -1,6 +1,7 @@
 package pmprotocol
 
 import (
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -141,9 +142,16 @@ func sourceOnlyProof(procedure, expected string) bool {
 		switch arg {
 		case "--", "&&", "||", ";", "|":
 			return !treeCheck
+		}
+		const wrappers = "'\"`"
+		arg = strings.Trim(arg, wrappers)
+		if len(arg) > 0 && strings.ContainsRune(";,)", rune(arg[len(arg)-1])) {
+			arg = strings.TrimRight(arg[:len(arg)-1], wrappers)
+		}
+		switch arg {
 		case "-p", "-u", "--patch", "--patch-with-stat", "--patch-with-raw":
 			return true
-		case "--check", "--name-status", "--stat":
+		case "--check", "--name-status", "--stat", "--raw", "--summary", "--name-only", "--numstat", "--shortstat":
 			treeCheck = true
 		case "--exit-code":
 			treeCheck = treeCheck || exitAssertion.MatchString(expected)
@@ -153,38 +161,55 @@ func sourceOnlyProof(procedure, expected string) bool {
 }
 
 func validateProofMatrix(instructions string) error {
-	err := planningError("engineer handoff requires a Proof Matrix: with a concrete behavioral procedure and observable assertion for every surface")
 	_, section, found := strings.Cut("\n"+strings.ReplaceAll(instructions, "\r\n", "\n"), "\nProof Matrix:\n")
 	if !found {
-		return err
+		return planningError("Proof Matrix: missing section")
 	}
 	block := strings.TrimSpace(section)
 	body, fenced := strings.CutPrefix(block, "```json\n")
 	body, closed := strings.CutSuffix(body, "\n```")
 	if !fenced || !closed {
-		return err
+		return planningError("Proof Matrix: broken JSON block")
 	}
 	value, decodeErr := pyjson.Decode([]byte(body))
 	rows, ok := value.([]any)
 	if decodeErr != nil || !ok || len(rows) == 0 {
-		return err
+		return planningError("Proof Matrix: broken JSON block")
 	}
-	proven := make(map[string]bool)
-	for _, value := range rows {
+	firstRows := make(map[string]int)
+	for i, value := range rows {
 		row := Object(value)
+		number := i + 1
 		procedure, expected, hasAssertion := strings.Cut(Text(row, "required_behavioral_proof"), " => ")
 		procedure = strings.TrimSpace(procedure)
-		concreteProcedure := len(strings.Fields(procedure)) > 1 || namedTest.MatchString(procedure)
-		if !validProofRow(row) || !hasAssertion || !concreteProcedure || !nonemptyText(expected) {
-			return err
+		expected = strings.TrimSpace(expected)
+		switch {
+		case !validProofRow(row):
+			return proofRowError(number, "invalid fields")
+		case !hasAssertion:
+			return proofRowError(number, "missing \" => \" separator")
+		case !nonemptyText(expected) || len(strings.Fields(procedure)) <= 1 && !namedTest.MatchString(procedure):
+			return proofRowError(number, "procedure not concrete")
 		}
 		surface := strings.TrimSpace(Text(row, "surface"))
-		proven[surface] = proven[surface] || !sourceOnlyProof(procedure, strings.TrimSpace(expected))
-	}
-	for _, covered := range proven {
-		if !covered {
-			return err
+		if !sourceOnlyProof(procedure, expected) {
+			firstRows[surface] = 0 // This surface has a behavioral proof.
+		} else if _, seen := firstRows[surface]; !seen {
+			firstRows[surface] = number
 		}
 	}
+	firstUncovered := 0
+	for _, number := range firstRows {
+		if number > 0 && (firstUncovered == 0 || number < firstUncovered) {
+			firstUncovered = number
+		}
+	}
+	if firstUncovered > 0 {
+		return proofRowError(firstUncovered, "only source inspection")
+	}
 	return nil
+}
+
+func proofRowError(row int, rule string) error {
+	return planningError(fmt.Sprintf("Proof Matrix: row %d: %s", row, rule))
 }

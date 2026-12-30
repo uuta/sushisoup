@@ -630,10 +630,10 @@ func (w *worker) runModel(job *store.PMStep, wt string, remaining time.Duration)
 			return nil, &reviewprotocol.Error{Code: string(reviewprotocol.CodeRequestOrHeadChanged)}
 		}
 	}
-	return w.runModelCall(job, wt, time.Now().Add(remaining), job.Kind, job.Kind, input, job.Policy())
+	return w.runModelCall(job, wt, time.Now().Add(remaining), job.Kind, job.Kind, input, job.Policy(), "")
 }
 
-func (w *worker) runModelCall(job *store.PMStep, wt string, deadline time.Time, kind, name string, input *pyjson.Object, policy []string) (result any, err error) {
+func (w *worker) runModelCall(job *store.PMStep, wt string, deadline time.Time, kind, name string, input *pyjson.Object, policy []string, correction string) (result any, err error) {
 	id, generation := job.ID, job.Generation
 	competition := kind == pmprotocol.PlanningCandidate || kind == pmprotocol.PlanningSynthesis
 	root := pathutil.Join(wt, "tmp", "pm-step-executions")
@@ -663,9 +663,17 @@ func (w *worker) runModelCall(job *store.PMStep, wt string, deadline time.Time, 
 	if reason := text(protocolDocument(job.Result), "pr_format_reason"); kind == "pr_preparation" && reason != "" {
 		prompt += "\n\nThe previous PR preparation result was rejected. Correct this rule and return a new result: " + reason
 	}
+	if correction != "" {
+		prompt += "\n\nThe previous planning synthesis was rejected. Correct this rule and return a new result: " + correction
+	}
 	prompt, e = reviewprocess.ProviderPrompt(w.tipsCheckout, prompt, policy[0], schemaPath)
 	if e != nil {
 		return nil, e
+	}
+	attempt := 1
+	// Synthesis counts its own invocations within this execution.
+	if correction != "" || kind != pmprotocol.PlanningSynthesis && strings.HasSuffix(job.DedupeKey, ":retry") {
+		attempt = 2
 	}
 	var usage *reviewprocess.Usage
 	observed := time.Time{}
@@ -679,10 +687,6 @@ func (w *worker) runModelCall(job *store.PMStep, wt string, deadline time.Time, 
 		outcome := "completed"
 		if err != nil {
 			outcome = "failed"
-		}
-		attempt := 1
-		if strings.HasSuffix(job.DedupeKey, ":retry") {
-			attempt = 2
 		}
 		if saveErr := w.db.RecordModelCallUsage(store.ModelCallUsage{Source: "pm", ExecutionID: id, CallName: name, Attempt: attempt, Engine: policy[0], Model: policy[1], Effort: policy[2], Outcome: outcome, ObservedAt: observed, Usage: *usage}); saveErr != nil {
 			if competition && err == nil {
@@ -709,14 +713,23 @@ func (w *worker) runModelCall(job *store.PMStep, wt string, deadline time.Time, 
 			return rejection
 		},
 	})
-	if kind == "pr_preparation" && !reviewprotocol.IsUncertain(err) && errorCode(err) == string(reviewprotocol.CodeInvalidFinalResult) {
-		reason := "PR preparation must return one valid JSON result matching the schema"
-		if rejection != nil {
-			reason = rejection.Error()
-		}
-		return nil, &reviewprotocol.Error{Code: string(reviewprotocol.CodeInvalidFinalResult), Message: reason}
+	var reason string
+	switch kind {
+	case "pr_preparation":
+		reason = "PR preparation must return one valid JSON result matching the schema"
+	case pmprotocol.PlanningSynthesis:
+		reason = "planning synthesis must return one valid JSON result matching the schema"
 	}
-	return result, err
+	if reason == "" || reviewprotocol.IsUncertain(err) || errorCode(err) != string(reviewprotocol.CodeInvalidFinalResult) {
+		return result, err
+	}
+	if rejection != nil {
+		reason = rejection.Error()
+	}
+	if kind == pmprotocol.PlanningSynthesis {
+		fmt.Fprintf(w.errout, "finite PM step %s planning synthesis attempt %d rejected: %s\n", id, attempt, reason)
+	}
+	return nil, &reviewprotocol.Error{Code: string(reviewprotocol.CodeInvalidFinalResult), Message: reason}
 }
 
 func (w *worker) notify(run *store.PMRun, reason string) {

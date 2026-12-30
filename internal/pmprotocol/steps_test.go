@@ -809,6 +809,18 @@ func TestPlanningSynthesisProofMatrix(t *testing.T) {
 		{"runtime test", "go test ./internal/store -run TestChallenger => completing with missing usage rolls back", true},
 		{"tree changes", "Run `git diff --check` and `git diff --name-status <base> <candidate>` => both exit 0 and the only reported path is canary.txt with status A", true},
 		{"tree summary", "rtk git -C /worktree diff --stat base candidate => one file is added", true},
+		{"raw tree proof", "Run `git diff --raw --no-abbrev <base> HEAD` => exactly one entry reports status A and a mode change from 000000 to 100755 for canary-external.sh", true},
+		{"raw tree proof with patch", "Run `git diff --raw --no-abbrev <base> HEAD -p` => exactly one entry reports status A and a mode change from 000000 to 100755 for canary-external.sh", false},
+		{"summary", "git diff --summary base HEAD => one executable file created", true},
+		{"name only", "git diff --name-only base HEAD => only canary-external.sh is listed", true},
+		{"numeric stat", "git diff --numstat base HEAD => one line added", true},
+		{"short stat", "git diff --shortstat base HEAD => one file changed", true},
+		{"quoted tree flag with comma", "git diff '--raw', base HEAD => one file changed", true},
+		{"tree flag with semicolon", "git diff base HEAD --raw; => one file changed", true},
+		{"quoted patch flag with parenthesis", "git diff --raw base HEAD \"--patch\") => one file changed", false},
+		{"patch flag with semicolon", "git diff --raw base HEAD --patch; => one file changed", false},
+		{"standalone semicolon ends scan", "git diff --raw base HEAD ; --patch => one file changed", true},
+		{"option-like path after separator", "git diff --raw base HEAD -- -p => one file changed", true},
 		{"tree exit status", "git diff --exit-code base candidate => exit status 1 when the tracked file changes", true},
 		{"review replay", "Apply a follow-up review against a real multi-hunk Git diff with overlapping line ranges, then replay the result => one event records the reviewed head", true},
 		{"run evidence", "Read store and CLI run evidence for an issue with a competed generation => planning_events contains only the competition event", true},
@@ -838,6 +850,14 @@ func TestPlanningSynthesisProofMatrix(t *testing.T) {
 			validate(t, tc.valid, proofRow("planning", tc.proof))
 		})
 	}
+	for _, patch := range []string{"-p", "-u", "--patch", "--patch-with-stat", "--patch-with-raw"} {
+		t.Run(patch+" before tree flag", func(t *testing.T) {
+			validate(t, false, proofRow("planning", "git diff "+patch+" --raw base HEAD => one file changed"))
+		})
+		t.Run(patch+" after tree flag", func(t *testing.T) {
+			validate(t, false, proofRow("planning", "git diff --raw base HEAD "+patch+" => one file changed"))
+		})
+	}
 	behavior := proofRow("planning", "Read CLI run evidence => planning_events contains one competition event")
 	supplement := "git grep -n challenger_policy -- internal/store/launcher.go => a matching line is printed"
 	t.Run("supplemental inspection", func(t *testing.T) {
@@ -863,6 +883,50 @@ func TestPlanningSynthesisProofMatrix(t *testing.T) {
 	attention.Set("human_attention_reason", "Owner must select the policy for existing customers.")
 	if _, err := Validate(PlanningSynthesis, attention, nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPlanningProofMatrixDiagnostics(t *testing.T) {
+	const sentinel = "model-answer-sentinel"
+	const fence = "Proof Matrix:\n```json\n"
+	const endFence = "\n```"
+	row := func(surface, proof string) *pyjson.Object {
+		return pyjson.O("surface", surface, "required_behavioral_proof", proof, "regression_anchor", sentinel)
+	}
+	block := func(rows ...any) string {
+		t.Helper()
+		raw, err := pyjson.Encode(rows, pyjson.Unicode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fence + string(raw) + endFence
+	}
+	valid := row("CLI", "go test ./... => exit 0")
+	inspection := row(sentinel, "cat main.go => "+sentinel)
+	for _, tc := range []struct{ name, action, instructions, reason string }{
+		{"missing section", "handoff_engineer", sentinel, "Proof Matrix: missing section"},
+		{"bad fence", "handoff_engineer", fence + sentinel, "Proof Matrix: broken JSON block"},
+		{"bad JSON", "handoff_engineer", fence + sentinel + endFence, "Proof Matrix: broken JSON block"},
+		{"empty block", "handoff_engineer", fence + "[]" + endFence, "Proof Matrix: broken JSON block"},
+		{"invalid fields", "handoff_engineer", block(valid, pyjson.O("surface", sentinel)), "Proof Matrix: row 2: invalid fields"},
+		{"missing separator", "handoff_engineer", block(valid, row(sentinel, "go test "+sentinel)), "Proof Matrix: row 2: missing \" => \" separator"},
+		{"empty outcome", "handoff_engineer", block(valid, row(sentinel, "go test => ")), "Proof Matrix: row 2: procedure not concrete"},
+		{"vague procedure", "handoff_engineer", block(row(sentinel, sentinel+" => exit 0")), "Proof Matrix: row 1: procedure not concrete"},
+		{"uncovered surfaces", "handoff_engineer", block(valid, inspection, row("other", "cat main.go => "+sentinel), inspection), "Proof Matrix: row 2: only source inspection"},
+		{"supplemental row", "handoff_engineer", block(inspection, row(sentinel, "go test ./... => exit 0")), ""},
+		{"invalid action", sentinel, sentinel, "planning synthesis action must be handoff_engineer or human_attention"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := result(tc.action)
+			answer.Set("instructions", tc.instructions)
+			_, err := Validate(PlanningSynthesis, answer, nil)
+			if tc.reason == "" && err == nil {
+				return
+			}
+			if err == nil || err.Error() != tc.reason || strings.Contains(err.Error(), sentinel) {
+				t.Fatalf("diagnostic = %v, want %q", err, tc.reason)
+			}
+		})
 	}
 }
 
