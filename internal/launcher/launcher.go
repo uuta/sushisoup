@@ -809,17 +809,28 @@ func (c cycle) dispatch(i launchPlan) (int, error) {
 		c.log("OK: resumed PR #%d for %s; the PR watcher owns review/CI recovery", *run.PR, i.ref())
 		return 0, nil
 	}
-	if !c.o.dry {
+	missingDryWorktree := false
+	if c.o.dry {
+		_, err := os.Stat(tree)
+		missingDryWorktree = errors.Is(err, os.ErrNotExist)
+	} else {
 		c.warnTmpIgnore(run, tree)
 	}
-	head := worktree.RunGitContext(c.commandContext(), c.environment, tree, "merge-base", "refs/remotes/origin/"+run.Parent, "HEAD")
-	base := strings.TrimSpace(head.Out)
-	if head.Code != 0 || !regexp.MustCompile("^[0-9a-f]{40,64}$").MatchString(base) {
-		if e := c.cancel(run, "starting_head_unavailable"); e != nil {
-			return 0, e
+	var base string
+	if !missingDryWorktree {
+		head := worktree.RunGitContext(c.commandContext(), c.environment, tree, "merge-base", "refs/remotes/origin/"+run.Parent, "HEAD")
+		base = strings.TrimSpace(head.Out)
+		if head.Code != 0 || !regexp.MustCompile("^[0-9a-f]{40,64}$").MatchString(base) {
+			if e := c.cancel(run, "starting_head_unavailable"); e != nil {
+				return 0, e
+			}
+			c.log("ERROR: could not pin the Engineer assignment base SHA")
+			return 2, nil
 		}
-		c.log("ERROR: could not pin the Engineer assignment base SHA")
-		return 2, nil
+	}
+	if c.o.dry {
+		c.log("DRY: would enqueue finite planning step for %s; no PM pane would be created", i.ref())
+		return 0, nil
 	}
 	input := map[string]any{"repository": i.Repo.FullName, "issue": i.Number, "issue_title": current.Title, "issue_url": current.URL, "issue_contract": current.Body, "worktree": tree, "branch": run.Branch, "parent_branch": run.Parent, "base_sha": base, "required_outcome": requiredOutcome}
 	if !run.HasWritableIssue() {
@@ -827,10 +838,6 @@ func (c cycle) dispatch(i launchPlan) (int, error) {
 		delete(input, "issue_url")
 		input["run_id"] = run.ID
 		input["task_instructions"] = run.TaskSource.ExternalTaskInstructions(run.ID)
-	}
-	if c.o.dry {
-		c.log("DRY: would enqueue finite planning step for %s; no PM pane would be created", i.ref())
-		return 0, nil
 	}
 	if e := c.db.EnqueuePlanning(c.ctx, run, input); e != nil {
 		if err := c.cancel(run, "finite_planning_enqueue_failed"); err != nil {
