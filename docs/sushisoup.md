@@ -292,6 +292,18 @@ For a new Issue, `sushisoup run` queues the first claim and `status:ready`
 authorizes the launcher to claim it directly. Once an issue has a run, the
 label never creates another one. Use `sushisoup run` to queue another base.
 
+## Cancel an external run
+
+Run `sushisoup cancel --run <id> --reason '<text>'` to cancel a blocked run
+started from another repository's issue. Close any recorded PR first and
+resolve any applying or uncertain PR writer. Cancellation records your GitHub
+login and reason. The finished-run sweep closes the workspace, and the
+worktree and branch stay on disk.
+
+For a run with a recorded PR, reopen the PR and resume while the run is still
+blocked if you want to continue. A cancelled run without a PR can be resumed
+with `sushisoup resume --run <id>` once its workspace has been cleaned up.
+
 ## Blocked and done
 
 A blocked transition commits its reason first. A best-effort issue comment tells
@@ -316,18 +328,6 @@ A blocked sibling keeps the issue open. PR preparation uses non-closing issue
 references. Preparation and Engineer follow-up pushes check incoming commits
 for closing references to the shared issue. GitHub projection failures leave
 the recorded run transitions intact.
-
-### Cancel an external run
-
-Run `sushisoup cancel --run <id> --reason '<text>'` to cancel a blocked run
-started from another repository's issue. Close any recorded PR first and
-resolve any applying or uncertain PR writer. Cancellation records your GitHub
-login and reason. The finished-run sweep closes the workspace, and the
-worktree and branch stay on disk.
-
-For a run with a recorded PR, reopen the PR and resume while the run is still
-blocked if you want to continue. A cancelled run without a PR can be resumed
-with `sushisoup resume --run <id>` once its workspace has been cleaned up.
 
 ## Engineer verification and blockers
 

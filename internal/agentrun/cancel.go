@@ -11,9 +11,6 @@ import (
 
 func cancel(db Store, id, reason string, github GitHub, out, errout io.Writer, fail func(error) int) int {
 	login := githubActor(github)
-	if login == "" {
-		return fail(reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "could not identify the authenticated GitHub user"))
-	}
 	err := db.CommandCancel(id, login, reason, func(repo string, number int) error {
 		result := github.Run([]string{"api", fmt.Sprintf("repos/%s/pulls/%d", repo, number), "--hostname", gh.ResidualHost, "--jq", ".state"})
 		state := strings.TrimSpace(result.Out)

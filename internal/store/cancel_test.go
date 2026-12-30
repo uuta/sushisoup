@@ -13,19 +13,22 @@ import (
 
 func TestCommandCancel(t *testing.T) {
 	for _, tc := range []struct {
-		name, refusal, prEffect string
-		pr, checkPR             bool
+		name, refusal, prEffect, triageAction string
+		pr, checkPR, unidentified             bool
 	}{
 		{name: "no PR"},
 		{name: "closed PR", pr: true, checkPR: true},
 		{name: "open PR", pr: true, checkPR: true, refusal: "PR open"},
 		{name: "unreadable PR", pr: true, checkPR: true, refusal: "PR unreadable"},
-		{name: "task issue", refusal: "close its issue instead"},
-		{name: "other status", refusal: "is reviewing; use mark-blocked first"},
+		{name: "task issue", refusal: "close its issue instead", unidentified: true},
+		{name: "other status", refusal: "is reviewing; use mark-blocked first", unidentified: true},
+		{name: "unidentified actor", refusal: "could not identify the authenticated GitHub user", unidentified: true},
 		{name: "unknown ID", refusal: "was not found"},
 		{name: "applying PR", refusal: "applying PR step", prEffect: "applying"},
 		{name: "uncertain PR", refusal: "uncertain PR writer", prEffect: "uncertain"},
-		{name: "interrupted triage"},
+		{name: "interrupted triage", triageAction: "human_attention"},
+		{name: "applying prepare-pr triage", triageAction: "prepare_pr"},
+		{name: "applying fix triage with closed PR", triageAction: "fix", pr: true, checkPR: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _ := testStore(t)
@@ -34,8 +37,8 @@ func TestCommandCancel(t *testing.T) {
 			case tc.prEffect != "":
 				seedPRPreparation(t, s)
 				id = testRunID(t, s, "o/r", 1)
-			case tc.name == "interrupted triage":
-				id = seedCancelTriage(t, s)
+			case tc.triageAction != "":
+				id = seedCancelTriage(t, s, tc.triageAction)
 			default:
 				id = projectionSeed(t, s, 1, "reviewing", nil).RunID
 			}
@@ -57,7 +60,11 @@ func TestCommandCancel(t *testing.T) {
 				requested = "00000000-0000-0000-0000-000000000000"
 			}
 			calls := 0
-			err := s.CommandCancel(requested, "operator", "approved 理由", func(repo string, number int) error {
+			actor := "operator"
+			if tc.unidentified {
+				actor = ""
+			}
+			err := s.CommandCancel(requested, actor, "approved 理由", func(repo string, number int) error {
 				calls++
 				require.Equal(t, "o/r", repo)
 				require.Equal(t, 7, number)
@@ -79,6 +86,14 @@ func TestCommandCancel(t *testing.T) {
 			}
 			require.NoError(t, err)
 			requireCancelled(t, s, id)
+			if tc.triageAction != "" {
+				step := pmTestStep(t, s)
+				require.Equal(t, "applied", step.Get("effect_state"))
+				require.Equal(t, "run_cancelled", step.Get("error_code"))
+				children, err := reviewAll(s.conn, "SELECT step_execution_id FROM pm_step_executions WHERE parent_step_execution_id=$1", pmTestID)
+				require.NoError(t, err)
+				require.Empty(t, children)
+			}
 			after := cancelRunRow(t, s, id)
 			for _, key := range []string{"pr_number", "branch_name", "worktree_basename", "metadata"} {
 				require.True(t, pyjson.Equal(before.Get(key), after.Get(key)), key)
@@ -97,7 +112,7 @@ func TestCommandCancel(t *testing.T) {
 
 func TestCommandCancelConcurrentTriage(t *testing.T) {
 	s, url := testStore(t)
-	id := seedCancelTriage(t, s)
+	id := seedCancelTriage(t, s, "human_attention")
 	makeRunExternal(t, s)
 	launcherExec(t, s, `UPDATE agent_runs SET pr_number=NULL,block_reason='fixture'`)
 	ctx := t.Context()
@@ -137,17 +152,24 @@ func makeRunExternal(t *testing.T, s *Store) {
 	launcherExec(t, s, `UPDATE agent_runs SET source_repository='source/project',approved_task='{"title":"Approved","body":"Task"}'`)
 }
 
-func seedCancelTriage(t *testing.T, s *Store) string {
+func seedCancelTriage(t *testing.T, s *Store, action string) string {
 	t.Helper()
 	seedCommandResult(t, s, "clean", "")
 	id := testRunID(t, s, "o/r", 1)
 	launcherExec(t, s, `UPDATE agent_runs SET status='blocked',block_reason='fixture' WHERE run_id=$1`, id)
 	launcherExec(t, s, `INSERT INTO pm_step_executions
 		(step_execution_id,agent_run_id,run_generation,step_kind,source_review_execution_id,dedupe_key,
-		 input_sha256,input,state,deadline_at,result,result_sha256,completed_at,effect_state,effect_started_at)
+		 input_sha256,input,state,deadline_at,result,result_sha256,completed_at)
 		SELECT $2, run_id,(metadata->>'orchestration_generation')::uuid,'triage',$3,'fixture',repeat('0',64),
-		 '{}','completed',now()+interval '1 hour','{"action":"human_attention","human_attention_reason":"triage"}',
-		 repeat('0',64),now(),'applying',now()-interval '1 hour' FROM agent_runs WHERE run_id=$1`, id, pmTestID, selectionExecution)
+		 '{}','completed',now()+interval '1 hour',jsonb_build_object('action',$4::text,'human_attention_reason','triage'),
+		 repeat('0',64),now() FROM agent_runs WHERE run_id=$1`, id, pmTestID, selectionExecution, action)
+	step, err := s.PMBeginEffect(pmTestID)
+	require.NoError(t, err)
+	require.NotNil(t, step)
+	require.Equal(t, "applying", step.EffectState)
+	if action == "human_attention" {
+		launcherExec(t, s, `UPDATE pm_step_executions SET effect_started_at=now()-interval '1 hour' WHERE step_execution_id=$1`, pmTestID)
+	}
 	return id
 }
 

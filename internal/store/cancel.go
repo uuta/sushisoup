@@ -59,12 +59,15 @@ func (tx *ReviewTx) cancelRun(id, actor, reason string, verifyClosed func(string
 			return err
 		}
 	}
-	// Human-attention triage has only a DB effect. Retire it before changing
-	// the status so the lifecycle trigger continues to fence active effects.
+	if actor == "" {
+		return reviewprotocol.NewError(reviewprotocol.ClassRuntimeError, "could not identify the authenticated GitHub user")
+	}
+	// Triage applies only database effects. Retire it before changing the run
+	// status so the lifecycle trigger continues to fence active effects.
 	if _, err = tx.tx.Exec(reviewContext, `UPDATE pm_step_executions
 		SET effect_state='applied',effect_applied_at=now(),error_code='run_cancelled'
 		WHERE agent_run_id=$1 AND run_generation=$2 AND step_kind='triage'
-		AND state='completed' AND effect_state='applying' AND result->>'action'='human_attention'`, id, generation); err != nil {
+		AND effect_state='applying'`, id, generation); err != nil {
 		return err
 	}
 	if _, err = tx.tx.Exec(reviewContext, "UPDATE agent_runs SET "+transitionAssignment("status", "'cancelled'")+

@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"github.com/uuta/sushisoup/internal/gh"
+	"github.com/uuta/sushisoup/internal/reviewprotocol"
 )
 
 func TestCancelArguments(t *testing.T) {
@@ -36,21 +37,15 @@ func TestCancelCommand(t *testing.T) {
 		{"open PR", gh.Result{Out: "open\n"}, 2, "PR o/r#7 is open"},
 		{"unreadable PR", gh.Result{Code: 1, Out: "closed"}, 1, "could not verify the state of PR o/r#7"},
 		{"unexpected PR state", gh.Result{Out: "unknown"}, 1, "could not verify the state of PR o/r#7"},
-		{"unidentified actor", gh.Result{}, 1, "could not identify the authenticated GitHub user"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, d := ownerDB(t, true)
 			github := NewMockGitHub(t)
 			d.GH = github
-			actor := gh.Result{Out: "operator\n"}
-			if tc.name == "unidentified actor" {
-				actor.Out = "operator\ninvalid"
-			} else {
-				db.EXPECT().CommandCancel(testRunID, "operator", "inspected", mock.Anything).
-					RunAndReturn(func(_, _, _ string, verify func(string, int) error) error { return verify("o/r", 7) }).Once()
-				github.EXPECT().Run([]string{"api", "repos/o/r/pulls/7", "--hostname", gh.ResidualHost, "--jq", ".state"}).Return(tc.pr).Once()
-			}
-			github.EXPECT().Run([]string{"api", "user", "--hostname", gh.ResidualHost, "--jq", ".login"}).Return(actor).Once()
+			db.EXPECT().CommandCancel(testRunID, "operator", "inspected", mock.Anything).
+				RunAndReturn(func(_, _, _ string, verify func(string, int) error) error { return verify("o/r", 7) }).Once()
+			github.EXPECT().Run([]string{"api", "repos/o/r/pulls/7", "--hostname", gh.ResidualHost, "--jq", ".state"}).Return(tc.pr).Once()
+			github.EXPECT().Run([]string{"api", "user", "--hostname", gh.ResidualHost, "--jq", ".login"}).Return(gh.Result{Out: "operator\n"}).Once()
 			code, out, errout := runOwner(t, "cancel", []string{"--run", testRunID, "--reason", "inspected"}, d)
 			require.Equal(t, tc.code, code)
 			if code == 0 {
@@ -60,6 +55,32 @@ func TestCancelCommand(t *testing.T) {
 				require.Empty(t, out)
 				require.Contains(t, errout, tc.want)
 			}
+		})
+	}
+}
+
+func TestCancelUnidentifiedActor(t *testing.T) {
+	for _, tc := range []struct {
+		name, message string
+		class         reviewprotocol.Class
+		code          int
+	}{
+		{"task issue", "run has a task issue; close its issue instead", reviewprotocol.ClassValueError, 2},
+		{"other status", "run is reviewing; use mark-blocked first", reviewprotocol.ClassValueError, 2},
+		{"eligible run", "could not identify the authenticated GitHub user", reviewprotocol.ClassRuntimeError, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, d := ownerDB(t, true)
+			github := NewMockGitHub(t)
+			d.GH = github
+			github.EXPECT().Run([]string{"api", "user", "--hostname", gh.ResidualHost, "--jq", ".login"}).
+				Return(gh.Result{Code: 1}).Once()
+			db.EXPECT().CommandCancel(testRunID, "", "inspected", mock.Anything).
+				Return(reviewprotocol.NewError(tc.class, tc.message)).Once()
+			code, out, errout := runOwner(t, "cancel", []string{"--run", testRunID, "--reason", "inspected"}, d)
+			require.Equal(t, tc.code, code)
+			require.Empty(t, out)
+			require.Contains(t, errout, tc.message)
 		})
 	}
 }
