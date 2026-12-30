@@ -27,6 +27,8 @@ type Preparation struct {
 	Path, BaseSHA string
 }
 
+var ErrFeatureWorkExists = errors.New("feature work appeared after the claim")
+
 func PrepareContext(ctx context.Context, repo config.Repository, number int, parent string, createOnly, dry bool, w io.Writer, environment []string) (Preparation, error) {
 	main, wt, branch := repo.MainCheckout(), repo.Worktree(number), fmt.Sprintf("feat/%d", number)
 	ref := fmt.Sprintf("%s#%d", repo.FullName, number)
@@ -59,7 +61,7 @@ func PrepareContext(ctx context.Context, repo config.Repository, number int, par
 			return Preparation{}, err
 		}
 		if leftover != "" {
-			return Preparation{}, fmt.Errorf("feature work appeared after the claim: %s", leftover)
+			return Preparation{}, fmt.Errorf("%w: %s", ErrFeatureWorkExists, leftover)
 		}
 	} else {
 		current, registered, e := registeredWorktree(ctx, environment, main, wt)
@@ -95,6 +97,18 @@ func PrepareContext(ctx context.Context, repo config.Repository, number int, par
 		}
 	}
 	trackingRef := "refs/remotes/origin/" + parent
+	if parent != repo.DefaultBranch {
+		// An explicit fetch refspec can update a symbolic destination's referent.
+		symbolic := git(main, "symbolic-ref", "--quiet", "--no-recurse", trackingRef)
+		switch symbolic.Code {
+		case 0:
+			return Preparation{}, fmt.Errorf("refusing to fetch into symbolic tracking ref %s pointing to %s", trackingRef, strings.TrimSpace(symbolic.Out))
+		case 1:
+			// Direct or absent tracking ref.
+		default:
+			return Preparation{}, fmt.Errorf("could not inspect tracking ref %s: %s", trackingRef, strings.TrimSpace(symbolic.Err))
+		}
+	}
 	fetched := git(main, "fetch", "origin", "+refs/heads/"+parent+":"+trackingRef)
 	if fetched.Code != 0 {
 		return Preparation{}, fmt.Errorf("git fetch origin %s failed in %s: %s", parent, main, strings.TrimSpace(fetched.Err))

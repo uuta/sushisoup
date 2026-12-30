@@ -742,30 +742,41 @@ func (c cycle) dispatch(i issue, dbReady bool) (int, error) {
 		}
 	}
 	current := &i
+	worktreeConflict := run.PR == nil && run.Metadata["cancel_reason"] == store.AlternateBaseWorktreeConflict
+	cancelBeforePreparation := func(reason string) error {
+		if worktreeConflict {
+			reason = store.AlternateBaseWorktreeConflict
+		}
+		return c.cancel(run, reason)
+	}
 	if !c.o.dry {
 		current, e = c.fetch(i.Repo, i.Number)
 		if e != nil {
 			c.log("WARN: issue snapshot read failed for %s: %v", i.ref(), e)
-			return 0, c.cancel(run, "issue_snapshot_read_failed")
+			return 0, cancelBeforePreparation("issue_snapshot_read_failed")
 		}
 		if e := c.db.RecordIssueSnapshot(c.ctx, run, current.Snapshot); e != nil {
 			c.log("WARN: issue snapshot write failed for %s: %v", i.ref(), e)
-			return 0, c.cancel(run, "issue_snapshot_write_failed")
+			return 0, cancelBeforePreparation("issue_snapshot_write_failed")
 		}
 		if current.Snapshot.State != "OPEN" {
 			c.log("SKIP: %s is %s; refusing to dispatch", i.ref(), current.Snapshot.State)
-			return 0, c.cancel(run, "github_reverification_failed")
+			return 0, cancelBeforePreparation("github_reverification_failed")
 		}
 		if !dbReady && !current.ready() {
 			c.log("SKIP: %s is no longer status:ready; aborting after DB claim and before label mutation", i.ref())
-			return 0, c.cancel(run, "github_reverification_failed")
+			return 0, cancelBeforePreparation("github_reverification_failed")
 		}
 	}
-	createOnly := !dbReady && run.Parent != i.Repo.DefaultBranch
+	createOnly := worktreeConflict || (!dbReady && run.Parent != i.Repo.DefaultBranch)
 	prepared, e := worktree.PrepareContext(c.commandContext(), i.Repo, i.Number, run.Parent, createOnly, c.o.dry, c.w, c.environment)
 	if e != nil {
 		c.log("ERROR: workspace preparation failed for %s: %T: %v\n       Aborting dispatch before GitHub label mutation and terminal work.", i.ref(), e, e)
-		return 2, c.cancel(run, "workspace_preparation_failed")
+		reason := "workspace_preparation_failed"
+		if errors.Is(e, worktree.ErrFeatureWorkExists) {
+			reason = store.AlternateBaseWorktreeConflict
+		}
+		return 2, cancelBeforePreparation(reason)
 	}
 	if run.Mode() != "finite_steps" {
 		c.legacy(i)

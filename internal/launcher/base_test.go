@@ -3,6 +3,7 @@ package launcher
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -252,25 +253,33 @@ func TestLauncherBaseRefusal(t *testing.T) {
 	runBaseCycle(t, c, r)
 	c.o.dry = false
 
-	for _, page := range []gh.Result{
-		{Code: 1, Out: "[[]]"},
-		{Out: `[[{"user":{"id":88},"body":"` + marker + `"},{"body":"` + marker + `"}]]`},
-		{Out: `[[{"body":"unrelated"}],[{"user":{"id":42},"body":"` + marker + `"}]]`},
-	} {
+	var postedBody string
+	runRefusal := func(detail string, page gh.Result, post bool) {
+		t.Helper()
 		github.EXPECT().Run(listArgs(r.FullName)).Return(gh.Result{Out: "[" + listed + "]"}).Once()
-		github.EXPECT().Run(viewArgs(r.FullName, 1)).Return(gh.Result{Out: refused}).Once()
+		github.EXPECT().Run(viewArgs(r.FullName, 1)).Return(gh.Result{Out: detail}).Once()
 		github.EXPECT().Run(readyEventArgs(r.FullName, 1)).Return(gh.Result{Out: "98\n101\n"}).Once()
-		github.EXPECT().Run([]string{"api", "user"}).Return(gh.Result{Out: `{"id":42}`}).Once()
 		github.EXPECT().Run(lookup).Return(page).Once()
-		if page.Code == 0 && strings.Contains(page.Out, `"id":88`) {
+		if post {
 			github.EXPECT().Run(mock.MatchedBy(func(args []string) bool {
 				return len(args) == 6 && strings.Join(args[:5], " ") == "api --method POST "+endpoint+" -f" &&
 					strings.Contains(args[5], marker) && strings.Contains(args[5], "more than one") &&
 					strings.Contains(args[5], "Correcting the labels")
-			})).Return(gh.Result{}).Once()
+			})).Run(func(args []string) {
+				postedBody = strings.TrimPrefix(args[5], "body=")
+			}).Return(gh.Result{}).Once()
 		}
 		runBaseCycle(t, c, r)
 	}
+	runRefusal(refused, gh.Result{Code: 1, Out: "[[]]"}, false)
+	runRefusal(refused, gh.Result{Out: `[[{"user":{"id":88},"body":"` + marker + `"},{"body":"` + marker + `"}]]`}, true)
+	require.NotEmpty(t, postedBody)
+	encoded, err := json.Marshal(postedBody)
+	require.NoError(t, err)
+	// A past launcher's full notice on page two also covers a different
+	// refusal reason for this event. The current launcher needs no actor lookup.
+	priorNotice := gh.Result{Out: `[[{"body":"unrelated"}],[{"user":{"id":88},"body":` + string(encoded) + `}]]`}
+	runRefusal(issueJSON("OPEN", "status:ready", "base:"), priorNotice, false)
 	require.Contains(t, log.String(), "base refused")
 	require.Contains(t, log.String(), "could not look up base refusal comments")
 	require.NoDirExists(t, r.Worktree(1))
@@ -279,8 +288,7 @@ func TestLauncherBaseRefusal(t *testing.T) {
 	github.EXPECT().Run(listArgs(r.FullName)).Return(gh.Result{Out: "[" + listed + "," + second + "]"}).Once()
 	github.EXPECT().Run(viewArgs(r.FullName, 1)).Return(gh.Result{Out: refused}).Once()
 	github.EXPECT().Run(readyEventArgs(r.FullName, 1)).Return(gh.Result{Out: "101\n"}).Once()
-	github.EXPECT().Run([]string{"api", "user"}).Return(gh.Result{Out: `{"id":42}`}).Once()
-	github.EXPECT().Run(lookup).Return(gh.Result{Out: `[[{"user":{"id":42},"body":"` + marker + `"}]]`}).Once()
+	github.EXPECT().Run(lookup).Return(priorNotice).Once()
 	github.EXPECT().Run(viewArgs(r.FullName, 2)).Return(gh.Result{Out: second}).Twice()
 	github.EXPECT().Run(readyEventArgs(r.FullName, 2)).Return(gh.Result{Out: "201\n"}).Once()
 	expectBaseClaim(t, db, 2, "main", "201", mainTip)
@@ -324,8 +332,10 @@ func TestLauncherNonDefaultBaseLeftovers(t *testing.T) {
 			c, github, db, log := baseCycle(t, r, true)
 			github.EXPECT().Run(viewArgs(r.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready", "base:release")}).Once()
 			github.EXPECT().Run(readyEventArgs(r.FullName, 1)).Return(gh.Result{Out: "101\n"}).Once()
-			github.EXPECT().Run([]string{"api", "user"}).Return(gh.Result{Out: `{"id":42}`}).Once()
-			github.EXPECT().Run([]string{"api", "--paginate", "--slurp", "repos/o/r/issues/1/comments?per_page=100"}).Return(gh.Result{Out: `[[{"user":{"id":42},"body":"<!-- sushisoup:base-refusal ready-event=101 -->"}]]`}).Once()
+			github.EXPECT().Run([]string{"api", "--paginate", "--slurp", "repos/o/r/issues/1/comments?per_page=100"}).Return(gh.Result{Out: "[[]]"}).Once()
+			github.EXPECT().Run(mock.MatchedBy(func(args []string) bool {
+				return len(args) == 6 && args[2] == "POST" && strings.Contains(args[5], "a non-default base cannot reuse")
+			})).Return(gh.Result{}).Once()
 			runBaseCycle(t, c, r)
 			require.Contains(t, log.String(), "a non-default base cannot reuse")
 			db.AssertNotCalled(t, "AcquireClaim", mock.Anything, mock.Anything)
@@ -359,7 +369,7 @@ func TestOriginProbeCancellation(t *testing.T) {
 func TestLauncherFirstAlternateClaimDoesNotAdoptConcurrentWork(t *testing.T) {
 	r := launcherRepo(t)
 	main := r.MainCheckout()
-	publishBranch(t, r, "release")
+	tip := publishBranch(t, r, "release")
 	c, github, db, log := baseCycle(t, r, true)
 	response := gh.Result{Out: issueJSON("OPEN", "status:ready", "base:release")}
 	github.EXPECT().Run(viewArgs(r.FullName, 1)).Return(response).Twice()
@@ -371,13 +381,78 @@ func TestLauncherFirstAlternateClaimDoesNotAdoptConcurrentWork(t *testing.T) {
 		return p, nil
 	}).Once()
 	db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
-	db.EXPECT().CancelClaim(mock.Anything, mock.Anything, "workspace_preparation_failed").Return(nil).Once()
+	var ready store.LauncherRun
+	db.EXPECT().CancelClaim(mock.Anything, mock.Anything, store.AlternateBaseWorktreeConflict).Run(func(_ context.Context, run store.LauncherRun, reason string) {
+		ready = run
+		ready.Status = "ready"
+		ready.Metadata["cancel_reason"] = reason
+	}).Return(nil).Once()
 	code, err := c.once([]config.Repository{r}, nil, 0)
 	require.NoError(t, err)
 	require.Equal(t, 2, code, log.String())
 	require.Contains(t, log.String(), "feature work appeared after the claim")
 	require.Equal(t, launcherGit(t, main, "rev-parse", "main"), launcherGit(t, r.Worktree(1), "rev-parse", "HEAD"))
 	require.FileExists(t, filepath.Join(r.Worktree(1), "keep"))
+
+	// The persisted refusal still applies when the operator resumes without the label.
+	github.EXPECT().Run(viewArgs(r.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN")}).Twice()
+	db.EXPECT().AcquireClaim(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, p store.LauncherRun) (store.LauncherRun, error) {
+		require.Equal(t, "release", p.Parent)
+		p.Metadata["cancel_reason"] = ready.Metadata["cancel_reason"]
+		return p, nil
+	}).Once()
+	db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
+	db.EXPECT().CancelClaim(mock.Anything, mock.Anything, store.AlternateBaseWorktreeConflict).Return(nil).Once()
+	code, err = c.once([]config.Repository{r}, []store.LauncherRun{ready}, 0)
+	require.NoError(t, err)
+	require.Equal(t, 2, code, log.String())
+	require.Equal(t, launcherGit(t, main, "rev-parse", "main"), launcherGit(t, r.Worktree(1), "rev-parse", "HEAD"))
+	db.AssertNotCalled(t, "EnqueuePlanning", mock.Anything, mock.Anything, mock.Anything)
+
+	saved := filepath.Join(r.WorkspaceRoot, "saved-feature")
+	launcherGit(t, main, "worktree", "move", r.Worktree(1), saved)
+	launcherGit(t, saved, "branch", "-m", "saved-feature")
+	github.EXPECT().Run(viewArgs(r.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN")}).Twice()
+	expectBaseClaim(t, db, 1, "release", "", tip).Run(func(args mock.Arguments) {
+		args.Get(1).(store.LauncherRun).Metadata["cancel_reason"] = ready.Metadata["cancel_reason"]
+	})
+	code, err = c.once([]config.Repository{r}, []store.LauncherRun{ready}, 0)
+	require.NoError(t, err)
+	require.Zero(t, code, log.String())
+	require.Equal(t, tip, launcherGit(t, r.Worktree(1), "rev-parse", "HEAD"))
+	require.FileExists(t, filepath.Join(saved, "keep"))
+}
+
+func TestLauncherAlternateBaseSymbolicTrackingRef(t *testing.T) {
+	for _, referent := range []string{"refs/remotes/origin/main", "refs/heads/feat/2"} {
+		t.Run(referent, func(t *testing.T) {
+			r := launcherRepo(t)
+			main := r.MainCheckout()
+			tip := publishBranch(t, r, "release")
+			mainTip := launcherGit(t, main, "rev-parse", "HEAD")
+			require.NotEqual(t, mainTip, tip)
+			launcherGit(t, main, "update-ref", referent, mainTip)
+			const tracking = "refs/remotes/origin/release"
+			launcherGit(t, main, "symbolic-ref", tracking, referent)
+			c, github, db, log := baseCycle(t, r, true)
+			github.EXPECT().Run(viewArgs(r.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready", "base:release")}).Twice()
+			github.EXPECT().Run(readyEventArgs(r.FullName, 1)).Return(gh.Result{Out: "101\n"}).Once()
+			db.EXPECT().AcquireClaim(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, p store.LauncherRun) (store.LauncherRun, error) {
+				require.Equal(t, "release", p.Parent)
+				return p, nil
+			}).Once()
+			db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
+			db.EXPECT().CancelClaim(mock.Anything, mock.Anything, "workspace_preparation_failed").Return(nil).Once()
+			code, err := c.once([]config.Repository{r}, nil, 0)
+			require.NoError(t, err)
+			require.Equal(t, 2, code, log.String())
+			require.Contains(t, log.String(), "refusing to fetch into symbolic tracking ref")
+			require.Equal(t, referent, launcherGit(t, main, "symbolic-ref", tracking))
+			require.Equal(t, mainTip, launcherGit(t, main, "rev-parse", referent))
+			require.NoDirExists(t, r.Worktree(1))
+			db.AssertNotCalled(t, "EnqueuePlanning", mock.Anything, mock.Anything, mock.Anything)
+		})
+	}
 }
 
 func TestLauncherAlternateBaseTrackingCollision(t *testing.T) {

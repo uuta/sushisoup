@@ -145,24 +145,20 @@ func (c cycle) originHasHead(main, ref string) (bool, error) {
 	return found, nil
 }
 
+const baseRefusalPrefix = "Sushisoup did not start this issue because "
+const baseRefusalFix = ". Keep one `base:<branch>` label naming an existing origin branch, or remove all `base:` labels to use the configured default. If feature work already exists, reconcile it manually before choosing a non-default base. Correcting the labels is enough to retry.\n\n"
+
 func (c cycle) reportBaseRefusal(i issue, reason error) {
 	c.log("SKIP: %s base refused: %v", i.ref(), reason)
 	if c.o.dry {
 		return
 	}
-	type githubUser struct{ ID int64 }
-	var actor githubUser
-	identity := c.gh.Run([]string{"api", "user"})
-	if identity.Code != 0 || json.Unmarshal([]byte(identity.Out), &actor) != nil || actor.ID <= 0 {
-		c.log("WARN: could not identify the GitHub actor for base refusal comments on %s", i.ref())
-		return
-	}
 	marker := "<!-- sushisoup:base-refusal ready-event=" + i.ReadyEvent + " -->"
+	suffix := baseRefusalFix + marker
 	endpoint := fmt.Sprintf("repos/%s/issues/%d/comments", i.Repo.FullName, i.Number)
 	result := c.gh.Run([]string{"api", "--paginate", "--slurp", endpoint + "?per_page=100"})
 	var pages [][]struct {
 		Body *string
-		User githubUser
 	}
 	if result.Code != 0 || json.Unmarshal([]byte(result.Out), &pages) != nil || len(pages) == 0 {
 		c.log("WARN: could not look up base refusal comments for %s", i.ref())
@@ -178,12 +174,15 @@ func (c cycle) reportBaseRefusal(i issue, reason error) {
 				c.log("WARN: invalid base refusal comment for %s", i.ref())
 				return
 			}
-			if comment.User.ID == actor.ID && strings.Contains(*comment.Body, marker) {
+			// The complete notice can be recognized even after the posting account changes.
+			content, hasPrefix := strings.CutPrefix(*comment.Body, baseRefusalPrefix)
+			detail, hasSuffix := strings.CutSuffix(content, suffix)
+			if hasPrefix && hasSuffix && detail != "" && !strings.ContainsAny(detail, "\r\n") {
 				return
 			}
 		}
 	}
-	body := fmt.Sprintf("Sushisoup did not start this issue because %s. Keep one `base:<branch>` label naming an existing origin branch, or remove all `base:` labels to use the configured default. If feature work already exists, reconcile it manually before choosing a non-default base. Correcting the labels is enough to retry.\n\n%s", reason, marker)
+	body := baseRefusalPrefix + reason.Error() + suffix
 	result = c.gh.Run([]string{"api", "--method", "POST", endpoint, "-f", "body=" + body})
 	if result.Code != 0 {
 		c.log("WARN: could not post base refusal comment for %s", i.ref())

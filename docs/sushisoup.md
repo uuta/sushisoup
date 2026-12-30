@@ -88,13 +88,21 @@ the launcher logs the failure and retries on a later cycle. Dry runs log
 refusals without posting comments.
 
 The first claim records the base. Resuming or reclaiming the run keeps that
-base and any existing work even if the labels have changed.
+base and work belonging to the run even if the labels have changed. If
+competing feature work appears after a non-default claim and blocks
+preparation, preserve it elsewhere before resuming. The launcher checks
+again and starts fresh work from the recorded base once the location and
+feature refs are clear.
 
 If a stale tracking ref blocks the fetch, for example `origin/release` when the
 selected branch is `release/next`, the launcher logs Git's error and cancels the
 claim. Run `git remote prune origin` in the configured main checkout, then
 follow the [cancelled-run resume procedure](#resume-a-cancelled-run) to retry
 with the recorded base.
+
+If the selected non-default branch has a symbolic remote-tracking ref, the
+launcher stops before fetching to protect the ref it points to. Inspect and
+resolve the symbolic ref in the main checkout before resuming.
 
 ## Label projection
 
