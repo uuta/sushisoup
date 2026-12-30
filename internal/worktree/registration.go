@@ -60,8 +60,9 @@ func CancellationPath(repo config.Repository, basename, branch, recorded string,
 	if recorded == "" {
 		return "", fmt.Errorf("no worktree path was recorded for the run")
 	}
-	path, err := pathutil.RealPath(recorded)
-	if err != nil || path != target {
+	// The launcher recorded the canonical path at assignment time. Resolving
+	// it again would let a replaced parent symlink redirect the binding.
+	if recorded != target {
 		return "", fmt.Errorf("the configured worktree path differs from the recorded checkout; use the run's repositories config")
 	}
 	info, err := os.Lstat(target)

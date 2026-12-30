@@ -151,6 +151,44 @@ func TestCancelUsesAssignedPathBeforePlanning(t *testing.T) {
 	}))
 }
 
+func TestCancelRetainsWorktreeBindingAcrossSameMachineReclaim(t *testing.T) {
+	const assigned = "/configured/work/.worktrees/1"
+	for _, scenario := range []string{"assignment", "historical planning", "different machine"} {
+		t.Run(scenario, func(t *testing.T) {
+			s, _ := testStore(t)
+			ctx := t.Context()
+			claim, err := s.AcquireClaim(ctx, launcherClaim(t, s, 1))
+			require.NoError(t, err)
+			if scenario == "historical planning" {
+				require.NoError(t, s.EnqueuePlanning(ctx, claim, map[string]any{"worktree": assigned}))
+			} else {
+				require.NoError(t, s.RecordRunWorktree(ctx, claim, assigned))
+			}
+			_, err = s.CommandMarkBlocked(claim.ID, "stopped")
+			require.NoError(t, err)
+			_, err = s.CommandResume(claim.ID, false, "operator", "retry")
+			require.NoError(t, err)
+			ready, err := s.ResolveRun(ctx, claim.ID, "", 0)
+			require.NoError(t, err)
+			wantPath := assigned
+			if scenario == "different machine" {
+				s.Identity.Machine = "different-machine"
+				wantPath = ""
+			}
+			reclaimed, err := s.ClaimReady(ctx, ready, time.Now())
+			require.NoError(t, err)
+			require.NotEqual(t, claim.Generation(), reclaimed.Generation())
+			require.Equal(t, s.Identity.Machine, reclaimed.Machine)
+			_, err = s.CommandMarkBlocked(claim.ID, "stopped before worktree preparation")
+			require.NoError(t, err)
+			require.NoError(t, s.CommandCancel(claim.ID, "operator", "stop", func(_ *PMRun, recorded string) (*int, error) {
+				require.Equal(t, wantPath, recorded)
+				return nil, nil
+			}))
+		})
+	}
+}
+
 func TestCancelProjectionHoldsOnlyUnchangedRuns(t *testing.T) {
 	for _, siblingStatus := range []string{"done", "pr_watching"} {
 		t.Run(siblingStatus, func(t *testing.T) {

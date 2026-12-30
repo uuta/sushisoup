@@ -57,3 +57,35 @@ func TestCancellationPathBindsCheckoutOnDisk(t *testing.T) {
 	require.ErrorContains(t, err, "not the run's registered linked checkout")
 	require.Empty(t, path)
 }
+
+func TestCancellationPathRefusesRedirectedAssignment(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	assigned := config.Repository{WorkspaceRoot: filepath.Join(root, "assigned"), DefaultBranch: "main"}
+	other := config.Repository{WorkspaceRoot: filepath.Join(root, "other"), DefaultBranch: "main"}
+	git := func(dir string, args ...string) {
+		t.Helper()
+		r := RunGit(nil, dir, args...)
+		require.Zero(t, r.Code, r.Err)
+	}
+	for _, repo := range []config.Repository{assigned, other} {
+		main := repo.MainCheckout()
+		require.NoError(t, os.MkdirAll(main, 0700))
+		git(main, "init", "-b", "main")
+		git(main, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "initial")
+		git(main, "worktree", "add", "-b", "feat/1", repo.Worktree(1))
+	}
+
+	alias := assigned
+	alias.WorkspaceRoot = filepath.Join(root, "alias")
+	require.NoError(t, os.Symlink(assigned.WorkspaceRoot, alias.WorkspaceRoot))
+	path, err := CancellationPath(alias, "1", "feat/1", assigned.Worktree(1), nil)
+	require.NoError(t, err)
+	require.Equal(t, assigned.Worktree(1), path)
+
+	require.NoError(t, os.Rename(assigned.WorkspaceRoot, filepath.Join(root, "saved")))
+	require.NoError(t, os.Symlink(other.WorkspaceRoot, assigned.WorkspaceRoot))
+	path, err = CancellationPath(assigned, "1", "feat/1", assigned.Worktree(1), nil)
+	require.ErrorContains(t, err, "differs from the recorded checkout")
+	require.Empty(t, path)
+}

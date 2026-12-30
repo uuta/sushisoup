@@ -29,14 +29,14 @@ func cancelRun(db Store, o options, issue int, dir string, d Dependencies, out, 
 	var checkout string
 	var pr *int
 	err := db.CommandCancel(id, login, o.values["reason"], func(run *store.PMRun, recordedPath string) (*int, error) {
-		if run.MachineID == "" || run.MachineID != d.Get("SUSHISOUP_MACHINE_ID") {
-			return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError,
-				fmt.Sprintf("cannot verify the checkout on this machine; run cancel on the assigned machine %q", run.MachineID))
-		}
 		var err error
 		pr, err = cancellablePR(d.GH, run)
 		if err != nil {
 			return nil, err
+		}
+		if run.MachineID == "" || run.MachineID != d.Get("SUSHISOUP_MACHINE_ID") {
+			return nil, reviewprotocol.NewError(reviewprotocol.ClassRuntimeError,
+				fmt.Sprintf("cannot verify the checkout on this machine; run cancel on the assigned machine %q", run.MachineID))
 		}
 		if recordedPath == "" {
 			checkout = "worktree location unverified (no checkout path was recorded)"

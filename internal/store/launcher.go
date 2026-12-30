@@ -312,11 +312,37 @@ func (s *Store) ClaimReady(ctx context.Context, r LauncherRun, now time.Time) (L
 			return LauncherRun{}, err
 		}
 	}
-	return scanLauncher(s.conn.QueryRow(ctx, claimReadySQL, pgx.NamedArgs{
+	tx, err := s.conn.Begin(ctx)
+	if err != nil {
+		return LauncherRun{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	var path string
+	if reclaim {
+		// Take the old assignment under the row lock. An earlier generation's
+		// path remains evidence only when the owner machine stays the same.
+		err := tx.QueryRow(ctx, `SELECT `+recordedRunWorktreeSQL+` FROM agent_runs
+			WHERE run_id=$1 AND metadata->>'orchestration_generation'=$2::uuid::text
+			AND machine_id=$3 AND status='ready' FOR UPDATE`, r.ID, r.Generation(), s.Identity.Machine).Scan(&path)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return LauncherRun{}, err
+		}
+	}
+	run, err := scanLauncher(tx.QueryRow(ctx, claimReadySQL, pgx.NamedArgs{
 		"id": r.ID, "runner": s.Identity.Runner, "machine": s.Identity.Machine,
 		"locked_by": s.Identity.Runner + "@" + s.Identity.Machine, "lease_until": now.Add(900 * time.Second),
 		"generation": generation, "expected_generation": r.Generation(), "reclaim": reclaim, "ready_event": r.ReadyEvent,
 	}))
+	if err != nil {
+		return LauncherRun{}, err
+	}
+	if path != "" {
+		if err := appendWorktreeAssignment(ctx, tx, run, path); err != nil {
+			return LauncherRun{}, err
+		}
+	}
+	return run, tx.Commit(ctx)
 }
 
 // RecordRunWorktree commits the owned generation's intended path before the
@@ -327,20 +353,24 @@ func (s *Store) RecordRunWorktree(ctx context.Context, r LauncherRun, path strin
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var id string
-	err = tx.QueryRow(ctx, `SELECT run_id::text FROM agent_runs WHERE run_id=$1 AND status=$2
+	var owned bool
+	err = tx.QueryRow(ctx, `SELECT true FROM agent_runs WHERE run_id=$1 AND status=$2
 		AND runner_id=$3 AND machine_id=$4 AND metadata->>'orchestration_generation'=$5 FOR UPDATE`,
-		r.ID, r.Status, s.Identity.Runner, s.Identity.Machine, r.Generation()).Scan(&id)
+		r.ID, r.Status, s.Identity.Runner, s.Identity.Machine, r.Generation()).Scan(&owned)
 	if err != nil {
 		return err
 	}
-	payload := struct {
-		Path string `json:"path"`
-	}{Path: path}
-	if err := appendTypedRunEvent(ctx, tx, id, RunEventWorktreeAssigned, runEventKinds[RunEventWorktreeAssigned], r.Generation(), payload); err != nil {
+	if err := appendWorktreeAssignment(ctx, tx, r, path); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func appendWorktreeAssignment(ctx context.Context, db reviewDB, run LauncherRun, path string) error {
+	payload := struct {
+		Path string `json:"path"`
+	}{Path: path}
+	return appendTypedRunEvent(ctx, db, run.ID, RunEventWorktreeAssigned, runEventKinds[RunEventWorktreeAssigned], run.Generation(), payload)
 }
 
 // CancelClaim releases only the acquired pre-dispatch state. A resumed PR may

@@ -34,7 +34,7 @@ func TestCancelCommand(t *testing.T) {
 	explicit := filepath.Join(root, "custom.yml")
 	require.NoError(t, os.WriteFile(explicit, []byte("repositories:\n  - full_name: o/r\n    workspace_root: "+root+"\n    default_branch: main\n"), 0600))
 
-	for _, scenario := range []string{"no PR", "closed PR", "absent checkout", "unbound checkout", "other machine", "wrong config", "open PR", "unreadable", "actor denied", "unknown run", "missing reason"} {
+	for _, scenario := range []string{"no PR", "closed PR", "absent checkout", "unbound checkout", "other machine", "wrong config", "open PR", "open PR on another machine", "unreadable", "actor denied", "unknown run", "missing reason"} {
 		t.Run(scenario, func(t *testing.T) {
 			g := NewMockGitHub(t)
 			override := explicit
@@ -105,17 +105,18 @@ func TestCancelCommand(t *testing.T) {
 				wantCode, want = 1, "run cancel on the assigned machine"
 			case "wrong config":
 				wantCode, want = 1, "differs from the recorded checkout"
-			case "open PR":
+			case "open PR", "open PR on another machine":
+				if scenario == "open PR on another machine" {
+					run.MachineID = "assigned-machine"
+				}
 				result.Out = `[[{"number":48,"state":"open","head":{"ref":"feat/42","repo":{"full_name":"o/r"}},"base":{"ref":"main"}}]]`
 				wantCode, want = 2, "work PR #48 is open"
 			case "unreadable":
 				result = gh.Result{Code: 1}
 				wantCode, want = 1, "could not verify the work PR"
 			}
-			if scenario != "other machine" {
-				g.EXPECT().Run([]string{"api", "-X", "GET", "repos/o/r/pulls", "--hostname", gh.ResidualHost, "--paginate", "--slurp",
-					"-f", "state=all", "-f", "head=o:" + run.Branch, "-f", "per_page=100"}).Return(result).Once()
-			}
+			g.EXPECT().Run([]string{"api", "-X", "GET", "repos/o/r/pulls", "--hostname", gh.ResidualHost, "--paginate", "--slurp",
+				"-f", "state=all", "-f", "head=o:" + run.Branch, "-f", "per_page=100"}).Return(result).Once()
 			db.EXPECT().CommandCancel(testRunID, "operator", "stopped", mock.Anything).
 				RunAndReturn(func(_, _, _ string, verify func(*store.PMRun, string) (*int, error)) error {
 					pr, err := verify(run, recorded)

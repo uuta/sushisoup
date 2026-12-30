@@ -26,6 +26,15 @@ const launcherCandidateSQL = `SELECT ` + launcherColumns + `,
  EXISTS (` + firstClaimSQL + `)
  FROM agent_runs WHERE repository_full_name=ANY($1) ORDER BY updated_at ASC`
 
+// recordedRunWorktreeSQL reads the assignment or historical planning path for ($1 run ID, $2 generation).
+const recordedRunWorktreeSQL = `COALESCE((
+    SELECT payload->>'path' FROM run_events WHERE agent_run_id=$1 AND generation=$2
+    AND kind='` + RunEventWorktreeAssigned + `' ORDER BY event_id DESC LIMIT 1
+), (
+    SELECT input->>'worktree' FROM pm_step_executions WHERE agent_run_id=$1 AND run_generation=$2
+    AND step_kind='planning' ORDER BY enqueued_at DESC LIMIT 1
+), '')`
+
 var claimReadySQL = `
  WITH claimed AS (
    UPDATE agent_runs SET
