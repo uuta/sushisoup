@@ -66,8 +66,9 @@ type issue struct {
 
 type launchPlan struct {
 	issue
-	parent string
-	reuse  bool
+	parent  string
+	reuse   bool
+	dbReady bool
 }
 
 func (i issue) ref() string { return fmt.Sprintf("%s#%d", i.Repo.FullName, i.Number) }
@@ -693,6 +694,7 @@ func (c cycle) dispatch(i launchPlan) (int, error) {
 	payload.ReadyEvent = i.ReadyEvent
 	c.log("Claiming %s \"%s\"", i.ref(), i.Title)
 	run := payload
+	current := &i.issue
 	if c.o.dry {
 		c.log("DRY: would acquire agent_runs claim lease for %s (status=claimed, locked_by=%s, lease_until=%s, worktree_basename=%s, tmux_window=%s)", i.ref(), *payload.LockedBy, store.PythonTimestamp(*payload.Lease), payload.Worktree, payload.Window)
 	} else {
@@ -701,11 +703,18 @@ func (c cycle) dispatch(i launchPlan) (int, error) {
 			c.log("ERROR: DB claim failed for %s: %T: %v\n       Aborting dispatch before GitHub label mutation or terminal work.", i.ref(), e, e)
 			return 2, nil
 		}
-	}
-	if !c.o.dry {
-		if e := c.db.RecordIssueSnapshot(c.ctx, run, i.Snapshot); e != nil {
+		current, e = c.fetch(i.Repo, i.Number)
+		if e != nil {
+			c.log("WARN: issue snapshot read failed for %s: %v", i.ref(), e)
+			return 0, c.cancel(run, "issue_snapshot_read_failed")
+		}
+		if e := c.db.RecordIssueSnapshot(c.ctx, run, current.Snapshot); e != nil {
 			c.log("WARN: issue snapshot write failed for %s: %v", i.ref(), e)
 			return 0, c.cancel(run, "issue_snapshot_write_failed")
+		}
+		if current.Snapshot.State != "OPEN" || (!i.dbReady && !current.ready()) {
+			c.log("SKIP: %s is closed or no longer eligible after claim (state %s)", i.ref(), current.Snapshot.State)
+			return 0, c.cancel(run, "github_reverification_failed")
 		}
 	}
 	tree, e := worktree.PrepareContext(c.commandContext(), i.Repo, i.Number, run.Parent, i.reuse, c.o.dry, c.w, c.environment)
@@ -733,7 +742,7 @@ func (c cycle) dispatch(i launchPlan) (int, error) {
 		c.log("ERROR: could not pin the Engineer assignment base SHA")
 		return 2, nil
 	}
-	input := map[string]any{"repository": i.Repo.FullName, "issue": i.Number, "issue_title": i.Title, "issue_url": i.URL, "issue_contract": i.Body, "worktree": tree, "branch": run.Branch, "parent_branch": run.Parent, "base_sha": base, "required_outcome": requiredOutcome}
+	input := map[string]any{"repository": i.Repo.FullName, "issue": i.Number, "issue_title": current.Title, "issue_url": current.URL, "issue_contract": current.Body, "worktree": tree, "branch": run.Branch, "parent_branch": run.Parent, "base_sha": base, "required_outcome": requiredOutcome}
 	if c.o.dry {
 		c.log("DRY: would enqueue finite planning step for %s; no PM pane would be created", i.ref())
 		return 0, nil

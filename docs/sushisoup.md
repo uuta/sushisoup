@@ -40,6 +40,8 @@ on a later cycle.
 An alternate-base run needs a free feature branch and worktree path before its
 first claim. Relocate any existing work before retrying. Once claimed, the
 recorded base applies through resume, PR creation, and conflict recovery.
+After claiming, the launcher rereads the issue to verify eligibility and use
+the latest issue content for planning.
 `default_branch` still identifies the managed checkout. If a stale tracking
 ref such as `origin/release` prevents fetching `release/next`, inspect the
 stale ref and use `git remote prune origin` before resuming the run.

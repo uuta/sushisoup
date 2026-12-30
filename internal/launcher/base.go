@@ -90,17 +90,20 @@ func (c cycle) selectBase(i issue, run store.LauncherRun) (launchPlan, bool) {
 	}
 	reuse := parent == i.Repo.DefaultBranch || dbReady
 	if !reuse {
-		existing, err := worktree.UnusedFeature(c.commandContext(), i.Repo, i.Number, c.environment)
+		kind, path, err := worktree.UnusedFeature(c.commandContext(), i.Repo, i.Number, c.environment)
 		if err != nil {
 			c.log("WARN: %s could not check existing work: %v; retrying next cycle", i.ref(), err)
 			return launchPlan{}, false
 		}
-		if existing != "" {
-			c.refuseBase(i, fmt.Sprintf("%s already exists for feature branch feat/%d", existing, i.Number), "Relocate the existing work before retrying, or remove the `base:` label to use the configured default.")
+		if kind != "" {
+			if path != "" {
+				c.log("Existing feature work for %s at %s", i.ref(), path)
+			}
+			c.refuseBase(i, fmt.Sprintf("%s for branch `feat/%d` already exists", kind, i.Number), "Relocate the existing work before retrying, or remove the `base:` label to use the configured default.")
 			return launchPlan{}, false
 		}
 	}
-	return launchPlan{issue: i, parent: parent, reuse: reuse}, true
+	return launchPlan{issue: i, parent: parent, reuse: reuse, dbReady: dbReady}, true
 }
 
 func (c cycle) refuseBase(i issue, reason, fix string) {

@@ -71,7 +71,7 @@ func baseCycle(t *testing.T, repo config.Repository, db *MockStore, github *Mock
 }
 
 func TestBaseSelectionContinuesWithinRepository(t *testing.T) {
-	for _, name := range []string{"multiple labels", "missing branch", "failed read", "truncated labels", "unavailable remote", "unclear remote"} {
+	for _, name := range []string{"multiple labels", "missing branch", "failed read", "truncated labels", "unavailable remote", "empty success", "suffix only", "exact on second line", "malformed after exact", "bad object ID", "bad ref"} {
 		t.Run(name, func(t *testing.T) {
 			repo := launcherRepo(t)
 			tip := publishAlternate(t, repo, "release")
@@ -80,45 +80,71 @@ func TestBaseSelectionContinuesWithinRepository(t *testing.T) {
 			var log bytes.Buffer
 			c := baseCycle(t, repo, db, github, &log)
 			first := gh.Result{Out: issueJSON("OPEN", "status:ready", "base:main", "base:release")}
+			advertised := gh.Result{}
+			probe := ""
+			refused := false
+			picked := 2
 			var diagnostic string
 			switch name {
 			case "multiple labels":
-				diagnostic = "more than one"
+				diagnostic, refused = "more than one", true
 			case "missing branch":
 				first.Out = issueJSON("OPEN", "status:ready", "base:missing")
-				diagnostic = "missing on origin"
+				diagnostic, refused = "missing on origin", true
 			case "failed read", "truncated labels":
 				first = gh.Result{Code: 1, Err: "GitHub issue read failed"}
 				if name == "truncated labels" {
 					first.Err = "issue labels truncated"
 				}
 				diagnostic = "pre-claim issue read failed"
-			case "unavailable remote", "unclear remote":
-				first.Out = issueJSON("OPEN", "status:ready", "base:unavailable")
+			default:
+				probe = "other"
 				diagnostic = "could not confirm origin branch"
-				code, out := "128", ""
-				if name == "unclear remote" {
-					code, out = "0", "indeterminate"
+				switch name {
+				case "unavailable remote":
+					advertised.Code = 128
+				case "suffix only":
+					diagnostic, refused = "missing on origin", true
+					advertised.Out = tip + "\trefs/heads/topic/refs/heads/other\n"
+				case "exact on second line":
+					probe = "release"
+					picked = 1
+					diagnostic = "queued finite planning"
+					advertised.Out = tip + "\trefs/heads/topic/refs/heads/release\n" + tip + "\trefs/heads/release\n"
+				case "malformed after exact":
+					advertised.Out = tip + "\trefs/heads/other\ninvalid\n"
+				case "bad object ID":
+					advertised.Out = strings.Repeat("x", 40) + "\trefs/heads/other\n"
+				case "bad ref":
+					advertised.Out = tip + "\trefs/heads/not a branch\n"
 				}
-				wrapBaseGit(t, &c, fmt.Sprintf(`
-if [ "$3" = ls-remote ] && [ "$8" = refs/heads/unavailable ]; then
-  printf '%%s' '%s'
-  exit %s
-fi`, out, code))
+				first.Out = issueJSON("OPEN", "status:ready", "base:"+probe)
 			}
+			wrapBaseGit(t, &c, fmt.Sprintf(`
+if [ "$3" = fetch ] && [ "$5" != refs/heads/release ]; then
+  printf 'expected full release ref, got %%s\n' "$5" >&2
+  exit 1
+fi
+if [ "$3" = ls-remote ] && [ "$8" = refs/heads/%s ]; then
+  printf '%%s' '%s'
+  exit %d
+fi`, probe, advertised.Out, advertised.Code))
 			github.EXPECT().Run(listArgs(repo.FullName)).Return(gh.Result{Out: `[{"number":1},{"number":2,"labels":[{"name":"base:misleading"}]}]`}).Once()
 			github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(first).Once()
-			refused := name == "multiple labels" || name == "missing branch"
 			if refused {
 				github.EXPECT().Run(baseRefusalCommentsArgs(repo.FullName, 1)).Return(gh.Result{Out: `[[]]`}).Once()
 				github.EXPECT().Run(mock.MatchedBy(func(args []string) bool {
 					return len(args) == 7 && args[0] == "issue" && args[1] == "comment" && args[2] == "1" && strings.Contains(args[6], diagnostic)
 				})).Return(gh.Result{}).Once()
 			}
-			second := strings.Replace(issueJSON("OPEN", "status:ready", "base:release"), `"number":1`, `"number":2`, 1)
-			github.EXPECT().Run(viewArgs(repo.FullName, 2)).Return(gh.Result{Out: second}).Once()
+			if picked == 2 {
+				second := strings.Replace(issueJSON("OPEN", "status:ready", "base:release"), `"number":1`, `"number":2`, 1)
+				github.EXPECT().Run(viewArgs(repo.FullName, 2)).Return(gh.Result{Out: second}).Twice()
+			} else {
+				github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(first).Once()
+			}
 			db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(run store.LauncherRun) bool {
-				return run.Issue == 2 && run.Parent == "release"
+				return run.Issue == picked && run.Parent == "release"
 			})).RunAndReturn(func(_ context.Context, run store.LauncherRun) (store.LauncherRun, error) { return run, nil }).Once()
 			db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.MatchedBy(func(s store.IssueSnapshot) bool {
 				return strings.Join(s.Labels, ",") == "status:ready,base:release"
@@ -132,18 +158,19 @@ fi`, out, code))
 			require.Zero(t, code, log.String())
 			require.Contains(t, log.String(), diagnostic)
 			require.Equal(t, refused, strings.Contains(log.String(), "REFUSED:"))
-			require.NoDirExists(t, repo.Worktree(1))
-			require.Equal(t, tip, launcherGit(t, repo.Worktree(2), "rev-parse", "HEAD"))
+			require.NoDirExists(t, repo.Worktree(3-picked))
+			require.Equal(t, tip, launcherGit(t, repo.Worktree(picked), "rev-parse", "HEAD"))
+			require.Equal(t, tip, launcherGit(t, main, "rev-parse", "refs/remotes/origin/release"))
 			require.Equal(t, "main", launcherGit(t, main, "branch", "--show-current"))
 		})
 	}
 }
 
 func TestBaseSelectionExistingFeature(t *testing.T) {
-	for _, kind := range []string{"worktree", "local branch", "origin branch", "cached origin branch"} {
+	for _, kind := range []string{"registered worktree", "occupied worktree path", "local branch", "remote branch", "cached tracking ref"} {
 		for _, base := range []string{"main", "release"} {
 			// The extra uncached case exercises the alternate-base origin probe.
-			if base == "main" && kind == "origin branch" {
+			if base == "main" && (kind == "remote branch" || kind == "occupied worktree path") {
 				continue
 			}
 			t.Run(kind+"/"+base, func(t *testing.T) {
@@ -152,13 +179,15 @@ func TestBaseSelectionExistingFeature(t *testing.T) {
 				main := repo.MainCheckout()
 				tip := launcherGit(t, main, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "existing work")
 				switch kind {
-				case "worktree":
+				case "registered worktree":
 					launcherGit(t, main, "worktree", "add", "-b", "feat/1", repo.Worktree(1), tip)
+				case "occupied worktree path":
+					launcherFile(t, filepath.Join(repo.Worktree(1), "keep"), "leftover file")
 				case "local branch":
 					launcherGit(t, main, "branch", "feat/1", tip)
-				case "origin branch", "cached origin branch":
+				case "remote branch", "cached tracking ref":
 					launcherGit(t, main, "push", "origin", tip+":refs/heads/feat/1")
-					if kind == "origin branch" {
+					if kind == "remote branch" {
 						launcherGit(t, main, "update-ref", "-d", "refs/remotes/origin/feat/1")
 					}
 				}
@@ -177,18 +206,35 @@ func TestBaseSelectionExistingFeature(t *testing.T) {
 					db.EXPECT().EnqueuePlanning(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 				}
 				if base != "main" {
-					github.EXPECT().Run(baseRefusalCommentsArgs(repo.FullName, 1)).Return(gh.Result{
-						Out: `[[{"body":"<!-- sushisoup:base-refused:101 -->"}]]`,
-					}).Once()
+					github.EXPECT().Run(baseRefusalCommentsArgs(repo.FullName, 1)).Return(gh.Result{Out: `[[]]`}).Once()
+					github.EXPECT().Run(mock.MatchedBy(func(args []string) bool {
+						return len(args) == 7 && args[0] == "issue" && args[1] == "comment" &&
+							strings.Contains(args[6], kind) && strings.Contains(args[6], "`feat/1`") &&
+							strings.HasSuffix(args[6], "\n<!-- sushisoup:base-refused:101 -->") &&
+							!strings.Contains(args[6], repo.WorkspaceRoot)
+					})).Return(gh.Result{}).Once()
 				}
-				github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", labels...)}).Once()
+				reads := 1
+				if base == "main" {
+					reads = 2
+				}
+				github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", labels...)}).Times(reads)
 				code, err := c.once([]config.Repository{repo}, nil, 0)
 				require.NoError(t, err)
 				require.Zero(t, code, log.String())
 				if base != "main" {
 					require.Equal(t, refs, launcherGit(t, main, "show-ref"))
-					require.Contains(t, log.String(), "already exists for feature branch feat/1")
-					if kind != "worktree" {
+					require.Contains(t, log.String(), kind)
+					switch kind {
+					case "registered worktree":
+						require.Contains(t, log.String(), repo.Worktree(1))
+					case "occupied worktree path":
+						require.Contains(t, log.String(), repo.Worktree(1))
+						kept, err := os.ReadFile(filepath.Join(repo.Worktree(1), "keep"))
+						require.NoError(t, err)
+						require.Equal(t, "leftover file", string(kept))
+						return
+					default:
 						require.NoDirExists(t, repo.Worktree(1))
 						return
 					}
@@ -225,7 +271,7 @@ func TestAlternateBaseResume(t *testing.T) {
 			row = run
 			return run, nil
 		}).Once()
-	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready", "base:release")}).Once()
+	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready", "base:release")}).Twice()
 	db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 	db.EXPECT().EnqueuePlanning(mock.Anything, mock.Anything, mock.Anything).Return(fmt.Errorf("planned enqueue failure")).Once()
 	db.EXPECT().CancelClaim(mock.Anything, mock.Anything, "finite_planning_enqueue_failed").Return(nil).Once()
@@ -238,7 +284,7 @@ func TestAlternateBaseResume(t *testing.T) {
 	launcherGit(t, wt, "commit", "--allow-empty", "-m", "existing feature work")
 	feature := launcherGit(t, wt, "rev-parse", "HEAD")
 	row.Status = "ready"
-	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready", "base:main", "base:missing")}).Once()
+	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "base:main", "base:missing")}).Twice()
 	db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(claim)).
 		RunAndReturn(func(_ context.Context, run store.LauncherRun) (store.LauncherRun, error) { return run, nil }).Once()
 	db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
@@ -285,7 +331,7 @@ fi`,
 			c := baseCycle(t, repo, db, github, &log)
 			c.o.repoGiven, c.o.issueGiven, c.o.repo, c.o.issue = true, true, repo.FullName, 1
 			wrapBaseGit(t, &c, scenario.script)
-			github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready", "base:release")}).Once()
+			github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready", "base:release")}).Twice()
 			db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(run store.LauncherRun) bool { return run.Parent == "release" })).
 				RunAndReturn(func(_ context.Context, run store.LauncherRun) (store.LauncherRun, error) { return run, nil }).Once()
 			db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
@@ -310,7 +356,7 @@ func TestAlternateBaseFetchReportsStaleTrackingRef(t *testing.T) {
 	publishAlternate(t, repo, "release/next")
 	main := repo.MainCheckout()
 	launcherGit(t, main, "update-ref", "refs/remotes/origin/release", "HEAD")
-	direct := git(main, "fetch", "origin", "release/next")
+	direct := git(main, "fetch", "origin", "refs/heads/release/next")
 	require.NotZero(t, direct.Code)
 	require.Contains(t, direct.Err, "cannot lock ref 'refs/remotes/origin/release/next'")
 	refs := launcherGit(t, main, "show-ref")
@@ -319,7 +365,7 @@ func TestAlternateBaseFetchReportsStaleTrackingRef(t *testing.T) {
 	var log bytes.Buffer
 	c := baseCycle(t, repo, db, github, &log)
 	c.o.repoGiven, c.o.issueGiven, c.o.repo, c.o.issue = true, true, repo.FullName, 1
-	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready", "base:release/next")}).Once()
+	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready", "base:release/next")}).Twice()
 	db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(run store.LauncherRun) bool { return run.Parent == "release/next" })).
 		RunAndReturn(func(_ context.Context, run store.LauncherRun) (store.LauncherRun, error) { return run, nil }).Once()
 	db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
@@ -396,7 +442,7 @@ func TestBaseRefusalNoticeAcrossCycles(t *testing.T) {
 	require.NoDirExists(t, repo.Worktree(1))
 
 	c.o.dry = false
-	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready", "base:release")}).Once()
+	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready", "base:release")}).Twice()
 	github.EXPECT().Run(readyEventArgs(repo.FullName, 1)).Return(gh.Result{Out: "101\n"}).Once()
 	db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(run store.LauncherRun) bool {
 		return run.Issue == 1 && run.Parent == "release" && run.ReadyEvent == "101"

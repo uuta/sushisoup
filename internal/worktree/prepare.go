@@ -68,53 +68,62 @@ func OriginBranch(ctx context.Context, environment []string, main, branch string
 	if result.Code == 2 && result.Out == "" {
 		return false, nil
 	}
-	if result.Code == 0 {
-		sha, gotRef, ok := strings.Cut(strings.TrimSuffix(result.Out, "\n"), "\t")
-		_, err := hex.DecodeString(sha)
-		if ok && gotRef == ref && (len(sha) == 40 || len(sha) == 64) && err == nil {
-			return true, nil
+	if result.Code == 0 && result.Out != "" {
+		found := false
+		for line := range strings.SplitSeq(strings.TrimSuffix(result.Out, "\n"), "\n") {
+			sha, gotRef, ok := strings.Cut(line, "\t")
+			_, err := hex.DecodeString(sha)
+			if !ok || (len(sha) != 40 && len(sha) != 64) || err != nil || !strings.HasPrefix(gotRef, "refs/") ||
+				RunGitContext(ctx, environment, main, "check-ref-format", gotRef).Code != 0 {
+				return false, fmt.Errorf("could not confirm origin branch %q: malformed git ls-remote response", branch)
+			}
+			found = found || gotRef == ref
 		}
+		return found, nil
 	}
 	return false, fmt.Errorf("could not confirm origin branch %q (git ls-remote exit %d): %s", branch, result.Code, strings.TrimSpace(result.Err))
 }
 
-// UnusedFeature reports existing work separately from an inconclusive check.
-func UnusedFeature(ctx context.Context, repo config.Repository, number int, environment []string) (string, error) {
+// UnusedFeature reports the kind of existing work and any local path separately.
+func UnusedFeature(ctx context.Context, repo config.Repository, number int, environment []string) (kind, path string, err error) {
 	main, wt, branch := repo.MainCheckout(), repo.Worktree(number), fmt.Sprintf("feat/%d", number)
 	git := func(dir string, args ...string) gh.Result { return RunGitContext(ctx, environment, dir, args...) }
 	registered, err := registeredWorktrees(git, main)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	expected, err := pathutil.RealPath(wt)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	for path, ref := range registered {
 		if path == expected || ref == "refs/heads/"+branch {
-			return fmt.Sprintf("worktree %s", path), nil
+			return "a registered worktree", path, nil
 		}
 	}
 	if _, err := os.Lstat(wt); err == nil {
-		return fmt.Sprintf("worktree path %s", wt), nil
+		return "an occupied worktree path", wt, nil
 	} else if !os.IsNotExist(err) {
-		return "", err
+		return "", "", err
 	}
-	for _, ref := range []string{"refs/heads/" + branch, "refs/remotes/origin/" + branch} {
-		result := git(main, "show-ref", "--verify", "--quiet", ref)
+	for _, existing := range []struct{ ref, kind string }{
+		{"refs/heads/" + branch, "a local branch"},
+		{"refs/remotes/origin/" + branch, "a cached tracking ref"},
+	} {
+		result := git(main, "show-ref", "--verify", "--quiet", existing.ref)
 		switch result.Code {
 		case 0:
-			return ref, nil
+			return existing.kind, "", nil
 		case 1:
 		default:
-			return "", fmt.Errorf("could not check %s: %s", ref, strings.TrimSpace(result.Err))
+			return "", "", fmt.Errorf("could not check %s: %s", existing.ref, strings.TrimSpace(result.Err))
 		}
 	}
 	exists, err := OriginBranch(ctx, environment, main, branch)
 	if exists {
-		return "origin/" + branch, nil
+		return "a remote branch", "", nil
 	}
-	return "", err
+	return "", "", err
 }
 
 func PrepareContext(ctx context.Context, repo config.Repository, number int, base string, reuse, dry bool, w io.Writer, environment []string) (string, error) {
@@ -146,19 +155,23 @@ func PrepareContext(ctx context.Context, repo config.Repository, number int, bas
 		}
 	}
 	tracking := "refs/remotes/origin/" + base
-	fetched := git(main, "fetch", "origin", base)
+	baseRef := "refs/heads/" + base
+	fetched := git(main, "fetch", "origin", baseRef)
 	if fetched.Code != 0 {
-		return "", fmt.Errorf("git fetch origin %s failed in %s: %s", base, main, strings.TrimSpace(fetched.Err))
+		return "", fmt.Errorf("git fetch origin %s failed in %s: %s", baseRef, main, strings.TrimSpace(fetched.Err))
 	}
 	if !reuse {
 		// A worktree add can attach an existing empty directory. Check for late
 		// arrivals before adding, and use -b to refuse a racing branch creation.
-		existing, err := UnusedFeature(ctx, repo, number, environment)
+		kind, path, err := UnusedFeature(ctx, repo, number, environment)
 		if err != nil {
 			return "", err
 		}
-		if existing != "" {
-			return "", fmt.Errorf("cannot create %s from origin/%s: %s appeared during fetch; relocate existing work and resume", branch, base, existing)
+		if kind != "" {
+			if path != "" {
+				kind += " at " + path
+			}
+			return "", fmt.Errorf("cannot create %s from origin/%s: %s appeared during fetch; relocate existing work and resume", branch, base, kind)
 		}
 	}
 	if e := add([]string{"worktree", "add", "-b", branch, wt, tracking}, "creating "+branch+" from origin/"+base); e != nil {
