@@ -205,7 +205,7 @@ func testCompletePlanningCompetitionEvidence(t *testing.T, synthesisAttempt int)
 	checkIncomplete := func() {
 		t.Helper()
 		_, err := s.PMCompletePlanning(step.ID, selectionOwner, step.Generation, encode(), candidates)
-		require.ErrorContains(t, err, "all three usage records")
+		require.ErrorContains(t, err, "usage records for both candidates and every synthesis attempt")
 		require.Empty(t, readEvidence(t, s, "o/r", 1)[0]["planning_events"])
 	}
 	recordUsage := func(call string, attempt int, outcome string) {
@@ -220,17 +220,12 @@ func testCompletePlanningCompetitionEvidence(t *testing.T, synthesisAttempt int)
 		}))
 	}
 	recordUsage(pmprotocol.PlanningPrimary, 1, "completed")
-	if synthesisAttempt == 2 {
-		recordUsage(pmprotocol.PlanningSynthesis, 1, "failed")
-	}
-	if synthesisAttempt == 1 {
-		recordUsage(pmprotocol.PlanningSynthesis, synthesisAttempt, "completed")
-	}
-	checkIncomplete()
+	recordUsage(pmprotocol.PlanningSynthesis, synthesisAttempt, "completed")
+	checkIncomplete() // Challenger usage is missing.
 	recordUsage(pmprotocol.PlanningChallenger, 1, "completed")
 	if synthesisAttempt == 2 {
-		checkIncomplete() // Both candidates completed, but synthesis has only a failed attempt.
-		recordUsage(pmprotocol.PlanningSynthesis, synthesisAttempt, "completed")
+		checkIncomplete() // The completed correction also requires failed attempt 1.
+		recordUsage(pmprotocol.PlanningSynthesis, 1, "failed")
 	}
 	completed, err := s.PMCompletePlanning(step.ID, selectionOwner, step.Generation, encode(), candidates)
 	require.NoError(t, err)

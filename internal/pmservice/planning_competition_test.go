@@ -49,6 +49,7 @@ func TestPlanningCompetition(t *testing.T) {
 			synthesis.Set("instructions", instructions("HTTP API", "http GET / => status is 200"))
 			refused := executeResult("handoff_engineer")
 			const sentinel = "model-answer-sentinel"
+			const invalidJSONReason = "planning synthesis must return one valid JSON result matching the schema"
 			refused.Set("instructions", instructions(sentinel, "git diff --raw -p base HEAD => output mentions "+sentinel))
 			reason := "Proof Matrix: row 1: only source inspection"
 			failureCode := ""
@@ -56,7 +57,7 @@ func TestPlanningCompetition(t *testing.T) {
 			case "proof corrected", "refused twice", "ownership lost before correction", "deadline exhausted before correction":
 				failureCode = string(reviewprotocol.CodeInvalidFinalResult)
 			case "JSON corrected":
-				reason = "planning synthesis must return one valid JSON result matching the schema"
+				reason = invalidJSONReason
 				failureCode = string(reviewprotocol.CodeInvalidFinalResult)
 			case "provider failure":
 				failureCode = string(reviewprotocol.CodeProviderFailure)
@@ -131,7 +132,7 @@ func TestPlanningCompetition(t *testing.T) {
 						if scenario == "deadline exhausted before correction" {
 							require.False(t, time.Now().Before(o.Deadline))
 						}
-						if failureCode == string(reviewprotocol.CodeInvalidFinalResult) && scenario != "JSON corrected" && scenario != "uncertain end" {
+						if i == 2 && failureCode == string(reviewprotocol.CodeInvalidFinalResult) && scenario != "JSON corrected" && scenario != "uncertain end" {
 							require.EqualError(t, o.Validate(refused), reason)
 						}
 						return nil, &reviewprotocol.Error{Code: failureCode, Uncertain: scenario == "uncertain end", Message: sentinel}
@@ -194,6 +195,9 @@ func TestPlanningCompetition(t *testing.T) {
 			}
 			if correction || scenario == "ownership lost before correction" || scenario == "deadline exhausted before correction" {
 				require.Contains(t, log.String(), "synthesis attempt 1 rejected: "+reason)
+			}
+			if scenario == "refused twice" {
+				require.Contains(t, log.String(), "synthesis attempt 2 rejected: "+invalidJSONReason)
 			}
 			require.NotContains(t, log.String(), sentinel)
 		})

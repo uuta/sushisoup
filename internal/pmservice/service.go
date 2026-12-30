@@ -670,6 +670,11 @@ func (w *worker) runModelCall(job *store.PMStep, wt string, deadline time.Time, 
 	if e != nil {
 		return nil, e
 	}
+	attempt := 1
+	// Synthesis counts its own invocations within this execution.
+	if correction != "" || kind != pmprotocol.PlanningSynthesis && strings.HasSuffix(job.DedupeKey, ":retry") {
+		attempt = 2
+	}
 	var usage *reviewprocess.Usage
 	observed := time.Time{}
 	defer func() {
@@ -682,11 +687,6 @@ func (w *worker) runModelCall(job *store.PMStep, wt string, deadline time.Time, 
 		outcome := "completed"
 		if err != nil {
 			outcome = "failed"
-		}
-		attempt := 1
-		// Synthesis counts its own invocations within this execution.
-		if correction != "" || kind != pmprotocol.PlanningSynthesis && strings.HasSuffix(job.DedupeKey, ":retry") {
-			attempt = 2
 		}
 		if saveErr := w.db.RecordModelCallUsage(store.ModelCallUsage{Source: "pm", ExecutionID: id, CallName: name, Attempt: attempt, Engine: policy[0], Model: policy[1], Effort: policy[2], Outcome: outcome, ObservedAt: observed, Usage: *usage}); saveErr != nil {
 			if competition && err == nil {
@@ -720,13 +720,16 @@ func (w *worker) runModelCall(job *store.PMStep, wt string, deadline time.Time, 
 	case pmprotocol.PlanningSynthesis:
 		reason = "planning synthesis must return one valid JSON result matching the schema"
 	}
-	if reason != "" && !reviewprotocol.IsUncertain(err) && errorCode(err) == string(reviewprotocol.CodeInvalidFinalResult) {
-		if rejection != nil {
-			reason = rejection.Error()
-		}
-		return nil, &reviewprotocol.Error{Code: string(reviewprotocol.CodeInvalidFinalResult), Message: reason}
+	if reason == "" || reviewprotocol.IsUncertain(err) || errorCode(err) != string(reviewprotocol.CodeInvalidFinalResult) {
+		return result, err
 	}
-	return result, err
+	if rejection != nil {
+		reason = rejection.Error()
+	}
+	if kind == pmprotocol.PlanningSynthesis {
+		fmt.Fprintf(w.errout, "finite PM step %s planning synthesis attempt %d rejected: %s\n", id, attempt, reason)
+	}
+	return nil, &reviewprotocol.Error{Code: string(reviewprotocol.CodeInvalidFinalResult), Message: reason}
 }
 
 func (w *worker) notify(run *store.PMRun, reason string) {

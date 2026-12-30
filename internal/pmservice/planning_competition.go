@@ -2,7 +2,6 @@ package pmservice
 
 import (
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/uuta/sushisoup/internal/pmprotocol"
@@ -31,7 +30,6 @@ func (w *worker) runPlanningCompetition(job *store.PMStep, wt string, deadline t
 	if !ok || refusal.Uncertain || refusal.Code != string(reviewprotocol.CodeInvalidFinalResult) {
 		return result, candidates, err
 	}
-	fmt.Fprintf(w.errout, "finite PM step %s planning synthesis attempt 1 rejected: %s\n", job.ID, refusal.Message)
 	if w.stopping() || !time.Now().Before(deadline) {
 		return nil, candidates, err
 	}
