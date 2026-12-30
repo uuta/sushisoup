@@ -121,6 +121,17 @@ func CheckoutPathsContext(ctx context.Context, dir string, environment []string)
 	return cwd, cwd, nil
 }
 
+func resolveCheckout(ctx context.Context, dir, configured string, environment []string) (string, error) {
+	if configured != "" {
+		dir = configured
+	}
+	_, checkout, err := CheckoutPathsContext(ctx, dir, environment)
+	if err == nil && configured != "" && checkout == "" {
+		err = fmt.Errorf("ERROR: %s is not a sushisoup checkout", dir)
+	}
+	return checkout, err
+}
+
 func OptionalCheckout(dir string, environment ...[]string) (string, error) {
 	var child []string
 	if len(environment) != 0 {
@@ -277,20 +288,13 @@ func Run(args []string, dir string, d Dependencies, out, errout io.Writer) (code
 	if !checkoutGiven {
 		o.checkout = d.Lookup("SUSHISOUP_SOURCE_CHECKOUT")
 	}
-	if o.checkout != "" {
-		dir = o.checkout
-	}
 	cli := d.commandContext
 	if cli == nil {
 		cli = context.Background()
 	}
-	_, checkout, err := CheckoutPathsContext(cli, dir, d.Environment)
+	checkout, err := resolveCheckout(cli, dir, o.checkout, d.Environment)
 	if err != nil {
 		fmt.Fprintln(errout, err)
-		return 1
-	}
-	if o.checkout != "" && checkout == "" {
-		fmt.Fprintf(errout, "ERROR: %s is not a sushisoup checkout\n", dir)
 		return 1
 	}
 	home := d.Lookup("HOME")

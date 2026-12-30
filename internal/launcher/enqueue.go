@@ -127,7 +127,7 @@ func enqueueCommand(o enqueueOptions, dir string, d Dependencies) (string, error
 	}
 	var checkout string
 	if !o.configGiven {
-		_, checkout, err = CheckoutPathsContext(ctx, dir, child)
+		checkout, err = resolveCheckout(ctx, dir, d.Lookup("SUSHISOUP_SOURCE_CHECKOUT"), child)
 		if err != nil {
 			return "", err
 		}

@@ -35,8 +35,9 @@ sushisoup run https://github.com/owner/repo/issues/123 --config /path/to/reposit
 
 Use the same repositories file as the launcher. If you started it with
 `sushisoup up --config PATH`, pass that path to `sushisoup run --config PATH`.
-Without an explicit path, the command looks in the current sushisoup checkout
-and then in the runner's home directory.
+Without an explicit path, the command looks in `SUSHISOUP_SOURCE_CHECKOUT`
+when set, or in the current sushisoup checkout otherwise. If that checkout
+has no repositories file, the command checks the runner's home directory.
 
 The issue must be open on github.com and its repository must be enabled.
 Success prints the run ID and exits 0. The launcher picks up the queued row
@@ -107,7 +108,9 @@ Required verification must be obtainable in a worktree. Unordered slices
 must have disjoint target paths.
 
 The command writes no workflow database records and applies no labels.
-Adding `status:ready` manually after reviewing the contract is the authorization to run.
+After reviewing a published slice's contract, start it with
+`sushisoup run 'owner/repo#123'` or manually add `status:ready` for a direct
+launcher claim.
 
 ## Label projection
 
@@ -223,7 +226,9 @@ assignment path. PR watching only delivers to an existing Engineer and never
 creates or starts a replacement terminal.
 `done` runs cannot resume. Relabeling an existing cancelled Issue
 with `status:ready` never authorizes a claim, including pre-work setup failures.
-New Issues still use `status:ready` for their first claim.
+For a new Issue, `sushisoup run` queues the first claim and `status:ready`
+authorizes the launcher to claim it directly. Choose the command before
+applying `status:ready` if you want to set the base with `--base`.
 
 ## Blocked and done
 

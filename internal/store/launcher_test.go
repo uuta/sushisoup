@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/stretchr/testify/require"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCanonicalBytes(t *testing.T) {
@@ -369,46 +371,123 @@ func TestLauncherCancelledNeedsExplicitResume(t *testing.T) {
 func TestCommandAndLabelCompeteForInitialInsert(t *testing.T) {
 	for _, commandFirst := range []bool{false, true} {
 		t.Run(fmt.Sprint("command first=", commandFirst), func(t *testing.T) {
-			s, _ := testStore(t)
-			ctx := context.Background()
-			command := launcherClaim(t, s, 1)
-			command.Parent = "release"
-			label := launcherClaim(t, s, 1)
-			label.ReadyEvent = "101"
+			first, url := testStore(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			other, err := OpenWithLookup(ctx, func(key string) string {
+				return map[string]string{"SUSHISOUP_DATABASE_URL": url, "SUSHISOUP_RUNNER_ID": first.Identity.Runner, "SUSHISOUP_MACHINE_ID": first.Identity.Machine}[key]
+			})
+			require.NoError(t, err)
+			defer other.Close()
+			gate, err := pgx.Connect(ctx, url)
+			require.NoError(t, err)
+			defer gate.Close(t.Context())
+			// Pause the first writer after its INSERT, while the unique key is
+			// visible to a conflicting INSERT but its row is not yet committed.
+			launcherExec(t, first, `
+				CREATE FUNCTION pause_initial_run_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+				BEGIN
+					PERFORM pg_advisory_xact_lock(76);
+					RETURN NEW;
+				END $$;
+				CREATE TRIGGER pause_initial_run_insert AFTER INSERT ON agent_runs
+				FOR EACH ROW EXECUTE FUNCTION pause_initial_run_insert()`)
+			lock, err := gate.Begin(ctx)
+			require.NoError(t, err)
+			var writers sync.WaitGroup
+			defer func() {
+				cancel()
+				_ = lock.Rollback(t.Context())
+				writers.Wait()
+			}()
+			_, err = lock.Exec(ctx, `SELECT pg_advisory_xact_lock(76)`)
+			require.NoError(t, err)
 
-			var winner LauncherRun
-			var err error
+			command := launcherClaim(t, first, 1)
+			command.Parent = "release"
+			label := launcherClaim(t, first, 1)
+			label.ReadyEvent = "101"
+			insertCommand := func(s *Store) (LauncherRun, error) { return s.EnqueueRun(ctx, command) }
+			insertLabel := func(s *Store) (LauncherRun, error) { return s.AcquireClaim(ctx, label) }
+			insertFirst, insertSecond := insertLabel, insertCommand
 			if commandFirst {
-				winner, err = s.EnqueueRun(ctx, command)
-				require.NoError(t, err)
+				insertFirst, insertSecond = insertCommand, insertLabel
+			}
+
+			type result struct {
+				run LauncherRun
+				err error
+			}
+			start := func(s *Store, insert func(*Store) (LauncherRun, error)) <-chan result {
+				results := make(chan result, 1)
+				writers.Go(func() {
+					run, err := insert(s)
+					results <- result{run, err}
+				})
+				return results
+			}
+			waitForBlock := func(waiting, blocking uint32) {
+				t.Helper()
+				ticker := time.NewTicker(10 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					var blocked bool
+					err := lock.QueryRow(ctx, `SELECT $2::int = ANY(pg_blocking_pids($1))`, int32(waiting), int32(blocking)).Scan(&blocked)
+					require.NoError(t, err, "waiting backend %d must block on backend %d", waiting, blocking)
+					if blocked {
+						return
+					}
+					select {
+					case <-ctx.Done():
+						t.Fatalf("backend %d did not wait for backend %d", waiting, blocking)
+					case <-ticker.C:
+					}
+				}
+			}
+			firstPID, otherPID := first.conn.PgConn().PID(), other.conn.PgConn().PID()
+			firstResult := start(first, insertFirst)
+			waitForBlock(firstPID, gate.PgConn().PID())
+			secondResult := start(other, insertSecond)
+			waitForBlock(otherPID, firstPID)
+			t.Log("PostgreSQL confirmed the second INSERT waited on the first writer's uncommitted issue row")
+			require.NoError(t, lock.Rollback(ctx))
+
+			won, lost := <-firstResult, <-secondResult
+			require.NoError(t, won.err)
+			winner := won.run
+			var conflict *ExistingRunError
+			require.ErrorAs(t, lost.err, &conflict)
+			require.Equal(t, winner, conflict.Run)
+			current, err := first.GetLauncherRun(ctx, winner.Repo, winner.Issue)
+			require.NoError(t, err)
+			require.Equal(t, winner, current)
+			candidates, err := first.ListClaimCandidates(ctx, []string{winner.Repo})
+			require.NoError(t, err)
+			require.Len(t, candidates, 1)
+			var count int
+			var payload string
+			require.NoError(t, first.conn.QueryRow(ctx, `SELECT count(*),COALESCE(max(payload::text),'') FROM run_events WHERE kind=$1 AND agent_run_id=$2`, RunEventEnqueued, winner.ID).Scan(&count, &payload))
+			if commandFirst {
 				require.Equal(t, "ready", winner.Status)
 				require.Nil(t, winner.Lease)
 				require.Nil(t, winner.LockedBy)
 				require.Equal(t, "finite_steps", winner.Mode())
 				require.Equal(t, "herdr", winner.Metadata["engineer_terminal_backend"])
 				require.Equal(t, "noninteractive", winner.Metadata["review_backend"])
-				_, err = s.AcquireClaim(ctx, label)
-			} else {
-				winner, err = s.AcquireClaim(ctx, label)
+				require.Equal(t, 1, count)
+				require.Equal(t, "{}", payload)
+				// Dispatch claims the durable row without label evidence.
+				require.True(t, candidates[0].CommandQueued)
+				require.Empty(t, candidates[0].ReadyEvent)
+				claimed, err := first.ClaimReady(ctx, candidates[0], time.Now())
 				require.NoError(t, err)
+				require.Equal(t, winner.ID, claimed.ID)
+				require.Equal(t, command.Parent, claimed.Parent)
+				require.Equal(t, "claimed", claimed.Status)
+			} else {
 				require.Equal(t, "claimed", winner.Status)
 				require.NotNil(t, winner.Lease)
 				require.Equal(t, "101", winner.Metadata["ready_label_event"])
-				_, err = s.EnqueueRun(ctx, command)
-			}
-			var conflict *ExistingRunError
-			require.ErrorAs(t, err, &conflict)
-			require.Equal(t, winner, conflict.Run)
-			current, err := s.GetLauncherRun(ctx, winner.Repo, winner.Issue)
-			require.NoError(t, err)
-			require.Equal(t, winner, current)
-			var count int
-			var payload string
-			require.NoError(t, s.conn.QueryRow(ctx, `SELECT count(*),COALESCE(max(payload::text),'') FROM run_events WHERE kind=$1 AND agent_run_id=$2`, RunEventEnqueued, winner.ID).Scan(&count, &payload))
-			if commandFirst {
-				require.Equal(t, 1, count)
-				require.Equal(t, "{}", payload)
-			} else {
 				require.Zero(t, count)
 			}
 		})

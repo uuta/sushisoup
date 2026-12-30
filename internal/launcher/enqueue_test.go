@@ -29,6 +29,7 @@ func enqueueTestDependencies(home string, db Store, github GitHub) func() (Depen
 	return func() (Dependencies, error) {
 		return Dependencies{
 			commandContext: context.Background(),
+			Lookup:         func(string) string { return "" },
 			Home:           func() (string, error) { return home, nil },
 			GH:             github,
 			Open: func(context.Context) (Store, store.Identity, error) {
@@ -139,6 +140,45 @@ func TestEnqueueUsesExplicitRepositoryConfig(t *testing.T) {
 	}
 }
 
+func TestEnqueueUsesConfiguredSourceCheckout(t *testing.T) {
+	repo := launcherRepo(t)
+	source, home, cwd := t.TempDir(), t.TempDir(), t.TempDir()
+	launcherGit(t, source, "init", "-q")
+	launcherFile(t, filepath.Join(source, "go.mod"), "module github.com/uuta/sushisoup\n")
+	enqueueConfig(t, filepath.Join(source, "app/config/repositories.yml"), repo, true, "main")
+	enqueueConfig(t, filepath.Join(home, ".config/sushisoup/repositories.yml"), repo, true, "wrong-base")
+	explicit := filepath.Join(repo.WorkspaceRoot, "runner.yml")
+	enqueueConfig(t, explicit, repo, true, "explicit-base")
+	for _, tc := range []struct {
+		name, source, base string
+		flags              []string
+	}{
+		{name: "implicit", source: source, base: "main"},
+		{name: "explicit overrides configured checkout", source: filepath.Join(cwd, "missing"), base: "explicit-base", flags: []string{"--config", explicit}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, github := NewMockStore(t), NewMockGitHub(t)
+			db.EXPECT().Close().Once()
+			db.EXPECT().GetLauncherRun(mock.Anything, repo.FullName, 1).Return(store.LauncherRun{}, pgx.ErrNoRows).Once()
+			github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN")}).Once()
+			db.EXPECT().EnqueueRun(mock.Anything, mock.MatchedBy(func(run store.LauncherRun) bool {
+				return run.Parent == tc.base
+			})).Return(store.LauncherRun{ID: "queued"}, nil).Once()
+			d, err := enqueueTestDependencies(home, db, github)()
+			require.NoError(t, err)
+			d.Lookup = func(key string) string {
+				require.Equal(t, "SUSHISOUP_SOURCE_CHECKOUT", key)
+				return tc.source
+			}
+			var out, stderr bytes.Buffer
+			code := runEnqueue(append([]string{"o/r#1"}, tc.flags...), cwd, func() (Dependencies, error) { return d, nil }, &out, &stderr)
+			require.Zero(t, code, stderr.String())
+			require.Equal(t, "queued\n", out.String())
+			require.Empty(t, stderr.String())
+		})
+	}
+}
+
 func TestExistingRunRefusal(t *testing.T) {
 	repo := config.Repository{FullName: "o/r", WorkspaceRoot: t.TempDir()}
 	path := filepath.Join(repo.WorkspaceRoot, "runner.yml")
@@ -206,7 +246,7 @@ func TestQueuedRunDispatchAfterLabelWithdrawal(t *testing.T) {
 	claimed.Status = "claimed"
 	github.EXPECT().Run(listArgs(repo.FullName)).
 		Return(gh.Result{Out: "[]"}).Once()
-	first := github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready", "base:main")}).Once()
+	first := github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "base:main")}).Once()
 	claim := db.EXPECT().ClaimReady(mock.Anything, run, mock.Anything).Return(claimed, nil).Once().NotBefore(first)
 	response := issueJSON("OPEN")
 	github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: response}).Once().NotBefore(claim)
