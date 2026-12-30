@@ -113,8 +113,8 @@ func TestLauncherDispatch(t *testing.T) {
 				title, url, body = "Updated title", "https://example.invalid/updated", "updated contract"
 				labels = append(labels, "base:missing")
 				wrapBaseGit(t, &c, `
-if [ "$3" = fetch ] && [ "$5" != refs/heads/main ]; then
-  printf 'expected full main ref, got %s\n' "$5" >&2
+if [ "$3" = fetch ] && [ "$5" != +refs/heads/main:refs/remotes/origin/main ]; then
+  printf 'expected main fetch refspec, got %s\n' "$5" >&2
   exit 1
 fi`)
 			case "launcher-direct-ready-no-labels":
