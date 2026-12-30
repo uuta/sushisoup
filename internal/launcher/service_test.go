@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -57,7 +58,7 @@ func issueJSON(state string, labels ...string) string {
 	return string(b)
 }
 func listArgs(repo string) []string {
-	return []string{"issue", "list", "--repo", repo, "--label", "status:ready", "--state", "open", "--json", "number,title,url,labels,body", "--limit", "50"}
+	return []string{"issue", "list", "--repo", repo, "--label", "status:ready", "--state", "open", "--json", "number", "--limit", "50"}
 }
 func viewArgs(repo string, n int) []string {
 	return issueReadArgs(repo, n)
@@ -67,12 +68,14 @@ func readyEventArgs(repo string, number int) []string {
 }
 func launcherGitHub(t *testing.T) *MockGitHub {
 	github := NewMockGitHub(t)
-	github.EXPECT().Run(mock.MatchedBy(func(args []string) bool { return len(args) > 1 && args[0] == "api" && args[1] != "graphql" })).Return(gh.Result{Out: "101\n"}).Maybe()
+	github.EXPECT().Run(mock.MatchedBy(func(args []string) bool {
+		return len(args) > 1 && args[0] == "api" && strings.HasSuffix(args[1], "/timeline?per_page=100")
+	})).Return(gh.Result{Out: "101\n"}).Maybe()
 	return github
 }
 
 func TestLauncherDispatch(t *testing.T) {
-	for _, name := range []string{"launcher-first-claim", "launcher-direct-first-claim", "launcher-direct-ready-no-labels", "launcher-db-ready-priority", "launcher-reclaim-pr", "launcher-reverification-label-removed", "launcher-reverification-closed", "launcher-reverification-read-failed", "snapshot-write-failed", "snapshot-malformed-read", "graphql-rate-limit", "launcher-base-unavailable", "launcher-dry-fresh", "launcher-dry-reused", "launcher-dry-ready-pr", "enqueue-failed", "workspace-failed"} {
+	for _, name := range []string{"launcher-first-claim", "launcher-direct-first-claim", "launcher-direct-ready-no-labels", "launcher-db-ready-priority", "launcher-reclaim-pr", "launcher-direct-closed-after-claim", "launcher-direct-label-removed", "launcher-direct-read-failed", "launcher-direct-malformed-json", "launcher-direct-rate-limited", "launcher-direct-snapshot-write-failed", "launcher-base-unavailable", "launcher-dry-fresh", "launcher-dry-reused", "launcher-dry-ready-pr", "enqueue-failed", "workspace-failed"} {
 		t.Run(name, func(t *testing.T) {
 			r := launcherRepo(t)
 			db := NewMockStore(t)
@@ -99,39 +102,39 @@ func TestLauncherDispatch(t *testing.T) {
 				n := 23
 				payload.PR = &n
 			}
-			if !dry {
-				db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(p store.LauncherRun) bool {
-					return p.Repo == "o/r" && p.Issue == 1 && p.Mode() == "finite_steps" && p.Generation() != ""
-				})).Return(payload, nil).Once()
-				response := gh.Result{Out: issueJSON("OPEN", "status:ready")}
-				switch name {
-				case "launcher-direct-ready-no-labels":
-					response.Out = issueJSON("OPEN", "status:blocked")
-				case "launcher-reverification-label-removed":
-					response.Out = issueJSON("OPEN")
-				case "launcher-reverification-closed":
-					response.Out = issueJSON("CLOSED")
-				case "launcher-reverification-read-failed":
-					response = gh.Result{Code: 1, Err: "read failure"}
-				case "snapshot-malformed-read":
-					response = gh.Result{Out: "{"}
-				case "graphql-rate-limit":
-					response = gh.Result{Code: 1, Err: "GraphQL: API rate limit exceeded", Out: `{"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}`}
-				}
-				count := 1
-				if strings.HasPrefix(name, "launcher-direct-") {
-					count = 2
-				}
-				github.EXPECT().Run(viewArgs("o/r", 1)).Return(response).Times(count)
-			}
 			cancel := ""
 			want := 0
+			state := "OPEN"
+			labels := []string{"status:ready"}
+			title, url, body := "Issue title", "https://example.invalid/issue", "contract"
+			var readFailure gh.Result
 			switch name {
-			case "launcher-reverification-label-removed", "launcher-reverification-closed":
+			case "launcher-direct-first-claim":
+				title, url, body = "Updated title", "https://example.invalid/updated", "updated contract"
+				labels = append(labels, "base:missing")
+				wrapBaseGit(t, &c, `
+if [ "$3" = fetch ] && [ "$5" != +refs/heads/main:refs/remotes/origin/main ]; then
+  printf 'expected main fetch refspec, got %s\n' "$5" >&2
+  exit 1
+fi`)
+			case "launcher-direct-ready-no-labels":
+				labels = nil
+			case "launcher-direct-closed-after-claim":
+				state = "CLOSED"
 				cancel = "github_reverification_failed"
-			case "launcher-reverification-read-failed", "snapshot-malformed-read", "graphql-rate-limit":
+			case "launcher-direct-label-removed":
+				labels = nil
+				cancel = "github_reverification_failed"
+			case "launcher-direct-read-failed":
+				readFailure = gh.Result{Code: 1, Err: "read failed"}
 				cancel = "issue_snapshot_read_failed"
-			case "snapshot-write-failed":
+			case "launcher-direct-malformed-json":
+				readFailure = gh.Result{Out: "{"}
+				cancel = "issue_snapshot_read_failed"
+			case "launcher-direct-rate-limited":
+				readFailure = gh.Result{Code: 1, Err: "GraphQL: API rate limit exceeded"}
+				cancel = "issue_snapshot_read_failed"
+			case "launcher-direct-snapshot-write-failed":
 				cancel = "issue_snapshot_write_failed"
 			case "launcher-base-unavailable", "launcher-dry-fresh":
 				cancel = "starting_head_unavailable"
@@ -143,17 +146,28 @@ func TestLauncherDispatch(t *testing.T) {
 				cancel = "finite_planning_enqueue_failed"
 				want = 2
 			}
+			if !dry {
+				claim := db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(p store.LauncherRun) bool {
+					return p.Repo == "o/r" && p.Issue == 1 && p.Parent == "main" && p.Mode() == "finite_steps" && p.Generation() != ""
+				})).Return(payload, nil).Once()
+				if strings.HasPrefix(name, "launcher-direct-") {
+					firstRead := github.EXPECT().Run(viewArgs("o/r", 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready")}).Once()
+					claim.NotBefore(firstRead)
+				}
+				response := readFailure
+				if cancel != "issue_snapshot_read_failed" {
+					out := strings.NewReplacer("Issue title", title, "https://example.invalid/issue", url, `"contract"`, `"`+body+`"`).Replace(issueJSON(state, labels...))
+					response = gh.Result{Out: out}
+				}
+				github.EXPECT().Run(viewArgs("o/r", 1)).Return(response).Once().NotBefore(claim)
+			}
 			if !dry && cancel != "issue_snapshot_read_failed" {
 				var snapshotErr error
-				if name == "snapshot-write-failed" {
+				if name == "launcher-direct-snapshot-write-failed" {
 					snapshotErr = errors.New("snapshot unavailable")
 				}
 				db.EXPECT().RecordIssueSnapshot(mock.Anything, payload, mock.MatchedBy(func(s store.IssueSnapshot) bool {
-					expectedState := "OPEN"
-					if name == "launcher-reverification-closed" {
-						expectedState = "CLOSED"
-					}
-					return s.Title == "Issue title" && s.Body == "contract" && s.State == expectedState && s.LastEditedAt != nil && s.LastEditedAt.Format(time.RFC3339) == "2026-11-07T03:00:00Z"
+					return s.Title == title && s.Body == body && s.State == state && slices.Equal(s.Labels, labels) && s.LastEditedAt != nil && s.LastEditedAt.Format(time.RFC3339) == "2026-11-07T03:00:00Z"
 				})).Run(func(_ context.Context, _ store.LauncherRun, _ store.IssueSnapshot) {
 					if name != "launcher-base-unavailable" && name != "workspace-failed" {
 						require.NoDirExists(t, r.Worktree(1))
@@ -169,7 +183,7 @@ func TestLauncherDispatch(t *testing.T) {
 					enqueueErr = &store.PlanningError{Code: "recorded_process_ownership_unproven"}
 				}
 				db.EXPECT().EnqueuePlanning(mock.Anything, payload, mock.MatchedBy(func(input map[string]any) bool {
-					return input["repository"] == "o/r" && input["issue"] == 1 && input["issue_contract"] == "contract" && input["base_sha"] == launcherGit(t, r.MainCheckout(), "rev-parse", "origin/main") && input["worktree"] == r.Worktree(1) && input["branch"] == "feat/1" && input["parent_branch"] == "main" && input["required_outcome"] == "Supplement only what is not written in the Issue; do not rewrite Issue content. No supplement is needed when the Issue is complete. Otherwise provide supplements, or a specific human-attention reason for an unresolved product or permission question. Successful work must submit a typed candidate for the pinned assignment and must not choose or start a reviewer."
+					return input["repository"] == "o/r" && input["issue"] == 1 && input["issue_contract"] == body && input["issue_title"] == title && input["issue_url"] == url && input["base_sha"] == launcherGit(t, r.MainCheckout(), "rev-parse", "origin/main") && input["worktree"] == r.Worktree(1) && input["branch"] == "feat/1" && input["parent_branch"] == "main" && input["required_outcome"] == "Supplement only what is not written in the Issue; do not rewrite Issue content. No supplement is needed when the Issue is complete. Otherwise provide supplements, or a specific human-attention reason for an unresolved product or permission question. Successful work must submit a typed candidate for the pinned assignment and must not choose or start a reviewer."
 				})).Return(enqueueErr).Once()
 			}
 			var code int
@@ -186,6 +200,7 @@ func TestLauncherDispatch(t *testing.T) {
 					n := 23
 					known[0].PR = &n
 					github.EXPECT().Run(listArgs("o/r")).Return(gh.Result{Out: "[" + issueJSON("OPEN", "status:ready") + "]"}).Once()
+					github.EXPECT().Run(viewArgs("o/r", 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready")}).Once()
 				} else {
 					c.o.repoGiven = true
 					c.o.issueGiven = true
@@ -194,7 +209,11 @@ func TestLauncherDispatch(t *testing.T) {
 				}
 				code, e = c.once([]config.Repository{r}, known, 0)
 			} else {
-				code, e = c.dispatch(issue{Repo: r, Number: 1, Title: "Issue title"}, ready)
+				edited, err := time.Parse(time.RFC3339, "2026-11-07T03:00:00Z")
+				require.NoError(t, err)
+				i := issue{Repo: r, Number: 1, Title: "Issue title", Body: "contract",
+					Snapshot: store.IssueSnapshot{Title: "Issue title", Body: "contract", State: "OPEN", LastEditedAt: &edited}}
+				code, e = c.dispatch(launchPlan{issue: i, parent: "main", reuse: true})
 			}
 			require.NoError(t, e)
 			require.Equal(t, want, code, log.String())
@@ -202,8 +221,12 @@ func TestLauncherDispatch(t *testing.T) {
 				require.Equal(t, before, launcherGit(t, r.MainCheckout(), "show-ref"))
 				require.Contains(t, log.String(), "DRY:")
 			}
-			if strings.HasPrefix(name, "launcher-reverification-") || name == "snapshot-write-failed" || name == "graphql-rate-limit" {
+			switch cancel {
+			case "github_reverification_failed", "issue_snapshot_read_failed", "issue_snapshot_write_failed":
 				require.NoDirExists(t, r.Worktree(1))
+			}
+			if dry && name != "launcher-dry-ready-pr" {
+				github.AssertNotCalled(t, "Run", viewArgs("o/r", 1))
 			}
 			if name == "launcher-reclaim-pr" {
 				require.Contains(t, log.String(), "resumed PR #23")
@@ -226,7 +249,7 @@ func TestLauncherPlanning(t *testing.T) {
 			known := []store.LauncherRun{}
 			planned := []string{}
 			direct := strings.HasPrefix(name, "launcher-direct-") || name == "launcher-empty-repo-direct"
-			finite := store.LauncherRun{Run: store.Run{Repo: "o/r", Issue: 1, Status: "ready", Metadata: map[string]any{"orchestration_mode": "finite_steps"}}}
+			finite := store.LauncherRun{Run: store.Run{Repo: "o/r", Issue: 1, Status: "ready", Metadata: map[string]any{"orchestration_mode": "finite_steps"}}, Parent: "main"}
 			if direct {
 				c.o.repoGiven = true
 				c.o.issueGiven = true
@@ -313,12 +336,19 @@ func TestLauncherPlanning(t *testing.T) {
 						}
 					}
 					github.EXPECT().Run(listArgs(r.FullName)).Return(response).Once()
-					if r.FullName == "o/r" && len(known) > 0 && known[0].Status == "ready" {
+					switch {
+					case r.FullName == "o/r" && len(known) > 0 && known[0].Status == "ready" && name != "launcher-issue-filter-reads-ready":
 						github.EXPECT().Run(viewArgs("o/r", 1)).Return(gh.Result{Out: issueJSON("OPEN")}).Once()
+					case slices.Contains(planned, r.FullName):
+						github.EXPECT().Run(viewArgs(r.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready")}).Once()
+					case r.FullName == "o/r" && name == "launcher-non-actionable-labels-and-row":
+						github.EXPECT().Run(viewArgs(r.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready", "status:blocked")}).Once()
+						github.EXPECT().Run(viewArgs(r.FullName, 2)).Return(gh.Result{Out: strings.Replace(issueJSON("OPEN", "status:ready", "status:in-progress"), `"number":1`, `"number":2`, 1)}).Once()
+						github.EXPECT().Run(viewArgs(r.FullName, 4)).Return(gh.Result{Out: strings.Replace(issueJSON("OPEN", "observation"), `"number":1`, `"number":4`, 1)}).Once()
 					}
 				}
 			}
-			calls := append([]*mock.Call{}, github.ExpectedCalls...)
+			var calls []*mock.Call
 			for _, repo := range planned {
 				if name == "launcher-failure-isolation" && repo == "o/other" {
 					p, e := store.NewClaim(repo, 1, "main", "other", c.id, time.Now())
@@ -326,7 +356,7 @@ func TestLauncherPlanning(t *testing.T) {
 					n := 23
 					p.PR = &n
 					calls = append(calls, db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(r store.LauncherRun) bool { return r.Repo == repo })).Return(p, nil).Once())
-					calls = append(calls, github.EXPECT().Run(viewArgs(repo, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready")}).Once())
+					github.EXPECT().Run(viewArgs(repo, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready")}).Once()
 					db.EXPECT().RecordIssueSnapshot(mock.Anything, p, mock.Anything).Return(nil).Once()
 					continue
 				}
@@ -577,10 +607,7 @@ func TestLauncherInitialClaimReverifiesLabels(t *testing.T) {
 			c.o.path = filepath.Join(t.TempDir(), "config.json")
 			launcherFile(t, c.o.path, `{"max_active_runs":1}`)
 			github.EXPECT().Run(listArgs("o/r")).Return(gh.Result{Out: "[" + issueJSON("OPEN", "status:ready") + "]"}).Once()
-			db.EXPECT().AcquireClaim(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, p store.LauncherRun) (store.LauncherRun, error) { return p, nil }).Once()
 			github.EXPECT().Run(viewArgs("o/r", 1)).Return(gh.Result{Out: issueJSON("OPEN", labels...)}).Once()
-			db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
-			db.EXPECT().CancelClaim(mock.Anything, mock.Anything, "github_reverification_failed").Return(nil).Once()
 			code, err := c.once([]config.Repository{r}, nil, 0)
 			require.NoError(t, err)
 			require.Zero(t, code)
@@ -618,9 +645,8 @@ func TestLauncherReadyEventUnavailableDoesNotClaim(t *testing.T) {
 	db := NewMockStore(t)
 	github.EXPECT().Run(readyEventArgs("o/r", 1)).Return(gh.Result{Code: 1}).Once()
 	c := cycle{ctx: context.Background(), gh: github, db: db, id: store.Identity{Runner: "test-runner", Machine: "test-machine"}, w: &bytes.Buffer{}}
-	code, err := c.dispatch(issue{Repo: config.Repository{FullName: "o/r", DefaultBranch: "main"}, Number: 1, Labels: []string{"status:ready"}}, false)
-	require.NoError(t, err)
-	require.Zero(t, code)
+	_, ok := c.selectBase(issue{Repo: config.Repository{FullName: "o/r", DefaultBranch: "main"}, Number: 1, Labels: []string{"status:ready"}}, store.LauncherRun{})
+	require.False(t, ok)
 }
 
 func TestLauncherSkipsCancelledBeforeSelectingNewIssue(t *testing.T) {
@@ -641,7 +667,7 @@ func TestLauncherSkipsCancelledBeforeSelectingNewIssue(t *testing.T) {
 	github.EXPECT().Run(listArgs("o/r")).Return(gh.Result{Out: "[" + issueJSON("OPEN", "status:ready") + "," + second + "]"}).Once()
 	github.EXPECT().Run(readyEventArgs("o/r", 2)).Return(gh.Result{Out: "201\n"}).Once()
 	db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(p store.LauncherRun) bool { return p.Issue == 2 && p.ReadyEvent == "201" })).RunAndReturn(func(_ context.Context, p store.LauncherRun) (store.LauncherRun, error) { return p, nil }).Once()
-	github.EXPECT().Run(viewArgs("o/r", 2)).Return(gh.Result{Out: second}).Once()
+	github.EXPECT().Run(viewArgs("o/r", 2)).Return(gh.Result{Out: second}).Twice()
 	db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 	db.EXPECT().EnqueuePlanning(mock.Anything, mock.MatchedBy(func(p store.LauncherRun) bool { return p.Issue == 2 }), mock.MatchedBy(func(input map[string]any) bool { return input["issue"] == 2 })).Return(nil).Once()
 	code, err := c.once([]config.Repository{r}, []store.LauncherRun{old}, 0)
@@ -675,14 +701,14 @@ func TestLauncherSkipsUnreadableDBReadyRun(t *testing.T) {
 		db.EXPECT().AcquireClaim(mock.Anything, mock.MatchedBy(func(p store.LauncherRun) bool {
 			return p.Repo == payload.Repo && p.Issue == payload.Issue
 		})).Return(payload, nil).Once()
-		github.EXPECT().Run(viewArgs(payload.Repo, payload.Issue)).Return(gh.Result{Out: response}).Once()
+		github.EXPECT().Run(viewArgs(payload.Repo, payload.Issue)).Return(gh.Result{Out: response}).Twice()
 		db.EXPECT().RecordIssueSnapshot(mock.Anything, payload, mock.Anything).Return(nil).Once()
 		db.EXPECT().EnqueuePlanning(mock.Anything, payload, mock.Anything).Return(nil).Once()
 	}
 	code, err := c.once([]config.Repository{r, other}, []store.LauncherRun{unreadable}, 0)
 	require.NoError(t, err)
 	require.Zero(t, code, log.String())
-	require.Contains(t, log.String(), "WARN: DB-ready issue read failed for o/r#1; skipping run:")
+	require.Contains(t, log.String(), "WARN: pre-claim issue read failed for o/r#1:")
 	db.AssertNotCalled(t, "CancelClaim", mock.Anything, mock.Anything, mock.Anything)
 }
 
@@ -717,7 +743,6 @@ func TestLauncherDBReadyRecoveryWithoutTimeline(t *testing.T) {
 					response := gh.Result{Out: issueJSON("OPEN", "status:ready")}
 					if direct {
 						c.o.repoGiven, c.o.issueGiven, c.o.repo, c.o.issue = true, true, "r", 1
-						github.EXPECT().Run(viewArgs("o/r", 1)).Return(response).Once()
 					} else {
 						github.EXPECT().Run(listArgs("o/r")).Return(gh.Result{Out: "[" + response.Out + "]"}).Once()
 					}
@@ -730,6 +755,7 @@ func TestLauncherDBReadyRecoveryWithoutTimeline(t *testing.T) {
 						return p, nil
 					}).Once()
 					github.EXPECT().Run(viewArgs("o/r", 1)).Return(response).Once()
+					github.EXPECT().Run(viewArgs("o/r", 1)).Return(gh.Result{Out: issueJSON("OPEN", "base:other")}).Once()
 					db.EXPECT().RecordIssueSnapshot(mock.Anything, mock.MatchedBy(func(p store.LauncherRun) bool {
 						return p.Generation() != "" && p.Generation() != old.Generation() && p.PR == old.PR
 					}), mock.Anything).Return(nil).Once()

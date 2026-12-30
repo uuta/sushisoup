@@ -105,14 +105,14 @@ func TestTmpIgnoreWarningDispatch(t *testing.T) {
 			}
 			if !c.o.dry {
 				db.EXPECT().AcquireClaim(mock.Anything, mock.Anything).Return(run, nil).Once()
-				db.EXPECT().RecordIssueSnapshot(mock.Anything, run, mock.Anything).Return(nil).Once()
 				github.EXPECT().Run(viewArgs(repo.FullName, 1)).Return(gh.Result{Out: issueJSON("OPEN", "status:ready")}).Once()
+				db.EXPECT().RecordIssueSnapshot(mock.Anything, run, mock.Anything).Return(nil).Once()
 			}
 			if name != "legacy" && name != "resumed-pr" && !c.o.dry {
 				db.EXPECT().EnqueuePlanning(mock.Anything, run, mock.Anything).Return(nil).Once()
 			}
 			before := launcherGit(t, worktree, "status", "--porcelain", "--ignored")
-			code, err := c.dispatch(issue{Repo: repo, Number: 1}, false)
+			code, err := c.dispatch(launchPlan{issue: issue{Repo: repo, Number: 1}, parent: "main", reuse: true})
 			require.NoError(t, err)
 			if name == "legacy" {
 				require.Equal(t, 2, code)

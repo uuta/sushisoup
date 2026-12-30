@@ -266,7 +266,7 @@ func (b PromptBuilder) BuildCIFix(run *store.WatcherRun, r PRReality, keys []str
 }
 
 // BuildConflict ports app.pr_watcher.build_conflict_handoff_prompt.
-func (b PromptBuilder) BuildConflict(run *store.WatcherRun, r PRReality, worktree string) (string, error) {
+func (b PromptBuilder) BuildConflict(run *store.WatcherRun, r PRReality, worktree, managed string) (string, error) {
 	binary, e := b.binary()
 	if e != nil {
 		return "", e
@@ -277,7 +277,7 @@ func (b PromptBuilder) BuildConflict(run *store.WatcherRun, r PRReality, worktre
 	if baseDisplay == "" {
 		baseDisplay = "unknown — gh did not report baseRefName. Read it with `gh pr view " + r.PRNumber + " --repo " + run.Repository + " --json baseRefName` and replace the literal `" + BaseBranchPlaceholder + "` in the commands below with it; they will not run until you do"
 	}
-	branch, managed := run.Branch, run.ParentBranch
+	branch := run.Branch
 	diagnose := baseSyncCommand(binary, worktree, "diagnose", r.BaseBranch, branch, managed)
 	integrate := baseSyncCommand(binary, worktree, "integrate", r.BaseBranch, branch, managed)
 	push := baseSyncCommand(binary, worktree, "push", r.BaseBranch, branch, managed)

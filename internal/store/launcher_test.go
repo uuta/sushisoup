@@ -317,6 +317,28 @@ func TestRecordTmpIgnoreWarning(t *testing.T) {
 	}
 }
 
+func TestReclaimKeepsFirstClaimBase(t *testing.T) {
+	s, _ := testStore(t)
+	ctx := context.Background()
+	payload := launcherClaim(t, s, 1)
+	payload.Parent = "release"
+	first, err := s.AcquireClaim(ctx, payload)
+	require.NoError(t, err)
+	require.Equal(t, "release", first.Parent)
+	require.NoError(t, s.CancelClaim(ctx, first, "finite_planning_enqueue_failed"))
+	_, err = s.CommandResume("o/r", 1, false, "test-owner", "retry preparation")
+	require.NoError(t, err)
+	known, err := s.ListClaimCandidates(ctx, []string{"o/r"})
+	require.NoError(t, err)
+	require.Len(t, known, 1)
+	require.Equal(t, "ready", known[0].Status)
+	require.Equal(t, "release", known[0].Parent)
+	reclaimed, err := s.AcquireClaim(ctx, launcherClaim(t, s, 1))
+	require.NoError(t, err)
+	require.Equal(t, "release", reclaimed.Parent)
+	require.NotEqual(t, first.Generation(), reclaimed.Generation())
+}
+
 func TestLauncherCancelledNeedsExplicitResume(t *testing.T) {
 	for _, reason := range []string{"github_reverification_failed", "issue_snapshot_read_failed", "issue_snapshot_write_failed", "workspace_preparation_failed", "starting_head_unavailable", "finite_planning_enqueue_failed", "issue closed while blocked", "unknown"} {
 		t.Run(reason, func(t *testing.T) {
